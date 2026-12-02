@@ -21,6 +21,8 @@ Planning only: `README.md`, `ROADMAP.md` and `LICENSE`. There is no package, tes
   than copying from it, here or in any other doc.
 - Attended, ask rather than assume. Unattended, take the most reasonable reading and record the assumption
   in the pull request description.
+- Cloud development sessions run in the `karazhan-dev` environment (limited network with package
+  registries allowed, no setup script or variables yet).
 - Run `/clear` between unrelated tasks.
 
 ## Commands
