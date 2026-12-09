@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "karazhan"
+version = "0.1.0.dev0"
+description = "A local-first knowledge library: one SQLite file, ranked and cited passages, offline by default."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Deluhathol" }]
+keywords = ["search", "retrieval", "knowledge-base", "sqlite", "mcp", "documentation"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Text Processing :: Indexing",
+    "Typing :: Typed",
+]
+dependencies = ["click>=8.1"]
+
+[project.urls]
+Homepage = "https://github.com/Deluha/karazhan"
+Source = "https://github.com/Deluha/karazhan"
+Issues = "https://github.com/Deluha/karazhan/issues"
+Changelog = "https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md"
+
+[project.scripts]
+karazhan = "karazhan._cli:main"
+
+[dependency-groups]
+test = ["pytest>=9.2"]
+dev = [{ include-group = "test" }]
+
+[tool.uv]
+required-version = ">=0.11"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/karazhan", "tests", "LICENSE", "README.md", "pyproject.toml"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/karazhan"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
