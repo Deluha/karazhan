@@ -40,3 +40,14 @@ def test_dev_python_falls_back_to_the_current_interpreter(
     monkeypatch.setattr(verify, "ROOT", tmp_path)
 
     assert verify.dev_python() == sys.executable
+
+
+def test_output_that_is_not_valid_in_the_locale_does_not_crash(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    emits_bytes = verify.Step(
+        "bytes", ("-c", "import sys; sys.stdout.buffer.write(b'\\x81\\xff\\n'); sys.exit(1)")
+    )
+
+    assert verify.main([emits_bytes]) == 1
+    assert "bytes  FAIL" in capsys.readouterr().out

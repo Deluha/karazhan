@@ -4,6 +4,7 @@ The gates run with the development environment's interpreter (``.venv``) when it
 command works whether or not that environment is activated. Later phases add their steps to STEPS.
 """
 
+import os
 import subprocess
 import sys
 import time
@@ -52,7 +53,9 @@ def run_step(step: Step, python: str) -> Outcome:
         [python, *step.args],
         cwd=ROOT,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "PYTHONUTF8": "1"},
         check=False,
     )
     return Outcome(
