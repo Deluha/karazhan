@@ -6,9 +6,10 @@ only points; where it and the roadmap differ, the roadmap wins.
 
 ## State of the repository
 
-Planning only: `README.md`, `ROADMAP.md` and `LICENSE`. There is no package, test, linter, CI workflow or
-`.claude/` directory yet. Phase 1 creates the engineering base and Phase 2 the agent guidance; the roadmap's
-*Status* table says which phase is next.
+Phase 1 built the engineering base: the `karazhan` package in `src/karazhan/` (its only command is
+`karazhan --version`), tests in `tests/`, the gates, pre-commit hooks and CI. There is no `.claude/`
+directory or product feature yet; Phase 2 adds the agent guidance. The roadmap's *Status* table says which
+phase is next. `CONTRIBUTING.md` describes the set-up and the gates.
 
 ## Working here
 
@@ -27,9 +28,13 @@ Planning only: `README.md`, `ROADMAP.md` and `LICENSE`. There is no package, tes
 
 ## Commands
 
-None exist yet, so there is nothing to run to verify a change; a docs-only change is checked by reading the
-diff and following its links. The roadmap's Phase 1 table says which commit adds each gate (lint, types,
-tests, then `python tools/verify.py`); the Phase 2 contract lists the exact commands.
+- Set up: `python tools/setup_dev_env.py` (needs `uv`; installs `.venv` from `uv.lock` and the git hooks).
+- Verify every change: `python tools/verify.py` (ruff lint and format, strict mypy for Linux, Windows and
+  macOS, and the tests with the 90 % coverage floor), one pass/fail table. All gates must pass.
+- A single test: `uv run pytest tests/test_cli.py -q`.
+- Tests run offline: `tests/conftest.py` blocks every lookup and connection off this machine.
+
+The Phase 2 contract replaces this list.
 
 ## Ask first
 
