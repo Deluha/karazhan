@@ -30,7 +30,8 @@ It runs every gate with the development environment and prints one pass/fail tab
 | types | `mypy` in strict mode |
 | tests | `pytest` with branch coverage of at least 90 % |
 
-Tests run offline: a fixture makes any connection to a host other than this machine fail. The hooks scan
+Tests run offline: from start-up, `tests/conftest.py` makes any host name lookup, and any connection or
+datagram to an address other than this machine, fail (its docstring names the one known gap). The hooks scan
 staged changes for secrets and run ruff at commit, and run the fast tests at push. CI runs the gates on
 Linux, macOS and Windows with every supported Python version, on the lowest declared dependency versions
 and on the oldest supported SQLite, then scans the history for secrets and audits the workflows. A pull
