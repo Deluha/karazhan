@@ -48,7 +48,15 @@ dev = [{ include-group = "lint" }, { include-group = "test" }, "pre-commit>=4.7"
 required-version = ">=0.11"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/karazhan", "tests", "tools", "LICENSE", "README.md", "pyproject.toml"]
+include = [
+    "src/karazhan",
+    "tests",
+    "tools",
+    "LICENSE",
+    "README.md",
+    "RELEASE_NOTES.md",
+    "pyproject.toml",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/karazhan"]

@@ -1,0 +1,56 @@
+# Contributing to Karazhan
+
+Thank you for helping. The planned scope and its rules are in [`ROADMAP.md`](ROADMAP.md); a change outside
+that scope starts as an issue, not a pull request.
+
+## Set-up
+
+You need [uv](https://docs.astral.sh/uv/) and git. From the repository root:
+
+```bash
+python tools/setup_dev_env.py
+```
+
+This is the one documented path: it installs the locked development environment into `.venv` (from
+`uv.lock`) and the git hooks of `.pre-commit-config.yaml`. A dev container in `.devcontainer/` runs the same
+script.
+
+## QA gates
+
+```bash
+python tools/verify.py
+```
+
+It runs every gate with the development environment and prints one pass/fail table:
+
+| Gate | Tool |
+|---|---|
+| lint | `ruff check` |
+| format | `ruff format --check` |
+| types | `mypy` in strict mode |
+| tests | `pytest` with branch coverage of at least 90 % |
+
+Tests run offline: a fixture makes any connection to a host other than this machine fail. The hooks scan
+staged changes for secrets and run ruff at commit, and run the fast tests at push. CI runs the gates on
+Linux, macOS and Windows with every supported Python version, on the lowest declared dependency versions
+and on the oldest supported SQLite, then scans the history for secrets and audits the workflows. A pull
+request merges only when the `CI gate` check passes.
+
+## Branches and pull requests
+
+- Branch from `main`; one topic per branch and per pull request.
+- Fill in the pull request template, including what you could not test.
+- Keep the docs in step: a change to what a user sees updates `README.md` and adds an entry under
+  "Unreleased" in `RELEASE_NOTES.md`.
+- A new dependency, a change to anything the stability policy in `README.md` calls public, and a change to
+  CI or the hooks are discussed with the maintainer first.
+
+## Commit messages
+
+An imperative subject of at most 72 characters ("Add the store API", not "Added" or "Adds"). The body says
+why when it is not obvious from the change.
+
+## Licence of contributions
+
+Karazhan is MIT-licensed. By contributing you agree that your contribution is licensed under the same
+[`LICENSE`](LICENSE).
