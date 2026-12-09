@@ -41,7 +41,7 @@ karazhan = "karazhan._cli:main"
 
 [dependency-groups]
 lint = ["mypy>=2.4", "ruff>=0.17"]
-test = ["pytest>=9.2"]
+test = ["hypothesis>=6.170", "pytest>=9.2", "pytest-cov>=7.1"]
 dev = [{ include-group = "lint" }, { include-group = "test" }]
 
 [tool.uv]
@@ -103,3 +103,16 @@ enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 testpaths = ["tests"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
 xfail_strict = true
+
+[tool.coverage.run]
+branch = true
+source_pkgs = ["karazhan"]
+
+[tool.coverage.paths]
+source = ["src/karazhan", "*/site-packages/karazhan"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "@overload", "raise NotImplementedError"]
