@@ -20,3 +20,5 @@ while the version is 0.x, a minor release may break a public item, and the entry
 ### Changed
 
 - The project is named Karazhan; it was planned as Project Karazhan.
+
+[Unreleased]: https://github.com/Deluha/karazhan/commits/main

@@ -5,7 +5,7 @@ questions with ranked, cited passages, from a command line, a Python API and an 
 agents can consult your library instead of guessing.
 
 **Status: pre-alpha.** The engineering base is in place; the store, ingestion and search arrive phase by
-phase as planned in [`ROADMAP.md`](ROADMAP.md). Today the only command is `karazhan --version`.
+phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today the only command is `karazhan --version`.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -59,20 +59,20 @@ configuration keys, the Python API, MCP tools and output fields always use plain
 
 Public is what `karazhan` exports in `__all__`, the commands and flags, the configuration keys, the exit
 codes, the `--json` output and the MCP tools; everything else is private. While the version is 0.x a minor
-release may break a public item, with an entry in [`RELEASE_NOTES.md`](RELEASE_NOTES.md). Machine-readable
-output carries `schema_version`. A newer Karazhan opens and migrates any older tower; there is no downgrade.
+release may break a public item, with a release-notes entry. Machine-readable output carries
+`schema_version`. A newer Karazhan opens and migrates any older tower; there is no downgrade.
 
 ## Documentation
 
 | Document | For |
 |---|---|
 | `README.md` (this file) | Users: what Karazhan is, how to install and use it, what is public |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contributors: set-up, QA gates, the pull request flow |
-| [`ROADMAP.md`](ROADMAP.md) | What is planned, phase by phase, with the owner's decisions |
-| [`RELEASE_NOTES.md`](RELEASE_NOTES.md) | What changed in each release |
-| [`SECURITY.md`](SECURITY.md) | How to report a vulnerability, and the supported versions |
-| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | How we treat each other |
+| [`CONTRIBUTING.md`](https://github.com/Deluha/karazhan/blob/main/CONTRIBUTING.md) | Contributors: set-up, QA gates, the pull request flow |
+| [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md) | What is planned, phase by phase, with the owner's decisions |
+| [`RELEASE_NOTES.md`](https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md) | What changed in each release |
+| [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | How to report a vulnerability, and the supported versions |
+| [`CODE_OF_CONDUCT.md`](https://github.com/Deluha/karazhan/blob/main/CODE_OF_CONDUCT.md) | How we treat each other |
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE).
+MIT, see [`LICENSE`](https://github.com/Deluha/karazhan/blob/main/LICENSE).
