@@ -14,6 +14,7 @@ the other half of the guard.
 
 import ipaddress
 import socket  # noqa: TID251 - the offline guard has to patch the socket module itself
+import sys
 from typing import Any
 
 import pytest
@@ -59,7 +60,7 @@ def _check_address(address: object) -> None:
 def _install_guard(patch: pytest.MonkeyPatch) -> None:
     real = socket.socket
     real_connect, real_connect_ex = real.connect, real.connect_ex
-    real_sendto, real_sendmsg = real.sendto, real.sendmsg
+    real_sendto = real.sendto
     real_getaddrinfo, real_gethostbyname = socket.getaddrinfo, socket.gethostbyname
     real_gethostbyname_ex, real_gethostbyaddr = socket.gethostbyname_ex, socket.gethostbyaddr
     real_getnameinfo = socket.getnameinfo
@@ -75,11 +76,6 @@ def _install_guard(patch: pytest.MonkeyPatch) -> None:
     def sendto(self: socket.socket, data: Any, *args: Any) -> int:
         _check_address(args[-1])
         return real_sendto(self, data, *args)
-
-    def sendmsg(self: socket.socket, buffers: Any, *args: Any) -> int:
-        if len(args) >= 3 and args[2] is not None:
-            _check_address(args[2])
-        return real_sendmsg(self, buffers, *args)
 
     def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
         _check_host(host)
@@ -104,7 +100,14 @@ def _install_guard(patch: pytest.MonkeyPatch) -> None:
     patch.setattr(real, "connect", connect)
     patch.setattr(real, "connect_ex", connect_ex)
     patch.setattr(real, "sendto", sendto)
-    if hasattr(real, "sendmsg"):  # not on Windows
+    if sys.platform != "win32":  # Windows sockets have no sendmsg
+        real_sendmsg = real.sendmsg
+
+        def sendmsg(self: socket.socket, buffers: Any, *args: Any) -> int:
+            if len(args) >= 3 and args[2] is not None:
+                _check_address(args[2])
+            return real_sendmsg(self, buffers, *args)
+
         patch.setattr(real, "sendmsg", sendmsg)
     patch.setattr(socket, "getaddrinfo", getaddrinfo)
     patch.setattr(socket, "gethostbyname", gethostbyname)

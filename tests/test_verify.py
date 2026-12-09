@@ -30,8 +30,15 @@ def test_a_failing_step_fails_the_run_and_shows_its_output(
     assert "broken" in captured.err
 
 
-def test_the_standard_gates_are_lint_format_types_and_tests() -> None:
-    assert [step.name for step in verify.STEPS] == ["lint", "format", "types", "tests"]
+def test_the_standard_gates_are_lint_format_types_per_platform_and_tests() -> None:
+    assert [step.name for step in verify.STEPS] == [
+        "lint",
+        "format",
+        "types",
+        "types-windows",
+        "types-macos",
+        "tests",
+    ]
 
 
 def test_dev_python_falls_back_to_the_current_interpreter(

@@ -27,7 +27,7 @@ It runs every gate with the development environment and prints one pass/fail tab
 |---|---|
 | lint | `ruff check` |
 | format | `ruff format --check` |
-| types | `mypy` in strict mode |
+| types | `mypy` in strict mode, for Linux, Windows and macOS |
 | tests | `pytest` with branch coverage of at least 90 % |
 
 Tests run offline: from start-up, `tests/conftest.py` makes any host name lookup, and any connection or
