@@ -6,8 +6,10 @@ name, connecting to or sending a datagram to an address other than this machine 
 ``NetworkBlockedError``. Loopback and Unix sockets stay allowed: asyncio needs them for its own
 plumbing on some platforms.
 
-Known gap: on Windows, asyncio's proactor event loop connects through ``_overlapped`` and bypasses
-``socket.connect``. The lint ban on network modules in the package is the other half of the guard.
+Known gaps: on Windows, asyncio's proactor event loop connects through ``_overlapped`` and bypasses
+``socket.connect``; a module that bound a socket function to its own name before start-up (``from
+socket import getaddrinfo``) keeps the real one. The lint ban on network modules in the package is
+the other half of the guard.
 """
 
 import ipaddress

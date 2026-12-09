@@ -5,7 +5,8 @@ questions with ranked, cited passages, from a command line, a Python API and an 
 agents can consult your library instead of guessing.
 
 **Status: pre-alpha.** The engineering base is in place; the store, ingestion and search arrive phase by
-phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today the only command is `karazhan --version`.
+phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today the
+only command is `karazhan --version`.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.

@@ -8,7 +8,7 @@ from hypothesis import strategies as st
 
 from tests.conftest import NetworkBlockedError
 
-PUBLIC_IPV4 = st.ip_addresses(v=4).filter(lambda ip: ip.is_global)
+NON_LOOPBACK_IPV4 = st.ip_addresses(v=4).filter(lambda ip: not ip.is_loopback)
 
 
 def test_resolving_a_public_host_is_blocked() -> None:
@@ -50,8 +50,8 @@ def test_loopback_stays_reachable() -> None:
             assert client.connect_ex(server.getsockname()) == 0
 
 
-@given(PUBLIC_IPV4)
-def test_no_tcp_connection_reaches_a_public_address(address: object) -> None:
+@given(NON_LOOPBACK_IPV4)
+def test_no_tcp_connection_reaches_a_non_loopback_address(address: object) -> None:
     with (
         socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock,
         pytest.raises(NetworkBlockedError),
@@ -59,8 +59,8 @@ def test_no_tcp_connection_reaches_a_public_address(address: object) -> None:
         sock.connect_ex((str(address), 9))
 
 
-@given(PUBLIC_IPV4)
-def test_no_datagram_reaches_a_public_address(address: object) -> None:
+@given(NON_LOOPBACK_IPV4)
+def test_no_datagram_reaches_a_non_loopback_address(address: object) -> None:
     with (
         socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
         pytest.raises(NetworkBlockedError),
