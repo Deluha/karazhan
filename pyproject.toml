@@ -40,8 +40,9 @@ Changelog = "https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md"
 karazhan = "karazhan._cli:main"
 
 [dependency-groups]
+lint = ["mypy>=2.4", "ruff>=0.17"]
 test = ["pytest>=9.2"]
-dev = [{ include-group = "test" }]
+dev = [{ include-group = "lint" }, { include-group = "test" }]
 
 [tool.uv]
 required-version = ">=0.11"
@@ -51,6 +52,52 @@ include = ["src/karazhan", "tests", "LICENSE", "README.md", "pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/karazhan"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "tools"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # pycodestyle and pyflakes
+    "I",            # import order
+    "B",            # bugbear
+    "C4",           # comprehensions
+    "N",            # naming
+    "UP",           # pyupgrade
+    "SIM",          # simplify
+    "PT",           # pytest style
+    "S",            # bandit security checks
+    "T20",          # no print: the engine logs and only the command line renders
+    "TID",          # tidy imports, including the banned imports below
+    "RUF",          # ruff's own rules
+]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"socket".msg = "Offline by default: no network call at import, index, search or test time."
+"http.client".msg = "Offline by default: no network call at import, index, search or test time."
+"urllib.request".msg = "Offline by default: no network call at import, index, search or test time."
+"requests".msg = "Offline by default: no network call at import, index, search or test time."
+"httpx".msg = "Offline by default: no network call at import, index, search or test time."
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+"tools/**" = ["S603", "T201"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+files = ["src", "tests", "tools"]
+mypy_path = "src"
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

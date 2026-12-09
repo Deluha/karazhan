@@ -15,7 +15,9 @@ ROOT = Path(__file__).resolve().parent.parent
 def main() -> int:
     uv = shutil.which("uv")
     if uv is None:
-        sys.stderr.write("uv was not found on the PATH; install it from https://docs.astral.sh/uv/\n")
+        sys.stderr.write(
+            "uv was not found on the PATH; install it from https://docs.astral.sh/uv/\n"
+        )
         return 1
     sys.stderr.write("Installing the locked development environment with uv...\n")
     return subprocess.run([uv, "sync", "--locked"], cwd=ROOT, check=False).returncode
