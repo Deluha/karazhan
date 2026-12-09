@@ -119,7 +119,7 @@ Phase 6 on, not first at release.
 
 | Phase | Status | Pull request |
 |---|---|---|
-| 1 — Foundations: engineering | Not started | |
+| 1 — Foundations: engineering | In review | [#3](https://github.com/Deluha/karazhan/pull/3) |
 | 2 — Foundations: agent guidance | Not started | |
 | 3 — Moroes: the store | Not started | |
 | 4 — The Curator: ingestion | Not started | |
