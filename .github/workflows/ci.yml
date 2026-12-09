@@ -167,10 +167,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: uvx "zizmor==${ZIZMOR_VERSION}" --format=github .github/workflows
 
+  ci-build:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+
   ci-gate:
     name: CI gate
     if: always()
-    needs: [ci-tests, ci-tests-lowest, ci-tests-oldest-sqlite, ci-pre-commit, ci-workflows]
+    needs:
+      - ci-tests
+      - ci-tests-lowest
+      - ci-tests-oldest-sqlite
+      - ci-pre-commit
+      - ci-workflows
+      - ci-build
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
