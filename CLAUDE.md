@@ -1,4 +1,4 @@
-# Project Karazhan — guidance for Claude Code sessions
+# Karazhan — guidance for Claude Code sessions
 
 Interim file. Phase 2 of [`ROADMAP.md`](ROADMAP.md) replaces it with the contract (`AGENTS.md`, with
 `CLAUDE.md` importing it), whose wording the owner confirms at that phase's sign-off. Until then this file
