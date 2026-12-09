@@ -46,7 +46,7 @@ jobs:
       - name: Install the locked environment
         run: uv sync --locked
       - name: SQLite version and compile options
-        run: uv run --no-sync python tools/sqlite_info.py
+        run: uv run --no-sync python tools/sqlite_info.py --require ENABLE_FTS5
       - name: Verify
         run: uv run --no-sync python tools/verify.py
 
@@ -67,9 +67,11 @@ jobs:
       - name: Install the lowest declared versions
         run: uv sync --resolution lowest-direct
       - name: SQLite version and compile options
-        run: uv run --no-sync python tools/sqlite_info.py
-      - name: Verify
-        run: uv run --no-sync python tools/verify.py
+        run: uv run --no-sync python tools/sqlite_info.py --require ENABLE_FTS5
+      # Only the tests: lint and type gates at their floor versions would fail on tool changes,
+      # not on the runtime compatibility this job is for.
+      - name: Tests
+        run: uv run --no-sync pytest -q --cov
 
   ci-tests-oldest-sqlite:
     name: tests (oldest supported SQLite)
@@ -97,7 +99,7 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: uv sync --locked --python "$PYTHON_PATH"
       - name: SQLite version and compile options
-        run: uv run --no-sync python tools/sqlite_info.py --expect "$MINIMUM_SQLITE"
+        run: uv run --no-sync python tools/sqlite_info.py --expect "$MINIMUM_SQLITE" --require ENABLE_FTS5
       - name: Verify
         run: uv run --no-sync python tools/verify.py
 
@@ -133,7 +135,10 @@ jobs:
           python-version: "3.11"
       - name: Install the locked environment
         run: uv sync --locked
+      # The gitleaks hook only scans staged changes; the two scans above cover the history and the tree.
       - name: Every hook on the whole tree
+        env:
+          SKIP: gitleaks
         run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure
 
   ci-workflows:
@@ -146,6 +151,7 @@ jobs:
       ACTIONLINT_VERSION: "1.7.12"
       ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
       ZIZMOR_VERSION: "1.33.1"
+      ZIZMOR_SHA256: 49eb92a95347e7da58c3123e4d5b297dbb6fe8ecc328e9db68df14c08e25e151
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -162,10 +168,15 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
+      - name: Install zizmor (pinned, hash verified)
+        run: |
+          echo "zizmor==${ZIZMOR_VERSION} --hash=sha256:${ZIZMOR_SHA256}" > "$RUNNER_TEMP/zizmor.txt"
+          uv venv "$RUNNER_TEMP/zizmor"
+          uv pip install --python "$RUNNER_TEMP/zizmor" --require-hashes -r "$RUNNER_TEMP/zizmor.txt"
       - name: zizmor
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uvx "zizmor==${ZIZMOR_VERSION}" --format=github .github/workflows
+        run: '"$RUNNER_TEMP/zizmor/bin/zizmor" --format=github .github/workflows'
 
   ci-build:
     uses: ./.github/workflows/build.yml

@@ -10,6 +10,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     uses: ./.github/workflows/build.yml
@@ -17,6 +21,7 @@ jobs:
       contents: read
     with:
       tag: ${{ github.event_name == 'push' && github.ref_name || '' }}
+      rehearsal: ${{ github.event_name == 'workflow_dispatch' }}
 
   publish-testpypi:
     name: publish to TestPyPI

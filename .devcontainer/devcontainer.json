@@ -1,7 +1,7 @@
 {
   "name": "Karazhan",
   "image": "mcr.microsoft.com/devcontainers/python:3.11-bookworm",
-  "postCreateCommand": "pipx install uv && python tools/setup_dev_env.py",
+  "postCreateCommand": "pipx install uv==0.13.13 && python tools/setup_dev_env.py",
   "customizations": {
     "vscode": {
       "extensions": ["charliermarsh.ruff", "ms-python.python", "ms-python.mypy-type-checker"]

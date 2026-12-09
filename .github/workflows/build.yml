@@ -6,9 +6,13 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: "The release tag; when set, it must be v followed by the package version."
+        description: "The release tag; when set, it must be v followed by the package version and be on main."
         type: string
         default: ""
+      rehearsal:
+        description: "Build a unique .devN version from the run number, so every TestPyPI rehearsal uploads."
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -31,6 +35,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A release tag is checked against the history of main.
+          fetch-depth: ${{ inputs.tag != '' && '0' || '1' }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
@@ -45,6 +51,17 @@ jobs:
             echo "Tag $TAG does not match the package version $version"
             exit 1
           fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Tag $TAG is not on main: only a merged commit, which passed the CI gate, is released"
+            exit 1
+          fi
+      - name: Stamp a unique rehearsal version
+        if: inputs.rehearsal
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          version="$(uv version --short)"
+          uv version --frozen "${version%%.dev*}.dev${RUN_NUMBER}"
       - name: Build the sdist and the wheel
         run: uv build --no-sources
       - name: Check the metadata
