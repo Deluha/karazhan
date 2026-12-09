@@ -56,7 +56,7 @@ packages = ["src/karazhan"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests", "tools"]
+src = ["src", "."]
 
 [tool.ruff.lint]
 select = [
