@@ -1,0 +1,126 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "karazhan"
+version = "0.1.0.dev0"
+description = "A local-first knowledge library: one SQLite file, ranked and cited passages, offline by default."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Deluhathol" }]
+keywords = ["search", "retrieval", "knowledge-base", "sqlite", "mcp", "documentation"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Text Processing :: Indexing",
+    "Typing :: Typed",
+]
+dependencies = ["click>=8.1"]
+
+[project.urls]
+Homepage = "https://github.com/Deluha/karazhan"
+Source = "https://github.com/Deluha/karazhan"
+Issues = "https://github.com/Deluha/karazhan/issues"
+Changelog = "https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md"
+
+[project.scripts]
+karazhan = "karazhan._cli:main"
+
+[dependency-groups]
+lint = ["mypy>=2.4", "ruff>=0.17"]
+test = ["hypothesis>=6.170", "pytest>=9.2", "pytest-cov>=7.1"]
+dev = [{ include-group = "lint" }, { include-group = "test" }, "pre-commit>=4.7"]
+
+[tool.uv]
+required-version = ">=0.11"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/karazhan",
+    "tests",
+    "tools",
+    "LICENSE",
+    "README.md",
+    "RELEASE_NOTES.md",
+    "pyproject.toml",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/karazhan"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "."]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # pycodestyle and pyflakes
+    "I",            # import order
+    "B",            # bugbear
+    "C4",           # comprehensions
+    "N",            # naming
+    "UP",           # pyupgrade
+    "SIM",          # simplify
+    "PT",           # pytest style
+    "S",            # bandit security checks
+    "T20",          # no print: the engine logs and only the command line renders
+    "TID",          # tidy imports, including the banned imports below
+    "RUF",          # ruff's own rules
+]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"socket".msg = "Offline by default: no network call at import, index, search or test time."
+"http.client".msg = "Offline by default: no network call at import, index, search or test time."
+"urllib.request".msg = "Offline by default: no network call at import, index, search or test time."
+"requests".msg = "Offline by default: no network call at import, index, search or test time."
+"httpx".msg = "Offline by default: no network call at import, index, search or test time."
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+"tools/**" = ["S603", "T201"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+files = ["src", "tests", "tools"]
+mypy_path = "src"
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
+
+[tool.coverage.run]
+branch = true
+source_pkgs = ["karazhan"]
+
+[tool.coverage.paths]
+source = ["src/karazhan", "*/site-packages/karazhan"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "@overload", "raise NotImplementedError"]

@@ -1,0 +1,2 @@
+# Line endings are LF everywhere, as .editorconfig and the hooks expect, also on Windows checkouts.
+* text=auto eol=lf

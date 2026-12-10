@@ -1,0 +1,84 @@
+# Build the distributions once, check them and smoke-test the wheel. Called by CI on every change
+# and by the release workflow, which publishes exactly what this job built.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "The release tag; when set, it must be v followed by the package version and be on main."
+        type: string
+        default: ""
+      rehearsal:
+        description: "Build a unique .devN version from the run number, so every TestPyPI rehearsal uploads."
+        type: boolean
+        default: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UV_VERSION: "0.13.13"
+  TWINE_VERSION: "7.0.0"
+
+jobs:
+  build:
+    name: build and check the distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A release tag is checked against the history of main.
+          fetch-depth: ${{ inputs.tag != '' && '0' || '1' }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: The tag matches the package version
+        if: inputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="$(uv version --short)"
+          if [ "$TAG" != "v${version}" ]; then
+            echo "Tag $TAG does not match the package version $version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Tag $TAG is not on main: only a merged commit, which passed the CI gate, is released"
+            exit 1
+          fi
+      - name: Stamp a unique rehearsal version
+        if: inputs.rehearsal
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          version="$(uv version --short)"
+          uv version --frozen "${version%%.dev*}.dev${RUN_NUMBER}"
+      - name: Build the sdist and the wheel
+        run: uv build --no-sources
+      - name: Check the metadata
+        run: uvx "twine==${TWINE_VERSION}" check --strict dist/*
+      - name: Install the wheel alone and run it
+        run: |
+          smoke="$RUNNER_TEMP/smoke"
+          uv venv --python 3.11 "$smoke"
+          uv pip install --python "$smoke" dist/*.whl
+          cd "$RUNNER_TEMP"
+          expected="karazhan $(cd "$GITHUB_WORKSPACE" && uv version --short)"
+          actual="$("$smoke/bin/karazhan" --version)"
+          echo "$actual"
+          [ "$actual" = "$expected" ]
+          "$smoke/bin/python" -c "import karazhan; print(karazhan.__version__)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error

@@ -1,0 +1,10 @@
+# Secret scan of staged changes (pre-commit) and of the commits and the tree (CI).
+# The default gitleaks rules apply; this file only adds what is specific to Karazhan.
+title = "Karazhan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Lockfile hashes are package checksums, not secrets"
+paths = ['''(^|/)uv\.lock$''']

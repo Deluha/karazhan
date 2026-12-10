@@ -1,0 +1,6 @@
+# zizmor configuration for the workflow security audit in CI.
+rules:
+  # The "$/" self-repository syntax for reusable workflows is not yet understood by actionlint,
+  # which also gates; "./" is equivalent for a call inside this repository.
+  self-repository:
+    disable: true

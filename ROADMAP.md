@@ -1,11 +1,11 @@
-# Project Karazhan — Roadmap
+# Karazhan — Roadmap
 
 The planned scope of the next release. `RELEASE_NOTES.md` records what shipped; this file records
 what is planned. A release's section leaves this file when the release is tagged. Owner decisions are dated.
 An item marked *confirmed* is a default the owner accepted on that date, including those that came from the
 independent review of 2026-11-25; its exact form is still shown at the phase's sign-off.
 
-## What Project Karazhan is
+## What Karazhan is
 
 A local-first knowledge library, open source under the MIT license. It ingests the documents a person or a
 team already has (Markdown, text, HTML, reStructuredText, Python docstrings, in local folders and git
@@ -27,13 +27,15 @@ What sets it apart from the retrieval projects that already exist:
 
 ## Name and homage
 
-The project is **Project Karazhan**; its repository name is `project-karazhan`, and its package and command
-are `karazhan` (owner, 2026-11-25; the names `karazhan` and `project-karazhan` were unregistered on PyPI on
-that date, and a name is only held once a real release is published under it).
+The project is **Karazhan**; its repository is `Deluha/karazhan`, and its package and command are `karazhan`
+(owner, 2026-12-09, replacing the name *Project Karazhan* and the repository name `project-karazhan` decided
+on 2026-11-25; the name `karazhan` was unregistered on PyPI on 2026-11-25, and a name is only held once a real
+release is published under it).
 
-The notice below stands in `README.md` and is carried by every release (owner, 2026-11-25):
+The notice below stands in `README.md` and is carried by every release (owner, 2026-11-25; the project's
+name in it updated by the owner on 2026-12-09):
 
-> Project Karazhan is an independent open source project, named after the legendary raid as an homage. It is
+> Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 > not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
 
 The project uses no Blizzard artwork, logo, font or text.
@@ -117,7 +119,7 @@ Phase 6 on, not first at release.
 
 | Phase | Status | Pull request |
 |---|---|---|
-| 1 — Foundations: engineering | Not started | |
+| 1 — Foundations: engineering | In review | [#3](https://github.com/Deluha/karazhan/pull/3) |
 | 2 — Foundations: agent guidance | Not started | |
 | 3 — Moroes: the store | Not started | |
 | 4 — The Curator: ingestion | Not started | |
@@ -189,14 +191,27 @@ configuration keys, the exit codes, the `--json` output and the MCP tools; every
 the version is 0.x a minor release may break a public item, with a release-notes entry. Machine-readable
 output carries `schema_version`. A newer Karazhan opens and migrates any older tower; there is no downgrade.
 
-Owner checklist (repository settings, done by the owner): rename the repository to `project-karazhan`;
-turn on secret scanning with push protection, private vulnerability reporting and code scanning; a ruleset on
+Owner checklist (repository settings, done by the owner): turn on secret scanning with push protection, private vulnerability reporting and code scanning; a ruleset on
 `main` requiring `CI gate` (no required approval while there is one maintainer); the PyPI and TestPyPI
 trusted publishers and the protected environment.
 
 Sign-off: the build backend; the type checker; the coverage floor; the supported Python versions
 and the minimum SQLite version; the command-line library (*confirmed 2026-11-25:* `click`); the minimum
 Python version (*confirmed 2026-11-25:* 3.11); the stability policy.
+
+Confirmed at sign-off (owner, 2026-12-09):
+
+- Build backend: `hatchling`.
+- Type checker: `mypy --strict`, gating from commit 2.
+- Coverage floor: 90 %, line and branch coverage of `src/karazhan`.
+- Supported Python versions: 3.11, 3.12, 3.13 and 3.14 on Linux, macOS and Windows; 3.15 joins once it is
+  final.
+- Minimum SQLite: 3.37.2 (Ubuntu 22.04), tested by the oldest-SQLite job on an `ubuntu-22.04` runner.
+- The stability policy as worded above.
+- Dependencies: `click>=8.1` at run time. Development groups locked in `uv.lock`: `ruff`, `mypy`, `pytest`,
+  `pytest-cov`, `hypothesis`, `pre-commit`; the offline fixture is the project's own, not `pytest-socket`.
+  `uv` drives the development environment through `tools/setup_dev_env.py`. CI-only, pinned and verified:
+  `gitleaks`, `actionlint`, `zizmor`.
 
 ### Phase 2 — Foundations: agent guidance
 
@@ -206,7 +221,7 @@ registries gets its mechanical guard in the phase that creates them.
 | Commit | Content |
 |---|---|
 | 1 | The contract: `AGENTS.md` holds the operating principles, the workflow for any change, the hard rules in short form and the ask-first list; `CLAUDE.md` imports it and adds the Claude-only parts (O2). At most 80 lines and 8 KiB each. |
-| 2 | The development skill `.claude/skills/project-karazhan-development/`: `SKILL.md` is a routing table that names the ONE file holding each task's detail. References: `conventions.md` (full form of each hard rule, simplicity audit, error handling), `style.md` (comments, console messages, CLI flags and exit codes), `architecture.md` (module map, codenames, naming), `qa-and-ci.md` (gates, the verify command, workflows, dependency policy), `checkers.md` (what each guard parses), `recipes.md` (grep-before-coding, the Implementation Decision format, orchestration, the lessons loop), and `workflows/changing-guidance.md`. Later phases add one workflow file and one routing row each. `evals/evals.json` holds routing and ask-first prompts to run by hand before a guidance change merges. |
+| 2 | The development skill `.claude/skills/karazhan-development/`: `SKILL.md` is a routing table that names the ONE file holding each task's detail. References: `conventions.md` (full form of each hard rule, simplicity audit, error handling), `style.md` (comments, console messages, CLI flags and exit codes), `architecture.md` (module map, codenames, naming), `qa-and-ci.md` (gates, the verify command, workflows, dependency policy), `checkers.md` (what each guard parses), `recipes.md` (grep-before-coding, the Implementation Decision format, orchestration, the lessons loop), and `workflows/changing-guidance.md`. Later phases add one workflow file and one routing row each. `evals/evals.json` holds routing and ask-first prompts to run by hand before a guidance change merges. |
 | 3 | Agents under `.claude/agents/`: `implementer` (writer, from a complete brief), `reader` (read-only, for reads over three files), `reviewer` (independent diff review, never the author, never edits), `scribe` (notes outside the repository, never committed). Model tier and effort live only in the agent frontmatter and one roles table in `recipes.md`, as tier aliases, never dated model identifiers. |
 | 4 | Checkers under `tools/`, each with its tests and its step in `tools/verify.py`: `check_guidance_integrity.py` (pointers and anchors resolve, the contract's budget, one routing row per reference, pointer-only rules and command skills) and `check_docs_sync.py` (a code change in a documented area moves its `README.md`; `[skip-docs]` on its own line in the commit body is the escape hatch; it runs in CI against the pull request base as `ci-docs-sync`, and locally through the verify). `check_conventions.py` starts with the rules no lint rule covers and grows with the lessons loop. |
 | 5 | Hooks and settings: `.claude/settings.json` (allow the verify, checker, `pytest`, `ruff` and read-only `git` commands; `ask` on the guidance machinery and CI paths; deny reads of `.env`, key and certificate files), `.claude/hooks/session-start.sh` (dev set-up in cloud sessions through `tools/setup_dev_env.py`, skipped when nothing that decides the install changed), `.claude/hooks/post_edit_check.py` (lint and the convention checker after a Python edit; never blocks on its own error). |
