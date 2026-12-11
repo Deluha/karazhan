@@ -41,6 +41,13 @@ and on the oldest supported SQLite, then scans the history for secrets and audit
 docs moved with the code (`[skip-docs]` on its own line in a commit body exempts that commit). A pull
 request merges only when the `CI gate` check passes.
 
+## Working with a coding agent
+
+[`AGENTS.md`](AGENTS.md) is the contract every coding agent follows here: the hard rules, the workflow
+for a change and what to ask the maintainer first. Claude Code reads it through `CLAUDE.md`, and
+`.claude/` holds the rest: the `karazhan-development` skill, the agents, the hooks and the settings. A
+change to any of them follows the skill's `workflows/changing-guidance.md`.
+
 ## Branches and pull requests
 
 - Branch from `main`; one topic per branch and per pull request.
