@@ -14,11 +14,11 @@
   `.claude/hooks/post_edit_check.py` runs ruff and the convention checker and reports what it finds.
 - **Cloud environment.** Sessions run in `karazhan-dev`: limited network with the package registries
   (PyPI included) and `test-files.pythonhosted.org` allowed, no setup script and no variables. To try a
-  release candidate published to TestPyPI, in a scratch virtual environment (never the project's
-  `.venv`), take only Karazhan's wheel from TestPyPI and every dependency from PyPI, since anyone can
-  upload to TestPyPI:
-  `uvx pip download --no-deps --index-url https://test.pypi.org/simple/ --dest <dir> "karazhan==<version>"`
-  `uv pip install --find-links <dir> "karazhan==<version>"`
+  release candidate published to TestPyPI, take only Karazhan's wheel from TestPyPI and every
+  dependency from PyPI (anyone can upload to TestPyPI), with `<scratch>` outside the repository:
+  `uv venv <scratch>/venv`
+  `uvx pip download --no-deps --only-binary :all: --index-url https://test.pypi.org/simple/ --dest <scratch>/wheels "karazhan==<version>"`
+  `uv pip install --python <scratch>/venv --find-links <scratch>/wheels "karazhan==<version>"`
 - Run `/clear` between unrelated tasks.
 
 ## Compact instructions

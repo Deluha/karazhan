@@ -42,10 +42,15 @@ Hook logic lives in `tools/agent_hooks.py`, tested in `tests/test_agent_hooks.py
 |---|---|---|
 | `session-start.sh` | A cloud session starts or resumes (`CLAUDE_CODE_REMOTE=true`) | Runs `tools/setup_dev_env.py` when a hash of `uv.lock`, `pyproject.toml`, `.pre-commit-config.yaml` and the set-up script differs from the stamp in `.venv`; reports a failure, never fails the session |
 | `post_edit_check.py` | After an Edit or Write of a Python file in the repository | Runs `ruff check` and `check_conventions.py` on it and reports their findings to Claude (exit 2); never blocks on its own error |
-| `scribe_write_guard.py` | Before the scribe writes | Refuses a write inside the repository. Hooks run `python3`: where there is none (some Windows machines), the post-edit hook reports nothing and this guard does not block |
+| `scribe_write_guard.py` | Before the scribe writes | Refuses a write inside the repository |
 | `permissions.allow` | Always | The verify, the checkers, `pytest`, `ruff` and read-only `git` commands run without a prompt |
 | `permissions.ask` | Always | An edit of `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/workflows/`, `.pre-commit-config.yaml` or `.gitleaks.toml` asks first |
-| `permissions.deny` | Always | No read of `.env` files, keys or certificates; no `git` `--output`, no `ruff check` flag that writes files or changes its configuration (`--fix`, `-o`, `--config` and the like), no `pytest` `--basetemp` or `--junit…`, which the prefix allow rules would otherwise let through. Allow rules match by prefix, so a new allowed command needs its writing flags denied |
+| `permissions.deny` | Always | No read of `.env` files, keys or certificates; the named flags of the allowed commands that write files or send data (`git --output`; `ruff --fix`, `-o`, `--config`, `--cache-dir`; `pytest --basetemp`, `--junit…`, `--log-file`, `--debug`, `--pastebin`, path-valued `--cov-report`, `cache_dir`, `log_file`) |
+
+The hooks run `python3`: on a machine without it (some Windows set-ups), the post-edit hook reports
+nothing and the scribe's guard does not block. Allow rules match by prefix, so the deny list is
+best-effort: it names known flags, and clustered short flags (`ruff check -eo <file>`) still pass. A
+new allowed command gets its writing flags denied, with cases in `tests/test_claude_settings.py`.
 
 ## Adding a rule
 
