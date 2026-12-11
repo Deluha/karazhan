@@ -34,6 +34,9 @@ class Outcome:
 STEPS: tuple[Step, ...] = (
     Step("lint", ("-m", "ruff", "check", ".")),
     Step("format", ("-m", "ruff", "format", "--check", ".")),
+    Step("conventions", ("tools/check_conventions.py",)),
+    Step("guidance", ("tools/check_guidance_integrity.py",)),
+    Step("docs-sync", ("tools/check_docs_sync.py",)),
     Step("types", ("-m", "mypy")),
     # Each platform's stubs differ (Windows sockets have no sendmsg): check them all from any host.
     Step("types-windows", ("-m", "mypy", "--platform", "win32")),
@@ -42,11 +45,11 @@ STEPS: tuple[Step, ...] = (
 )
 
 
-def dev_python() -> str:
+def dev_python(root: Path = ROOT) -> str:
     """The interpreter of the development environment, or the current one when there is none."""
     scripts = "Scripts" if sys.platform == "win32" else "bin"
     name = "python.exe" if sys.platform == "win32" else "python"
-    candidate = ROOT / ".venv" / scripts / name
+    candidate = root / ".venv" / scripts / name
     return str(candidate) if candidate.exists() else sys.executable
 
 

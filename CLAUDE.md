@@ -1,54 +1,25 @@
-# Karazhan — guidance for Claude Code sessions
+@AGENTS.md
 
-Interim file. Phase 2 of [`ROADMAP.md`](ROADMAP.md) replaces it with the contract (`AGENTS.md`, with
-`CLAUDE.md` importing it), whose wording the owner confirms at that phase's sign-off. Until then this file
-only points; where it and the roadmap differ, the roadmap wins.
+## Claude Code only
 
-## State of the repository
-
-Phase 1 built the engineering base: the `karazhan` package in `src/karazhan/` (its only command is
-`karazhan --version`), tests in `tests/`, the gates, pre-commit hooks and CI. There is no `.claude/`
-directory or product feature yet; Phase 2 adds the agent guidance. The roadmap's *Status* table says which
-phase is next. `CONTRIBUTING.md` describes the set-up and the gates.
-
-## Working here
-
-- Work follows the roadmap's *Running a phase* section: one phase per session and per pull request, in
-  order, each starting only when the previous phase's pull request is merged and its own sign-off items are
-  confirmed by the owner.
-- At the start of a phase read the whole roadmap once (*Running a phase*, step 1). It is about 41 KiB, so
-  afterwards re-read the section in hand rather than reloading the file.
-- The roadmap is the single source for scope, codenames, hard rules and owner decisions. Point to it rather
-  than copying from it, here or in any other doc.
-- Attended, ask rather than assume. Unattended, take the most reasonable reading and record the assumption
-  in the pull request description.
-- Cloud development sessions run in the `karazhan-dev` environment (limited network with package
-  registries allowed, no setup script or variables yet).
+- **Skill.** `karazhan-development` routes every task to the one file that holds its detail; read the
+  routed file before you change anything. Route each commit through its workflow file.
+- **Agents** in `.claude/agents/`: `implementer` (writes from a complete brief), `reader` (read-only, for a
+  read over more than three files), `reviewer` (reviews the diff independently; never the author, never
+  edits), `scribe` (notes outside the repository, never committed). Their tiers are in the roles table of
+  the skill's `recipes.md`.
+- **Commands:** `/verify`, `/review-diff`, `/guidance-change`.
+- **Hooks.** At session start in a cloud session, `.claude/hooks/session-start.sh` runs
+  `tools/setup_dev_env.py` when anything that decides the install changed. After a Python edit,
+  `.claude/hooks/post_edit_check.py` runs ruff and the convention checker and reports what it finds.
+- **Cloud environment.** Sessions run in `karazhan-dev`: limited network with the package registries
+  (PyPI included) and `test-files.pythonhosted.org` allowed, no setup script and no variables. To try a
+  release candidate published to TestPyPI, take only Karazhan's wheel from TestPyPI and every
+  dependency from PyPI (anyone can upload to TestPyPI), with `<scratch>` outside the repository:
+  `uv venv <scratch>/venv`
+  `uvx pip download --no-deps --only-binary :all: --index-url https://test.pypi.org/simple/ --dest <scratch>/wheels "karazhan==<version>"`
+  `uv pip install --python <scratch>/venv --find-links <scratch>/wheels "karazhan==<version>"`
 - Run `/clear` between unrelated tasks.
-
-## Commands
-
-- Set up: `python tools/setup_dev_env.py` (needs `uv`; installs `.venv` from `uv.lock` and the git hooks).
-- Verify every change: `python tools/verify.py` (ruff lint and format, strict mypy for Linux, Windows and
-  macOS, and the tests with the 90 % coverage floor), one pass/fail table. All gates must pass.
-- A single test: `uv run pytest tests/test_cli.py -q`.
-- Tests run offline: `tests/conftest.py` blocks every lookup and connection off this machine.
-
-The Phase 2 contract replaces this list.
-
-## Ask first
-
-The proposed list is the *Ask first* item under Phase 2 in the roadmap, final at that phase's sign-off.
-Until then, ask before:
-
-- Changing a dated owner decision, a scope rule, the design envelope or a phase's content in `ROADMAP.md`.
-- Changing the homage notice in `README.md` (see *Name and homage* in the roadmap).
-- Adding a dependency or a codename, or anything that sends or downloads data.
-- Changing repository settings, publishing, tagging or releasing.
-- Adding or changing guidance machinery and CI outside the phase that introduces them: this file and the
-  paths named in the roadmap's list.
-
-Never read, print or commit secret values (`.env*` files, keys, tokens).
 
 ## Compact instructions
 

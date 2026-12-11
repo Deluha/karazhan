@@ -13,6 +13,10 @@ on:
         description: "Build a unique .devN version from the run number, so every TestPyPI rehearsal uploads."
         type: boolean
         default: false
+      artifact:
+        description: "The name of the uploaded distributions; the release workflow downloads dist."
+        type: string
+        default: dist
 
 permissions: {}
 
@@ -55,6 +59,7 @@ jobs:
             echo "Tag $TAG is not on main: only a merged commit, which passed the CI gate, is released"
             exit 1
           fi
+      # From here on a rehearsal's uv.lock is stale: later steps must not use --locked.
       - name: Stamp a unique rehearsal version
         if: inputs.rehearsal
         env:
@@ -77,8 +82,23 @@ jobs:
           echo "$actual"
           [ "$actual" = "$expected" ]
           "$smoke/bin/python" -c "import karazhan; print(karazhan.__version__)"
+      # The sdist ships tests/ and tools/: its tests must pass outside a git checkout, against the
+      # built wheel and the locked run-time and test dependencies.
+      - name: Run the tests from the sdist
+        run: |
+          tests="$RUNNER_TEMP/sdist-tests"
+          mkdir -p "$tests"
+          tar -xzf dist/*.tar.gz -C "$tests" --strip-components=1
+          # --frozen, not --locked: a rehearsal has stamped a new version, so the lock is stale by
+          # design; CI's `uv sync --locked` checks the lock's freshness.
+          uv export --frozen --quiet --no-default-groups --group test --no-emit-project \
+            --output-file "$RUNNER_TEMP/test-requirements.txt"
+          uv venv --python 3.11 "$tests/.venv"
+          uv pip install --python "$tests/.venv" -r "$RUNNER_TEMP/test-requirements.txt" dist/*.whl
+          cd "$tests"
+          .venv/bin/python -m pytest -q --no-cov -p no:cacheprovider
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
+          name: ${{ inputs.artifact }}
           path: dist/
           if-no-files-found: error

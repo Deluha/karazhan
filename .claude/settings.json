@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(python tools/verify.py)",
+      "Bash(python tools/check_conventions.py *)",
+      "Bash(python tools/check_guidance_integrity.py)",
+      "Bash(python tools/check_docs_sync.py *)",
+      "Bash(uv run pytest *)",
+      "Bash(uv run --locked pytest *)",
+      "Bash(uv run ruff check *)",
+      "Bash(uv run ruff format --check *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git grep *)",
+      "Bash(git ls-files *)",
+      "Bash(git rev-parse *)",
+      "Bash(git merge-base *)",
+      "Bash(git branch --show-current)"
+    ],
+    "ask": [
+      "Edit(/AGENTS.md)",
+      "Edit(/CLAUDE.md)",
+      "Edit(/.claude/**)",
+      "Edit(/.github/workflows/**)",
+      "Edit(/.pre-commit-config.yaml)",
+      "Edit(/.gitleaks.toml)"
+    ],
+    "deny": [
+      "Bash(git diff *--ou*)",
+      "Bash(git log *--ou*)",
+      "Bash(git show *--ou*)",
+      "Bash(uv run ruff check *--fix*)",
+      "Bash(uv run ruff check *--unsafe-fixes*)",
+      "Bash(uv run ruff check *--add-noqa*)",
+      "Bash(uv run ruff check *--output-file*)",
+      "Bash(uv run ruff check *--config*)",
+      "Bash(uv run pytest *--basetemp*)",
+      "Bash(uv run pytest *--junit*)",
+      "Bash(uv run --locked pytest *--basetemp*)",
+      "Bash(uv run --locked pytest *--junit*)",
+      "Bash(uv run ruff check -o*)",
+      "Bash(uv run ruff check * -o*)",
+      "Bash(uv run ruff check *--cache-dir*)",
+      "Bash(uv run ruff format --check *--cache-dir*)",
+      "Bash(uv run ruff format --check *--config*)",
+      "Bash(uv run pytest *--log-file*)",
+      "Bash(uv run pytest *--debug*)",
+      "Bash(uv run pytest *--pastebin*)",
+      "Bash(uv run pytest *--rootdir*)",
+      "Bash(uv run pytest *cache_dir*)",
+      "Bash(uv run pytest *log_file*)",
+      "Bash(uv run --locked pytest *--log-file*)",
+      "Bash(uv run --locked pytest *--debug*)",
+      "Bash(uv run --locked pytest *--pastebin*)",
+      "Bash(uv run --locked pytest *--rootdir*)",
+      "Bash(uv run --locked pytest *cache_dir*)",
+      "Bash(uv run --locked pytest *log_file*)",
+      "Bash(git grep *-O*)",
+      "Bash(git grep *--open-files-in-pager*)",
+      "Bash(uv run pytest *--cov-report*xml*)",
+      "Bash(uv run pytest *--cov-report*html*)",
+      "Bash(uv run pytest *--cov-report*json*)",
+      "Bash(uv run pytest *--cov-report*lcov*)",
+      "Bash(uv run pytest *--cov-report*annotate*)",
+      "Bash(uv run pytest *--cov-report*markdown*)",
+      "Bash(uv run --locked pytest *--cov-report*xml*)",
+      "Bash(uv run --locked pytest *--cov-report*html*)",
+      "Bash(uv run --locked pytest *--cov-report*json*)",
+      "Bash(uv run --locked pytest *--cov-report*lcov*)",
+      "Bash(uv run --locked pytest *--cov-report*annotate*)",
+      "Bash(uv run --locked pytest *--cov-report*markdown*)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/*.p12)",
+      "Read(**/*.pfx)",
+      "Read(**/*.crt)",
+      "Read(**/id_rsa*)",
+      "Read(**/id_ecdsa*)",
+      "Read(**/id_ed25519*)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.sh\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/post_edit_check.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

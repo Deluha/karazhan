@@ -183,6 +183,38 @@ jobs:
     permissions:
       contents: read
 
+  # The TestPyPI rehearsal's build path (a stamped .devN version, a stale lock from there on) runs
+  # only on a manual release; building it here catches a break before a real rehearsal does.
+  ci-build-rehearsal:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+    with:
+      rehearsal: true
+      artifact: dist-rehearsal
+
+  ci-docs-sync:
+    name: docs move with the code
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the pull request's commits and its base
+      # Only a pull request has a base to compare with; on other events there is nothing to check.
+      - name: Every documented area changed moves its doc
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -z "$BASE_REF" ]; then
+            echo "Not a pull request: nothing to compare."
+            exit 0
+          fi
+          python3 tools/check_docs_sync.py --base "origin/$BASE_REF" --require-base
+
   ci-gate:
     name: CI gate
     if: always()
@@ -193,6 +225,8 @@ jobs:
       - ci-pre-commit
       - ci-workflows
       - ci-build
+      - ci-build-rehearsal
+      - ci-docs-sync
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
