@@ -6,6 +6,7 @@ context: fork
 agent: reviewer
 ---
 
-Review the diff from `$ARGUMENTS` (or `origin/main`) to `HEAD` as [recipes.md](../karazhan-development/recipes.md#review) describes.
+Review the diff to `HEAD` from the base ref given, or `origin/main` if none, as
+`.claude/skills/karazhan-development/recipes.md` ([Review](../karazhan-development/recipes.md#review)) describes. Base: $ARGUMENTS
 
 Ask first: nothing; report the findings, do not fix them.

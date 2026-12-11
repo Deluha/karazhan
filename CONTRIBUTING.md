@@ -37,9 +37,9 @@ Tests run offline: from start-up, `tests/conftest.py` makes any host name lookup
 datagram to an address other than this machine, fail (its docstring names the one known gap). The hooks scan
 staged changes for secrets and run ruff at commit, and run the fast tests at push. CI runs the gates on
 Linux, macOS and Windows with every supported Python version, on the lowest declared dependency versions
-and on the oldest supported SQLite, then scans the history for secrets and audits the workflows; on a pull request it also checks that the
-docs moved with the code (`[skip-docs]` on its own line in a commit body exempts that commit). A pull
-request merges only when the `CI gate` check passes.
+and on the oldest supported SQLite, then scans the history for secrets and audits the workflows; on a
+pull request it also checks that the docs moved with the code (`[skip-docs]` on its own line in a commit
+body exempts that commit). A pull request merges only when the `CI gate` check passes.
 
 ## Working with a coding agent
 

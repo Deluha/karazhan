@@ -8,8 +8,8 @@
       "Bash(python tools/check_docs_sync.py *)",
       "Bash(uv run pytest *)",
       "Bash(uv run --locked pytest *)",
-      "Bash(uv run ruff *)",
-      "Bash(uv run --locked ruff *)",
+      "Bash(uv run ruff check *)",
+      "Bash(uv run ruff format --check *)",
       "Bash(git status *)",
       "Bash(git diff *)",
       "Bash(git log *)",
@@ -29,6 +29,9 @@
       "Edit(/.gitleaks.toml)"
     ],
     "deny": [
+      "Bash(git diff *--output*)",
+      "Bash(git log *--output*)",
+      "Bash(git show *--output*)",
       "Read(**/.env)",
       "Read(**/.env.*)",
       "Read(**/*.pem)",

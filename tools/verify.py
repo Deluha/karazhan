@@ -45,11 +45,11 @@ STEPS: tuple[Step, ...] = (
 )
 
 
-def dev_python() -> str:
+def dev_python(root: Path = ROOT) -> str:
     """The interpreter of the development environment, or the current one when there is none."""
     scripts = "Scripts" if sys.platform == "win32" else "bin"
     name = "python.exe" if sys.platform == "win32" else "python"
-    candidate = ROOT / ".venv" / scripts / name
+    candidate = root / ".venv" / scripts / name
     return str(candidate) if candidate.exists() else sys.executable
 
 

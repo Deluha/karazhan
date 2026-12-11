@@ -37,7 +37,7 @@ def tree(tmp_path: Path) -> Path:
         tmp_path,
         f"{SKILL}/recipes.md",
         "# Recipes\n\n## The lessons loop\n\n| Agent | Role | Model tier | Effort | Tools |\n"
-        "|---|---|---|---|---|\n| `reader` | Reads | `haiku` | low | Read |\n",
+        "|---|---|---|---|---|\n| `reader` | Reads | `haiku` | low | Read, Grep |\n",
     )
     write(
         tmp_path,
@@ -47,7 +47,7 @@ def tree(tmp_path: Path) -> Path:
     write(
         tmp_path,
         ".claude/agents/reader.md",
-        "---\nname: reader\nmodel: haiku\neffort: low\n---\nRead.\n",
+        "---\nname: reader\nmodel: haiku\neffort: low\ntools: Read, Grep\n---\nRead.\n",
     )
     write(
         tmp_path,
@@ -67,6 +67,9 @@ def test_a_consistent_tree_passes(tree: Path) -> None:
     assert integrity.check(tree) == []
 
 
+@pytest.mark.skipif(
+    not (integrity.ROOT / ".claude").is_dir(), reason="the sdist carries no guidance files"
+)
 def test_the_repository_itself_passes() -> None:
     assert integrity.check() == []
 
@@ -197,3 +200,27 @@ def test_a_hook_must_name_a_script_that_exists(tree: Path) -> None:
     assert integrity.check_hooks(tree) == [
         ".claude/settings.json: hooks: .claude/hooks/gone.py does not exist"
     ]
+
+
+def test_the_roles_table_matches_the_agent_files_both_ways(tree: Path) -> None:
+    write(
+        tree,
+        ".claude/agents/reader.md",
+        "---\nname: reader\nmodel: haiku\neffort: low\ntools: Read\n---\n",
+    )
+    recipes = tree / f"{SKILL}/recipes.md"
+    recipes.write_text(recipes.read_text() + "| `scribe` | Notes | `haiku` | low | Write |\n")
+
+    problems = integrity.check_tiers(tree)
+
+    assert "differ from the roles table" in problems[0]
+    assert (
+        problems[1]
+        == f"{integrity.ROLES}: tiers: the roles table names scribe, which has no agent file"
+    )
+
+
+def test_an_at_sign_is_an_import_only_in_claude_md(tree: Path) -> None:
+    write(tree, f"{SKILL}/style.md", "@pytest.fixture is a decorator.\n")
+
+    assert integrity.check_pointers(tree) == []

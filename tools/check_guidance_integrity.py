@@ -51,10 +51,10 @@ def outside_fences(text: str) -> Iterator[tuple[int, str]]:
             yield number, line
 
 
-def local_links(text: str) -> Iterator[tuple[int, str]]:
-    """Each line number and target of a link or ``@`` import that points into the repository."""
+def local_links(text: str, imports: bool = False) -> Iterator[tuple[int, str]]:
+    """Each line number and target of a local link, and of an ``@`` import with ``imports``."""
     for number, line in outside_fences(text):
-        if imported := _IMPORT.match(line):
+        if imports and (imported := _IMPORT.match(line)):
             yield number, imported.group(1)
         for match in _LINK.finditer(line):
             if not match.group(1).startswith(_EXTERNAL):
@@ -103,7 +103,7 @@ def check_pointers(root: Path) -> list[str]:
     problems = []
     for path in guidance_files(root):
         text = path.read_text(encoding="utf-8")
-        for number, target in local_links(text):
+        for number, target in local_links(text, imports=path.name == "CLAUDE.md"):
             name, _, anchor = target.partition("#")
             resolved = (path.parent / name).resolve() if name else path
             where = f"{path.relative_to(root).as_posix()}:{number}"
@@ -185,36 +185,37 @@ def check_pointer_only(root: Path) -> list[str]:
     return problems
 
 
-def roles_table(root: Path) -> dict[str, tuple[str, str]]:
-    """Each agent's model tier and effort, as the roles table of ``recipes.md`` gives them."""
+def roles_table(root: Path) -> dict[str, tuple[str, str, str]]:
+    """Each agent's model tier, effort and tools, as the roles table of ``recipes.md`` says."""
     path = root / ROLES
     if not path.is_file():
         return {}
     roles = {}
     for cells in table_rows(path.read_text(encoding="utf-8")):
-        if len(cells) >= 4 and cells[0].startswith("`"):
-            roles[cells[0].strip("`")] = (cells[2].strip("`"), cells[3])
+        if len(cells) >= 5 and cells[0].startswith("`"):
+            roles[cells[0].strip("`")] = (cells[2].strip("`"), cells[3], cells[4])
     return roles
 
 
 def check_tiers(root: Path) -> list[str]:
     roles = roles_table(root)
     problems = []
+    seen = set()
     for path in sorted((root / ".claude" / "agents").glob("*.md")):
         name = path.relative_to(root).as_posix()
         fields, _ = split_frontmatter(path.read_text(encoding="utf-8"))
-        agent, model, effort = (
-            fields.get("name", ""),
-            fields.get("model", ""),
-            fields.get("effort", ""),
-        )
-        if model not in MODEL_ALIASES:
-            problems.append(f"{name}: tiers: model {model!r} is not a tier alias")
-        if roles.get(agent) != (model, effort):
+        agent = fields.get("name", "")
+        seen.add(agent)
+        found = (fields.get("model", ""), fields.get("effort", ""), fields.get("tools", ""))
+        if found[0] not in MODEL_ALIASES:
+            problems.append(f"{name}: tiers: model {found[0]!r} is not a tier alias")
+        if roles.get(agent) != found:
             problems.append(
-                f"{name}: tiers: model {model!r} and effort {effort!r} differ from the roles table"
+                f"{name}: tiers: model, effort and tools {found} differ from the roles table"
                 f" of {ROLES} ({roles.get(agent)})"
             )
+    for agent in sorted(set(roles) - seen):
+        problems.append(f"{ROLES}: tiers: the roles table names {agent}, which has no agent file")
     return problems
 
 

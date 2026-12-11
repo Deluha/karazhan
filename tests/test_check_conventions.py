@@ -50,6 +50,9 @@ def test_markdown_beyond_the_permanent_docs_is_reported(name: str) -> None:
     ]
 
 
+@pytest.mark.skipif(
+    not (conventions.ROOT / ".git").exists(), reason="needs a git checkout, not an sdist"
+)
 def test_the_repository_itself_passes(capsys: pytest.CaptureFixture[str]) -> None:
     assert conventions.main() == 0
     assert capsys.readouterr().out == ""
@@ -66,3 +69,11 @@ def test_given_paths_are_checked_and_paths_outside_the_root_ignored(
     assert conventions.main([str(module), str(tmp_path / "NOTES.md")], root) == 1
     assert capsys.readouterr().out.startswith("src/karazhan/store.py: public-module")
     assert conventions.main([str(tmp_path / "NOTES.md")], root) == 0
+
+
+def test_a_module_inside_a_private_subpackage_is_private() -> None:
+    assert problems("src/karazhan/_store/migrations.py") == []
+    assert problems("src/karazhan/store/_x.py") == []
+    assert problems("src/karazhan/api/search.py")[0].startswith(
+        "src/karazhan/api/search.py: public"
+    )

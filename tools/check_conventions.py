@@ -39,7 +39,8 @@ GUIDANCE_DIRS = (".claude", ".github")
 def problems_of(path: PurePosixPath) -> list[str]:
     """What the hard rules say is wrong with one file, given by its path from the root."""
     problems = []
-    if path.suffix == ".py" and path.is_relative_to(PACKAGE) and not path.name.startswith("_"):
+    inside = path.relative_to(PACKAGE).parts if path.is_relative_to(PACKAGE) else ()
+    if path.suffix == ".py" and inside and not any(part.startswith("_") for part in inside):
         problems.append(
             f"{path}: public-module: engine modules are private (_*.py) behind the facade"
             " karazhan/__init__.py (hard rule 8)"

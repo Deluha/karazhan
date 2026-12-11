@@ -13,14 +13,15 @@ digest() {
 }
 current=$(cat uv.lock pyproject.toml .pre-commit-config.yaml tools/setup_dev_env.py 2>/dev/null |
   digest | cut -d' ' -f1)
+# Without a hash tool there is nothing to compare: set up every time rather than never again.
 
-if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$current" ]; then
+if [ -n "$current" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$current" ]; then
   exit 0
 fi
 
 # What this prints on standard output reaches the session; the set-up's own output goes to stderr.
 if python3 tools/setup_dev_env.py 1>&2 && [ -d .venv ]; then
-  printf '%s\n' "$current" >"$stamp"
+  [ -z "$current" ] || printf '%s\n' "$current" >"$stamp"
   echo "karazhan: development environment set up in .venv"
 else
   echo "karazhan: tools/setup_dev_env.py failed; run it by hand and read its output"

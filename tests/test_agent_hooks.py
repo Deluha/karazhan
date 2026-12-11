@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from tools import agent_hooks
+from tools import agent_hooks, verify
 
 HOOKS = agent_hooks.ROOT / ".claude" / "hooks"
 # The sdist carries tests/ and tools/ but not .claude/.
@@ -97,7 +97,10 @@ class FakeRunner:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    (tmp_path / ".venv").mkdir()
+    """A tree with its own development interpreter, which the post-edit hook must use."""
+    scripts = tmp_path / ".venv" / ("Scripts" if sys.platform == "win32" else "bin")
+    scripts.mkdir(parents=True)
+    (scripts / ("python.exe" if sys.platform == "win32" else "python")).touch()
     return tmp_path
 
 
@@ -105,6 +108,7 @@ def test_an_edited_python_file_gets_ruff_and_the_convention_checker(repo: Path) 
     runner = FakeRunner()
 
     assert agent_hooks.post_edit_findings(edit_call(repo / "tools" / "x.py"), repo, runner) == []
+    assert {call[0] for call in runner.calls} == {verify.dev_python(repo)} != {sys.executable}
     assert [call[1:3] for call in runner.calls] == [
         ["-m", "ruff"],
         [str(repo / "tools" / "check_conventions.py"), str(repo / "tools" / "x.py")],

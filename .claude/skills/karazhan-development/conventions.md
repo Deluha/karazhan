@@ -27,7 +27,8 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
 6. **A retrieval change carries its Chess Event scores**, before and after, in the pull request. Binding
    from Phase 7, with its workflow file.
 7. **Docs move with the code.** A change to what a user sees updates `README.md` and adds an entry under
-   "Unreleased" in `RELEASE_NOTES.md`. Guarded by `tools/check_docs_sync.py`.
+   "Unreleased" in `RELEASE_NOTES.md`. `tools/check_docs_sync.py` guards the documented areas of its
+   `DOCUMENTED_AREAS`; the release-notes entry is checked in review.
 8. **Entry points hold only their flow.** A command parses its arguments, calls the engine and renders the
    result. Logic lives in private `_*.py` modules behind the facade `karazhan/__init__.py`, which re-exports
    the public names in `__all__`. Guarded by `tools/check_conventions.py` (no public module).

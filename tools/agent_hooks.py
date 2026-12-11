@@ -87,7 +87,7 @@ def post_edit_findings(
         return []
     if not (root / ".venv").is_dir():  # no development environment yet: nothing to run
         return []
-    python = verify.dev_python()
+    python = verify.dev_python(root)
     checks = (
         [python, "-m", "ruff", "check", "--output-format", "concise", str(path)],
         [python, str(root / "tools" / "check_conventions.py"), str(path)],
