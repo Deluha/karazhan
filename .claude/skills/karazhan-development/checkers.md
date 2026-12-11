@@ -45,10 +45,11 @@ Hook logic lives in `tools/agent_hooks.py`, tested in `tests/test_agent_hooks.py
 | `scribe_write_guard.py` | Before the scribe writes | Refuses a write inside the repository |
 | `permissions.allow` | Always | The verify, the checkers, `pytest`, `ruff` and read-only `git` commands run without a prompt |
 | `permissions.ask` | Always | An edit of `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/workflows/`, `.pre-commit-config.yaml` or `.gitleaks.toml` asks first |
-| `permissions.deny` | Always | No read of `.env` files, keys or certificates; the named flags of the allowed commands that write files or send data (`git --output`; `ruff --fix`, `-o`, `--config`, `--cache-dir`; `pytest --basetemp`, `--junit…`, `--log-file`, `--debug`, `--pastebin`, path-valued `--cov-report`, `--rootdir`, `cache_dir`, `log_file`) |
+| `permissions.deny` | Always | No read of `.env` files, keys or certificates; the named flags of the allowed commands that write files, run a program or send data (`git --output`, `git grep -O`; `ruff --fix`, `-o`, `--config`, `--cache-dir`; `pytest --basetemp`, `--junit…`, `--log-file`, `--debug`, `--pastebin`, file-writing `--cov-report` types, `--rootdir`, `cache_dir`, `log_file`) |
 
 The hooks run `python3`: on a machine without it (some Windows set-ups), the post-edit hook reports
-nothing and the scribe's guard does not block. Allow rules match by prefix, so the deny list is
+nothing and the scribe's guard does not block. With a `python3` older than 3.10 (macOS's own), the
+post-edit hook checks nothing and the scribe's guard refuses every write. Allow rules match by prefix, so the deny list is
 best-effort: it names known flags, and clustered short flags (`ruff check -eo <file>`) still pass. A
 new allowed command gets its writing flags denied, with cases in `tests/test_claude_settings.py`.
 

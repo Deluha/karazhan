@@ -55,10 +55,12 @@ def check_range(root: Path, base: str) -> list[str]:
         message = git(root, "log", "-1", "--format=%B", commit)
         if any(line.strip() == SKIP_MARKER for line in message.splitlines()):
             continue
-        files = git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", commit).split("\n")
+        files = git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commit).split(
+            "\0"
+        )
         for area in areas_of(files):
             needed.setdefault(area, []).append(commit[:12])
-    changed = set(git(root, "diff", "--name-only", start, "HEAD").split("\n"))
+    changed = set(git(root, "diff", "--name-only", "-z", start, "HEAD").split("\0"))
     return [
         f"{area}: changed by {', '.join(found)} but {DOCUMENTED_AREAS[area]} did not move;"
         f" update it, or put {SKIP_MARKER} on its own line in the commit body (hard rule 7)"

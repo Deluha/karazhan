@@ -109,7 +109,9 @@ def post_edit_check(
     """PostToolUse hook: report lint and convention findings. It never blocks on its own error."""
     try:
         findings = post_edit_findings(read_payload(stdin), root, run)
-    except Exception:  # the hook must never get in the way because it broke itself
+    except Exception as error:  # the hook must never get in the way because it broke itself
+        # Exit 0 keeps this line out of Claude's context; it shows in the hook's own log.
+        stderr.write(f"post-edit check: the hook failed ({error!r}); nothing checked\n")
         return 0
     if not findings:
         return 0

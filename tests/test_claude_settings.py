@@ -1,7 +1,8 @@
 """.claude/settings.json: which commands run without a prompt.
 
-Allow rules match by prefix, so each allowed command's flags that write files or send data are
-denied. These cases pin both sides. The matcher follows Claude Code's documented rule syntax: ``*``
+Allow rules match by prefix, so the known flags of each allowed command that write files, run a
+program or send data are denied (best-effort: see the skill's ``checkers.md``). These cases pin both
+sides. The matcher follows Claude Code's documented rule syntax: ``*``
 matches any text, and a trailing `` *`` also matches the bare command. It is a model of that
 syntax, not Claude Code itself.
 """
@@ -80,6 +81,12 @@ def test_everyday_commands_run_without_a_prompt(command: str) -> None:
         "uv run pytest --debug=trace.log",
         "uv run pytest --pastebin=all",
         "uv run pytest --cov-report=xml:coverage.xml",
+        "uv run pytest --cov --cov-report=markdown",
+        "uv run pytest --cov --cov-report=json",
+        "uv run pytest --cov --cov-report lcov",
+        "uv run pytest --cov --cov-report=annotate",
+        "git grep -Otouch hello",
+        "git grep --open-files-in-pager=rm -l -e .",
         "uv run pytest --cov-report xml:/tmp/coverage.xml",
         "uv run --locked pytest --cov-report html:/tmp/cov",
         "uv run pytest --rootdir=/tmp/elsewhere",

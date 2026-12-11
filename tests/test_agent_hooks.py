@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -143,7 +144,7 @@ def test_the_post_edit_hook_never_blocks_on_its_own_error(tmp_path: Path) -> Non
     stderr = io.StringIO()
 
     assert agent_hooks.post_edit_check(io.StringIO("not json"), stderr, tmp_path) == 0
-    assert stderr.getvalue() == ""
+    assert stderr.getvalue().startswith("post-edit check: the hook failed")
 
 
 def test_the_real_runner_returns_the_output(tmp_path: Path) -> None:
@@ -225,3 +226,18 @@ def test_the_post_edit_wrapper_runs_and_leaves_other_files_alone() -> None:
     )
 
     assert (completed.returncode, completed.stderr) == (0, "")
+
+
+@needs_hooks
+@pytest.mark.parametrize(
+    ("script", "code"), [("scribe_write_guard.py", agent_hooks.REPORT), ("post_edit_check.py", 0)]
+)
+def test_a_python3_older_than_3_10_is_handled_by_the_wrapper(
+    script: str, code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "version_info", (3, 9, 6))
+
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(str(HOOKS / script), run_name="__main__")
+
+    assert stopped.value.code == code

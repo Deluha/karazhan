@@ -92,3 +92,9 @@ def test_a_missing_base_passes_unless_required(
     assert run(repo, "--base", "nowhere") == 0
     assert "no base found among nowhere" in capsys.readouterr().out
     assert run(repo, "--base", "nowhere", "--require-base") == 1
+
+
+def test_a_file_with_a_non_ascii_name_counts(repo: Path) -> None:
+    commit(repo, {"src/karazhan/_café.py": "x\n"}, "Add a module")
+
+    assert run(repo) == 1
