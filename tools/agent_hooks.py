@@ -5,9 +5,13 @@ Claude: before a tool runs, that refuses the call; after it ran, it reports find
 """
 
 import json
+import subprocess
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TextIO
+
+from tools import verify
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -62,4 +66,52 @@ def scribe_write_guard(
     if refusal is None:
         return 0
     stderr.write(refusal + "\n")
+    return REPORT
+
+
+Runner = Callable[[Sequence[str], Path], subprocess.CompletedProcess[str]]
+
+
+def run_quietly(args: Sequence[str], root: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        list(args), cwd=root, capture_output=True, encoding="utf-8", errors="replace", check=False
+    )
+
+
+def post_edit_findings(
+    payload: dict[str, Any], root: Path = ROOT, run: Runner = run_quietly
+) -> list[str]:
+    """What ruff and the convention checker report on the Python file an edit just changed."""
+    path = target_path(payload)
+    if path is None or path.suffix != ".py" or not is_inside(path, root):
+        return []
+    if not (root / ".venv").is_dir():  # no development environment yet: nothing to run
+        return []
+    python = verify.dev_python()
+    checks = (
+        [python, "-m", "ruff", "check", "--output-format", "concise", str(path)],
+        [python, str(root / "tools" / "check_conventions.py"), str(path)],
+    )
+    findings = []
+    for args in checks:
+        completed = run(args, root)
+        if completed.returncode != 0:
+            findings.append((completed.stdout + completed.stderr).strip())
+    return findings
+
+
+def post_edit_check(
+    stdin: TextIO = sys.stdin,
+    stderr: TextIO = sys.stderr,
+    root: Path = ROOT,
+    run: Runner = run_quietly,
+) -> int:
+    """PostToolUse hook: report lint and convention findings. It never blocks on its own error."""
+    try:
+        findings = post_edit_findings(read_payload(stdin), root, run)
+    except Exception:  # the hook must never get in the way because it broke itself
+        return 0
+    if not findings:
+        return 0
+    stderr.write("\n".join(findings) + "\n")
     return REPORT

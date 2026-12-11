@@ -2,8 +2,10 @@
 
 import io
 import json
+import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -74,3 +76,135 @@ def test_the_wrapper_script_runs_the_guard() -> None:
 
     assert completed.returncode == agent_hooks.REPORT
     assert "inside the repository" in completed.stderr
+
+
+def edit_call(path: Path) -> dict[str, Any]:
+    return {"tool_name": "Edit", "tool_input": {"file_path": str(path)}}
+
+
+class FakeRunner:
+    """Records each command and answers with the given exit code and output."""
+
+    def __init__(self, returncode: int = 0, output: str = "") -> None:
+        self.returncode = returncode
+        self.output = output
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: Sequence[str], root: Path) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(args))
+        return subprocess.CompletedProcess(list(args), self.returncode, self.output, "")
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    (tmp_path / ".venv").mkdir()
+    return tmp_path
+
+
+def test_an_edited_python_file_gets_ruff_and_the_convention_checker(repo: Path) -> None:
+    runner = FakeRunner()
+
+    assert agent_hooks.post_edit_findings(edit_call(repo / "tools" / "x.py"), repo, runner) == []
+    assert [call[1:3] for call in runner.calls] == [
+        ["-m", "ruff"],
+        [str(repo / "tools" / "check_conventions.py"), str(repo / "tools" / "x.py")],
+    ]
+
+
+def test_findings_are_reported_to_claude(repo: Path) -> None:
+    runner = FakeRunner(1, "x.py:1:1: F401 unused import\n")
+    payload = io.StringIO(json.dumps(edit_call(repo / "x.py")))
+    stderr = io.StringIO()
+
+    assert agent_hooks.post_edit_check(payload, stderr, repo, runner) == agent_hooks.REPORT
+    assert "F401 unused import" in stderr.getvalue()
+
+
+@pytest.mark.parametrize("name", ["README.md", "../elsewhere/x.py"])
+def test_other_files_are_left_alone(repo: Path, name: str) -> None:
+    runner = FakeRunner(1)
+
+    assert agent_hooks.post_edit_findings(edit_call(repo / name), repo, runner) == []
+    assert runner.calls == []
+
+
+def test_nothing_runs_without_a_development_environment(tmp_path: Path) -> None:
+    runner = FakeRunner(1)
+
+    assert agent_hooks.post_edit_findings(edit_call(tmp_path / "x.py"), tmp_path, runner) == []
+    assert runner.calls == []
+
+
+def test_the_post_edit_hook_never_blocks_on_its_own_error(tmp_path: Path) -> None:
+    stderr = io.StringIO()
+
+    assert agent_hooks.post_edit_check(io.StringIO("not json"), stderr, tmp_path) == 0
+    assert stderr.getvalue() == ""
+
+
+def test_the_real_runner_returns_the_output(tmp_path: Path) -> None:
+    completed = agent_hooks.run_quietly([sys.executable, "-c", "print('hi')"], tmp_path)
+
+    assert (completed.returncode, completed.stdout) == (0, "hi\n")
+
+
+@needs_hooks
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the session-start hook runs in Linux cloud sessions"
+)
+class TestSessionStart:
+    """``.claude/hooks/session-start.sh``, run on a scratch tree with a stub set-up script."""
+
+    STUB = (
+        "import pathlib\n"
+        "pathlib.Path('.venv').mkdir(exist_ok=True)\n"
+        "with open('setup.log', 'a') as log:\n"
+        "    log.write('ran\\n')\n"
+    )
+
+    @pytest.fixture
+    def root(self, tmp_path: Path) -> Path:
+        (tmp_path / "tools").mkdir()
+        (tmp_path / "tools" / "setup_dev_env.py").write_text(self.STUB)
+        (tmp_path / "uv.lock").write_text("v1\n")
+        return tmp_path
+
+    def start(self, root: Path, remote: bool = True) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_REMOTE"}
+        env["CLAUDE_PROJECT_DIR"] = str(root)
+        if remote:
+            env["CLAUDE_CODE_REMOTE"] = "true"
+        return subprocess.run(  # noqa: S603
+            ["bash", str(HOOKS / "session-start.sh")],  # noqa: S607
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def runs(self, root: Path) -> int:
+        log = root / "setup.log"
+        return len(log.read_text().splitlines()) if log.exists() else 0
+
+    def test_it_does_nothing_outside_a_cloud_session(self, root: Path) -> None:
+        assert self.start(root, remote=False).returncode == 0
+        assert self.runs(root) == 0
+
+    def test_it_sets_up_once_until_the_lockfile_changes(self, root: Path) -> None:
+        first = self.start(root)
+        self.start(root)
+
+        assert first.stdout == "karazhan: development environment set up in .venv\n"
+        assert self.runs(root) == 1
+        (root / "uv.lock").write_text("v2\n")
+        self.start(root)
+        assert self.runs(root) == 2
+
+    def test_a_failed_set_up_is_reported_and_retried(self, root: Path) -> None:
+        (root / "tools" / "setup_dev_env.py").write_text("raise SystemExit(1)\n")
+
+        completed = self.start(root)
+
+        assert completed.returncode == 0
+        assert "failed" in completed.stdout
+        assert not (root / ".venv" / ".karazhan-setup").exists()

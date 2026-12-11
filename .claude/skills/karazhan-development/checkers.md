@@ -30,6 +30,22 @@ line per problem, naming the rule, and exits 1 when there is any.
 | `check_docs_sync.py` (`docs-sync`, and the `ci-docs-sync` job against the pull request's base) | the branch's commits since it left `origin/main` (or `main`, or `--base`) | a commit changing a documented area (`DOCUMENTED_AREAS`: `src/karazhan/` → `README.md`) when the doc did not move in the range; `[skip-docs]` on its own line in a commit body exempts that commit |
 
 `check_conventions.py` starts with the rules no lint rule covers and grows with the lessons loop.
+`check_guidance_integrity.py` also checks that every hook command in `.claude/settings.json` and the
+agents names a script that exists.
+
+## Hooks and permissions
+
+Hook logic lives in `tools/agent_hooks.py`, tested in `tests/test_agent_hooks.py`; the scripts in
+`.claude/hooks/` only find it. `.claude/settings.json` wires them and holds the permissions.
+
+| Guard | When | What it does |
+|---|---|---|
+| `session-start.sh` | A cloud session starts or resumes (`CLAUDE_CODE_REMOTE=true`) | Runs `tools/setup_dev_env.py` when a hash of `uv.lock`, `pyproject.toml`, `.pre-commit-config.yaml` and the set-up script differs from the stamp in `.venv`; reports a failure, never fails the session |
+| `post_edit_check.py` | After an Edit or Write of a Python file in the repository | Runs `ruff check` and `check_conventions.py` on it and reports their findings to Claude (exit 2); never blocks on its own error |
+| `scribe_write_guard.py` | Before the scribe writes | Refuses a write inside the repository |
+| `permissions.allow` | Always | The verify, the checkers, `pytest`, `ruff` and read-only `git` commands run without a prompt |
+| `permissions.ask` | Always | An edit of `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/workflows/`, `.pre-commit-config.yaml` or `.gitleaks.toml` asks first |
+| `permissions.deny` | Always | No read of `.env` files, keys or certificates |
 
 ## Adding a rule
 

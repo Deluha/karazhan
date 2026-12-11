@@ -181,3 +181,19 @@ def test_main_prints_each_problem_and_fails(tree: Path, capsys: pytest.CaptureFi
 
     assert integrity.main(tree) == 1
     assert "AGENTS.md: budget: the contract file is missing" in capsys.readouterr().out
+
+
+def test_a_hook_must_name_a_script_that_exists(tree: Path) -> None:
+    command = 'python3 \\"$CLAUDE_PROJECT_DIR/.claude/hooks/gone.py\\"'
+    write(tree, ".claude/settings.json", '{"hooks": {"x": [{"command": "' + command + '"}]}}')
+    write(tree, ".claude/hooks/here.sh", "")
+    write(
+        tree,
+        ".claude/agents/reader.md",
+        (tree / ".claude/agents/reader.md").read_text()
+        + "command: $CLAUDE_PROJECT_DIR/.claude/hooks/here.sh\n",
+    )
+
+    assert integrity.check_hooks(tree) == [
+        ".claude/settings.json: hooks: .claude/hooks/gone.py does not exist"
+    ]

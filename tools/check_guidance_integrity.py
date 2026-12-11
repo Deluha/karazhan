@@ -9,7 +9,8 @@ Rules, each named in its message (see the skill's ``checkers.md``):
   route of ``evals/evals.json`` is one of those rows;
 - pointer-only: path rules and command skills only point to a skill file and state their
   ask-first gate;
-- tiers: an agent's model is a tier alias and matches the roles table of ``recipes.md``.
+- tiers: an agent's model is a tier alias and matches the roles table of ``recipes.md``;
+- hooks: every hook command in ``.claude/settings.json`` and the agents names a script that exists.
 
 Prints one line per problem and exits 1 when there is any. The standard library only: frontmatter is
 read as top-level ``key: value`` lines, and nested blocks are skipped.
@@ -37,6 +38,7 @@ _IMPORT = re.compile(r"^@(\S+)\s*$")
 _HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
 _ASK_FIRST = re.compile(r"^\*{0,2}ask first", re.IGNORECASE)
 _EXTERNAL = ("http://", "https://", "mailto:")
+_HOOK_SCRIPT = re.compile(r"\$CLAUDE_PROJECT_DIR/([^\"'\s\\]+)")
 
 
 def outside_fences(text: str) -> Iterator[tuple[int, str]]:
@@ -216,6 +218,22 @@ def check_tiers(root: Path) -> list[str]:
     return problems
 
 
+def check_hooks(root: Path) -> list[str]:
+    sources = [
+        root / ".claude" / "settings.json",
+        *sorted((root / ".claude" / "agents").glob("*.md")),
+    ]
+    problems = []
+    for path in sources:
+        if not path.is_file():
+            continue
+        for script in _HOOK_SCRIPT.findall(path.read_text(encoding="utf-8")):
+            if not (root / script).is_file():
+                name = path.relative_to(root).as_posix()
+                problems.append(f"{name}: hooks: {script} does not exist")
+    return problems
+
+
 def check(root: Path = ROOT) -> list[str]:
     return [
         *check_pointers(root),
@@ -223,6 +241,7 @@ def check(root: Path = ROOT) -> list[str]:
         *check_routing(root),
         *check_pointer_only(root),
         *check_tiers(root),
+        *check_hooks(root),
     ]
 
 
