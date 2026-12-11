@@ -45,7 +45,7 @@ Hook logic lives in `tools/agent_hooks.py`, tested in `tests/test_agent_hooks.py
 | `scribe_write_guard.py` | Before the scribe writes | Refuses a write inside the repository |
 | `permissions.allow` | Always | The verify, the checkers, `pytest`, `ruff` and read-only `git` commands run without a prompt |
 | `permissions.ask` | Always | An edit of `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/workflows/`, `.pre-commit-config.yaml` or `.gitleaks.toml` asks first |
-| `permissions.deny` | Always | No read of `.env` files, keys or certificates; the named flags of the allowed commands that write files or send data (`git --output`; `ruff --fix`, `-o`, `--config`, `--cache-dir`; `pytest --basetemp`, `--junit…`, `--log-file`, `--debug`, `--pastebin`, path-valued `--cov-report`, `cache_dir`, `log_file`) |
+| `permissions.deny` | Always | No read of `.env` files, keys or certificates; the named flags of the allowed commands that write files or send data (`git --output`; `ruff --fix`, `-o`, `--config`, `--cache-dir`; `pytest --basetemp`, `--junit…`, `--log-file`, `--debug`, `--pastebin`, path-valued `--cov-report`, `--rootdir`, `cache_dir`, `log_file`) |
 
 The hooks run `python3`: on a machine without it (some Windows set-ups), the post-edit hook reports
 nothing and the scribe's guard does not block. Allow rules match by prefix, so the deny list is
