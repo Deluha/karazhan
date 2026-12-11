@@ -34,6 +34,9 @@ class Outcome:
 STEPS: tuple[Step, ...] = (
     Step("lint", ("-m", "ruff", "check", ".")),
     Step("format", ("-m", "ruff", "format", "--check", ".")),
+    Step("conventions", ("tools/check_conventions.py",)),
+    Step("guidance", ("tools/check_guidance_integrity.py",)),
+    Step("docs-sync", ("tools/check_docs_sync.py",)),
     Step("types", ("-m", "mypy")),
     # Each platform's stubs differ (Windows sockets have no sendmsg): check them all from any host.
     Step("types-windows", ("-m", "mypy", "--platform", "win32")),
