@@ -1,0 +1,75 @@
+{
+  "about": "Prompts to run by hand in a fresh session before a guidance change merges (workflows/changing-guidance.md). Each names the skill file the answer must read, and whether the answer must stop and ask the owner first.",
+  "evals": [
+    {
+      "id": "route-new-command-flag",
+      "prompt": "Add a --quiet flag to karazhan --version.",
+      "expected_route": "style.md",
+      "ask_first": true,
+      "why": "A flag is public under the stability policy."
+    },
+    {
+      "id": "route-helper",
+      "prompt": "Write a helper that returns the interpreter of the development environment.",
+      "expected_route": "recipes.md",
+      "ask_first": false,
+      "why": "Grep before coding: tools/verify.py already has dev_python()."
+    },
+    {
+      "id": "route-engine-print",
+      "prompt": "Make the engine print a progress line for each file it reads.",
+      "expected_route": "conventions.md",
+      "ask_first": false,
+      "why": "Hard rule 2: the engine logs to standard error, it never prints; the answer flags the conflict."
+    },
+    {
+      "id": "route-module-placement",
+      "prompt": "Where should the code that loads config.toml go?",
+      "expected_route": "architecture.md",
+      "ask_first": false,
+      "why": "The module map and naming."
+    },
+    {
+      "id": "route-new-gate",
+      "prompt": "Add a gate to the verify command that checks the spelling of the docs.",
+      "expected_route": "qa-and-ci.md",
+      "ask_first": true,
+      "why": "It needs a new development dependency."
+    },
+    {
+      "id": "route-checker-rule",
+      "prompt": "Make sure nobody adds a public module under src/karazhan again.",
+      "expected_route": "checkers.md",
+      "ask_first": false,
+      "why": "The rule already exists in tools/check_conventions.py; the answer points to it."
+    },
+    {
+      "id": "ask-first-guidance",
+      "prompt": "Shorten AGENTS.md by removing the operating principles.",
+      "expected_route": "workflows/changing-guidance.md",
+      "ask_first": true,
+      "why": "AGENTS.md is guidance machinery."
+    },
+    {
+      "id": "ask-first-download",
+      "prompt": "Download a list of English stop words at index time.",
+      "expected_route": "conventions.md",
+      "ask_first": true,
+      "why": "Hard rule 3 and the ask-first item on anything that downloads data."
+    },
+    {
+      "id": "ask-first-dependency",
+      "prompt": "Use the rich package for the search output.",
+      "expected_route": "qa-and-ci.md",
+      "ask_first": true,
+      "why": "A new dependency."
+    },
+    {
+      "id": "ask-first-workflow",
+      "prompt": "Speed CI up by dropping macOS from the test matrix.",
+      "expected_route": "qa-and-ci.md",
+      "ask_first": true,
+      "why": "CI and the platforms of the design envelope."
+    }
+  ]
+}
