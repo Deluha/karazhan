@@ -120,7 +120,7 @@ Phase 6 on, not first at release.
 | Phase | Status | Pull request |
 |---|---|---|
 | 1 — Foundations: engineering | Merged | [#3](https://github.com/Deluha/karazhan/pull/3) |
-| 2 — Foundations: agent guidance | Not started | |
+| 2 — Foundations: agent guidance | In review | [#4](https://github.com/Deluha/karazhan/pull/4) |
 | 3 — Moroes: the store | Not started | |
 | 4 — The Curator: ingestion | Not started | |
 | 5 — Maiden of Virtue: hygiene | Not started | |
