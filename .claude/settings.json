@@ -29,9 +29,13 @@
       "Edit(/.gitleaks.toml)"
     ],
     "deny": [
-      "Bash(git diff *--output*)",
-      "Bash(git log *--output*)",
-      "Bash(git show *--output*)",
+      "Bash(git diff *--ou*)",
+      "Bash(git log *--ou*)",
+      "Bash(git show *--ou*)",
+      "Bash(uv run ruff check *--fix*)",
+      "Bash(uv run ruff check *--unsafe-fixes*)",
+      "Bash(uv run ruff check *--add-noqa*)",
+      "Bash(uv run ruff check *--output-file*)",
       "Read(**/.env)",
       "Read(**/.env.*)",
       "Read(**/*.pem)",

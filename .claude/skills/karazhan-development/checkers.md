@@ -45,7 +45,7 @@ Hook logic lives in `tools/agent_hooks.py`, tested in `tests/test_agent_hooks.py
 | `scribe_write_guard.py` | Before the scribe writes | Refuses a write inside the repository |
 | `permissions.allow` | Always | The verify, the checkers, `pytest`, `ruff` and read-only `git` commands run without a prompt |
 | `permissions.ask` | Always | An edit of `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/workflows/`, `.pre-commit-config.yaml` or `.gitleaks.toml` asks first |
-| `permissions.deny` | Always | No read of `.env` files, keys or certificates |
+| `permissions.deny` | Always | No read of `.env` files, keys or certificates; no `git` `--output` and no `ruff check` flag that writes files, which the allow rules would otherwise let through |
 
 ## Adding a rule
 

@@ -212,3 +212,16 @@ class TestSessionStart:
         assert completed.returncode == 0
         assert "failed" in completed.stdout
         assert not (root / ".venv" / ".karazhan-setup").exists()
+
+
+@needs_hooks
+def test_the_post_edit_wrapper_runs_and_leaves_other_files_alone() -> None:
+    completed = subprocess.run(  # noqa: S603 - this repository's own script
+        [sys.executable, str(HOOKS / "post_edit_check.py")],
+        input=json.dumps(edit_call(agent_hooks.ROOT / "README.md")),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (completed.returncode, completed.stderr) == (0, "")

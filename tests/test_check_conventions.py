@@ -73,7 +73,9 @@ def test_given_paths_are_checked_and_paths_outside_the_root_ignored(
 
 def test_a_module_inside_a_private_subpackage_is_private() -> None:
     assert problems("src/karazhan/_store/migrations.py") == []
-    assert problems("src/karazhan/store/_x.py") == []
+    assert problems("src/karazhan/store/__init__.py")[0].startswith(
+        "src/karazhan/store/__init__.py: public"
+    )
     assert problems("src/karazhan/api/search.py")[0].startswith(
         "src/karazhan/api/search.py: public"
     )
