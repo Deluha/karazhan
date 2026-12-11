@@ -5,26 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._git import commit, git
 from tools import verify
-
-GIT_ENV = {
-    "GIT_AUTHOR_NAME": "Test",
-    "GIT_AUTHOR_EMAIL": "test@example.invalid",
-    "GIT_COMMITTER_NAME": "Test",
-    "GIT_COMMITTER_EMAIL": "test@example.invalid",
-}
-
-
-def git(root: Path, *args: str) -> str:
-    completed = subprocess.run(  # noqa: S603
-        ["git", *args],  # noqa: S607
-        cwd=root,
-        env={**os.environ, **GIT_ENV},
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return completed.stdout
 
 
 def test_no_git_variable_reaches_a_test() -> None:
@@ -36,9 +18,7 @@ def test_git_tests_leave_the_callers_repository_alone(tmp_path: Path) -> None:
     decoy = tmp_path / "decoy"
     decoy.mkdir()
     git(decoy, "init", "-q", "-b", "main")
-    (decoy / "a.txt").write_text("a\n")
-    git(decoy, "add", "a.txt")
-    git(decoy, "commit", "-q", "-m", "Decoy")
+    commit(decoy, {"a.txt": "a\n"}, "Decoy")
     before = git(decoy, "for-each-ref")
 
     completed = subprocess.run(

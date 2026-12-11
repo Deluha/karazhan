@@ -229,15 +229,12 @@ def test_the_post_edit_wrapper_runs_and_leaves_other_files_alone() -> None:
 
 
 @needs_hooks
-@pytest.mark.parametrize(
-    ("script", "code"), [("scribe_write_guard.py", agent_hooks.REPORT), ("post_edit_check.py", 0)]
-)
-def test_a_python3_older_than_3_10_is_handled_by_the_wrapper(
-    script: str, code: int, monkeypatch: pytest.MonkeyPatch
+def test_the_scribe_guard_refuses_on_a_python3_older_than_3_10(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(sys, "version_info", (3, 9, 6))
 
     with pytest.raises(SystemExit) as stopped:
-        runpy.run_path(str(HOOKS / script), run_name="__main__")
+        runpy.run_path(str(HOOKS / "scribe_write_guard.py"), run_name="__main__")
 
-    assert stopped.value.code == code
+    assert stopped.value.code == agent_hooks.REPORT

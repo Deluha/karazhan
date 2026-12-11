@@ -49,8 +49,9 @@ Hook logic lives in `tools/agent_hooks.py`, tested in `tests/test_agent_hooks.py
 
 The hooks run `python3`: on a machine without it (some Windows set-ups), the post-edit hook reports
 nothing and the scribe's guard does not block. With a `python3` older than 3.10 (macOS's own), the
-post-edit hook checks nothing and the scribe's guard refuses every write. Allow rules match by prefix, so the deny list is
-best-effort: it names known flags, and clustered short flags (`ruff check -eo <file>`) still pass. A
+post-edit hook checks nothing and the scribe's guard refuses every write. Allow rules match by
+prefix, so the deny list is best-effort: it names known flags, and clustered short flags
+(`ruff check -eo <file>`) still pass. A
 new allowed command gets its writing flags denied, with cases in `tests/test_claude_settings.py`.
 
 ## Adding a rule

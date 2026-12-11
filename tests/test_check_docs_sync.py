@@ -1,40 +1,11 @@
 """tools/check_docs_sync.py: a change to a documented area moves its doc."""
 
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests._git import commit, git
 from tools import check_docs_sync as docs_sync
-
-GIT_ENV = {
-    "GIT_AUTHOR_NAME": "Test",
-    "GIT_AUTHOR_EMAIL": "test@example.invalid",
-    "GIT_COMMITTER_NAME": "Test",
-    "GIT_COMMITTER_EMAIL": "test@example.invalid",
-    "GIT_CONFIG_GLOBAL": os.devnull,
-    "GIT_CONFIG_NOSYSTEM": "1",
-}
-
-
-def git(root: Path, *args: str) -> None:
-    subprocess.run(  # noqa: S603
-        ["git", *args],  # noqa: S607
-        cwd=root,
-        env={**os.environ, **GIT_ENV},
-        check=True,
-        capture_output=True,
-    )
-
-
-def commit(root: Path, files: dict[str, str], message: str) -> None:
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", message)
 
 
 @pytest.fixture
