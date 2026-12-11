@@ -13,6 +13,10 @@ on:
         description: "Build a unique .devN version from the run number, so every TestPyPI rehearsal uploads."
         type: boolean
         default: false
+      artifact:
+        description: "The name of the uploaded distributions; the release workflow downloads dist."
+        type: string
+        default: dist
 
 permissions: {}
 
@@ -95,6 +99,6 @@ jobs:
           .venv/bin/python -m pytest -q --no-cov -p no:cacheprovider
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
+          name: ${{ inputs.artifact }}
           path: dist/
           if-no-files-found: error

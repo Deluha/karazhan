@@ -290,6 +290,7 @@ Confirmed at sign-off (owner, 2026-12-11):
   TestPyPI and every dependency from PyPI; deny rules block the known writing flags of the allowed
   `ruff`, `pytest` and `git` commands, best-effort as allow rules match by prefix; the build job runs
   the tests from the unpacked sdist; hooks needing `python3` on Windows is accepted and documented.
+  CI also runs the rehearsal's build path on every change (`ci-build-rehearsal`).
 
 ### Phase 3 — Moroes: the store
 

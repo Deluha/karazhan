@@ -25,7 +25,7 @@ commit; the fast tests (`pytest -x --no-cov`) at push. Never bypass them with `-
 
 | Workflow | Jobs |
 |---|---|
-| `.github/workflows/ci.yml` | `ci-tests` (Linux, macOS, Windows × every supported Python), `ci-tests-lowest`, `ci-tests-oldest-sqlite`, `ci-pre-commit` (every hook, then the pinned history and tree secret scan), `ci-workflows` (actionlint and zizmor), `ci-build`, `ci-docs-sync` (`tools/check_docs_sync.py` against the pull request's base), all ending in `CI gate`, the one required check |
+| `.github/workflows/ci.yml` | `ci-tests` (Linux, macOS, Windows × every supported Python), `ci-tests-lowest`, `ci-tests-oldest-sqlite`, `ci-pre-commit` (every hook, then the pinned history and tree secret scan), `ci-workflows` (actionlint and zizmor), `ci-build`, `ci-build-rehearsal` (the TestPyPI rehearsal's build, nothing published), `ci-docs-sync` (`tools/check_docs_sync.py` against the pull request's base), all ending in `CI gate`, the one required check |
 | `.github/workflows/build.yml` | sdist and wheel, metadata check, install-from-wheel smoke test, the tests run from the unpacked sdist |
 | `.github/workflows/release.yml` | Publish by trusted publishing with attestations, in a protected environment |
 

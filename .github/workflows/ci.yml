@@ -183,6 +183,16 @@ jobs:
     permissions:
       contents: read
 
+  # The TestPyPI rehearsal's build path (a stamped .devN version, a stale lock from there on) runs
+  # only on a manual release; building it here catches a break before a real rehearsal does.
+  ci-build-rehearsal:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+    with:
+      rehearsal: true
+      artifact: dist-rehearsal
+
   ci-docs-sync:
     name: docs move with the code
     runs-on: ubuntu-latest
@@ -215,6 +225,7 @@ jobs:
       - ci-pre-commit
       - ci-workflows
       - ci-build
+      - ci-build-rehearsal
       - ci-docs-sync
     runs-on: ubuntu-latest
     timeout-minutes: 5
