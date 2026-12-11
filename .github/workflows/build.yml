@@ -77,6 +77,18 @@ jobs:
           echo "$actual"
           [ "$actual" = "$expected" ]
           "$smoke/bin/python" -c "import karazhan; print(karazhan.__version__)"
+      # The sdist ships tests/ and tools/: its tests must pass outside a git checkout, against the
+      # built wheel and the locked test dependencies.
+      - name: Run the tests from the sdist
+        run: |
+          tests="$RUNNER_TEMP/sdist-tests"
+          mkdir -p "$tests"
+          tar -xzf dist/*.tar.gz -C "$tests" --strip-components=1
+          uv export --locked --only-group test --no-emit-project --output-file "$RUNNER_TEMP/test-requirements.txt"
+          uv venv --python 3.11 "$tests/.venv"
+          uv pip install --python "$tests/.venv" -r "$RUNNER_TEMP/test-requirements.txt" dist/*.whl
+          cd "$tests"
+          .venv/bin/python -m pytest -q --no-cov -p no:cacheprovider
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist

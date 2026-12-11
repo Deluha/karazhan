@@ -286,6 +286,10 @@ Confirmed at sign-off (owner, 2026-12-11):
 - The contract's budget: at most 80 lines and 8 KiB for each of `AGENTS.md` and `CLAUDE.md`.
 - `CLAUDE.md` names the cloud environment `karazhan-dev` (package registries and
   `test-files.pythonhosted.org` allowed) and how to install a release from TestPyPI.
+- After the phase review (owner, 2026-12-11): the TestPyPI install takes only Karazhan's wheel from
+  TestPyPI and every dependency from PyPI; deny rules block the writing flags of the allowed `ruff`,
+  `pytest` and `git` commands; the build job runs the tests from the unpacked sdist; hooks needing
+  `python3` on Windows is accepted and documented.
 
 ### Phase 3 — Moroes: the store
 

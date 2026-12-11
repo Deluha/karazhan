@@ -10,13 +10,15 @@
   the skill's `recipes.md`.
 - **Commands:** `/verify`, `/review-diff`, `/guidance-change`.
 - **Hooks.** At session start in a cloud session, `.claude/hooks/session-start.sh` runs
-  `tools/setup_dev_env.py` when the lockfile or `pyproject.toml` changed. After a Python edit,
+  `tools/setup_dev_env.py` when anything that decides the install changed. After a Python edit,
   `.claude/hooks/post_edit_check.py` runs ruff and the convention checker and reports what it finds.
 - **Cloud environment.** Sessions run in `karazhan-dev`: limited network with the package registries
   (PyPI included) and `test-files.pythonhosted.org` allowed, no setup script and no variables. To try a
-  release candidate published to TestPyPI:
-  `uv pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ --index-strategy unsafe-best-match "karazhan==<version>"`
-  Install it in a scratch virtual environment, never in the project's `.venv`.
+  release candidate published to TestPyPI, in a scratch virtual environment (never the project's
+  `.venv`), take only Karazhan's wheel from TestPyPI and every dependency from PyPI, since anyone can
+  upload to TestPyPI:
+  `uvx pip download --no-deps --index-url https://test.pypi.org/simple/ --dest <dir> "karazhan==<version>"`
+  `uv pip install --find-links <dir> "karazhan==<version>"`
 - Run `/clear` between unrelated tasks.
 
 ## Compact instructions
