@@ -6,7 +6,7 @@ import re
 from itertools import pairwise
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from karazhan._chunker import (
@@ -284,6 +284,83 @@ def test_a_div_of_two_hundred_line_breaks_is_cut_into_passages_within_the_cap() 
     assert all(count(p.text) <= MAX for p in passages)
     assert sum(count(p.text) for p in passages) == 800
     assert not any(p.oversized for p in passages)
+
+
+# The cap holds with the headings that go with a block
+
+
+@pytest.mark.parametrize("joiner", ["", "\n", "\n\n"], ids=["minified", "lines", "blank lines"])
+def test_a_heading_and_a_paragraph_that_together_pass_the_cap_are_cut_within_it(
+    joiner: str,
+) -> None:
+    page = joiner.join(["<h1>Title</h1>", f"<p>{words(300)}</p>"])
+
+    passages = passages_of("html", page)
+
+    assert [count(p.text) for p in passages] == [201, 100]
+    assert passages[0].text.startswith("Title\n\nw0 ")
+    assert not any(p.oversized for p in passages)
+    assert " ".join(p.text for p in passages).split()[1:] == words(300).split()
+
+
+def test_a_heading_of_ten_words_leaves_the_paragraph_after_it_room_for_the_rest_of_the_cap() -> (
+    None
+):
+    page = f"<h2>{words(10, 'h')}</h2><p>{words(295)}</p>"
+
+    passages = passages_of("html", page)
+
+    assert [count(p.text) for p in passages] == [210, 95]
+    assert not any(p.oversized for p in passages)
+
+
+def test_headings_one_above_another_all_count_towards_the_cap_of_the_block_after_them() -> None:
+    page = f"<h1>{words(60, 'a')}</h1><h3>{words(60, 'b')}</h3><p>{words(200)}</p>"
+
+    passages = passages_of("html", page)
+
+    assert [count(p.text) for p in passages] == [300, 20]
+    assert not any(p.oversized for p in passages)
+
+
+def test_a_line_of_a_python_comment_over_the_cap_is_cut_at_words_and_cites_its_line() -> None:
+    passages = passages_of("python", f"# {words(400)}\nx = 1\n")
+
+    assert [count(p.text) for p in passages] == [200, 200]
+    assert spans(passages) == [(1, 1)] * 2
+    assert not any(p.oversized for p in passages)
+
+
+def test_the_long_line_of_a_comment_is_cut_where_the_rest_is_cut_at_lines() -> None:
+    rows = [words(10, "a"), words(350, "b"), words(10, "c")]
+
+    passages = passages_of("python", "".join(f"# {row}\n" for row in rows))
+
+    assert all(count(p.text) <= MAX for p in passages)
+    assert not any(p.oversized for p in passages)
+    assert (spans(passages)[0][0], spans(passages)[-1][1]) == (1, 3)
+    assert {w for p in passages for w in p.text.split()} == {w for r in rows for w in r.split()}
+
+
+def test_a_markdown_heading_and_a_paragraph_that_can_be_cut_at_lines_stay_within_the_cap() -> None:
+    passages = markdown(f"# Title\n\n{long_paragraph(30, 10)}")
+
+    assert all(count(p.text) <= MAX for p in passages)
+    assert not any(p.oversized for p in passages)
+    assert passages[0].text.startswith("# Title\n\nl0x0 ")
+
+
+def test_a_single_line_over_the_cap_in_a_verbatim_source_stays_whole_and_oversized() -> None:
+    for name, text in [
+        ("markdown", f"# Title\n\n{words(400)}"),
+        ("text", words(400)),
+        ("rst", f"Title\n=====\n\n{words(400)}"),
+        ("markdown", f"## {words(10, 'h')}\n\n{words(295)}"),
+    ]:
+        passages = passages_of(name, text)
+
+        assert [p.oversized for p in passages] == [True], name
+        assert passages[0].text == text
 
 
 # Long paragraphs: line cuts and overlap
@@ -612,14 +689,21 @@ def test_extracted_text_passages_are_in_bounds_ascending_capped_and_the_joined_b
 def test_html_passages_start_at_every_level_one_or_two_heading_and_keep_the_cap(
     joiner: str,
 ) -> None:
-    paragraph = st.lists(SENTENCE, min_size=20, max_size=300).map(" ".join)
-    sections = st.tuples(st.integers(1, 6), st.lists(paragraph, max_size=3))
+    # Paragraph lengths crowd round the cap, where a heading welded to a paragraph tips it over.
+    length = st.one_of(st.integers(270, 301), st.integers(1, 450))
+    sections = st.tuples(st.integers(1, 6), st.integers(0, 15), st.lists(length, max_size=3))
 
+    @example([(1, 0, [300])])
+    @example([(2, 9, [295])])
     @given(st.lists(sections, min_size=1, max_size=8))
-    def check(parts: list[tuple[int, list[str]]]) -> None:
+    def check(parts: list[tuple[int, int, list[int]]]) -> None:
+        def paragraph(size: int) -> str:
+            return " ".join(f"w{i}." if i % 9 == 8 else f"w{i}" for i in range(size))
+
         page = joiner.join(
-            f"<h{level}>mark{index}</h{level}>" + joiner.join(f"<p>{p}</p>" for p in paragraphs)
-            for index, (level, paragraphs) in enumerate(parts)
+            f"<h{level}>mark{index}{' h' * extra}</h{level}>"
+            + joiner.join(f"<p>{paragraph(size)}</p>" for size in sizes)
+            for index, (level, extra, sizes) in enumerate(parts)
         )
         passages = passages_of("html", page)
 

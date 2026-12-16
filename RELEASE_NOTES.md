@@ -52,11 +52,12 @@ while the version is 0.x, a minor release may break a public item, and the entry
   valid UTF-8 is skipped the same way, and so is a folder that can be listed but not searched. A git
   source whose `.git` is gone is skipped as a whole, not read as the repository around it. A Windows
   junction is never followed, as a symbolic link is not. `--dry-run` reports what would change and writes
-  nothing. Passages hold at most 300 words, except a fence, table or list item (never cut) and a single
-  over-long line of Markdown or text. The text of HTML and Python is cut at the boundaries of its blocks,
-  and a block over the cap at word boundaries (at a sentence end where one falls in range); such a
-  passage cites its block's lines, so a minified page, a long docstring or a long run of `<br>` lines
-  gives several passages that may cite the same lines, and a heading of level 1 or 2 starts a passage on
+  nothing. Passages hold at most 300 words, the heading that goes with a block counted, except a fence, table
+  or list item (never cut) and a single over-long line of Markdown, text or reStructuredText, each with
+  its heading. The text of HTML and Python is cut at the boundaries of its blocks, and a block that
+  would pass the cap with its heading at word boundaries (at a sentence end where one falls in range);
+  such a passage cites its block's lines, so a minified page, a long docstring, a long comment line or a
+  long run of `<br>` lines gives several passages that may cite the same lines, and a heading of level 1 or 2 starts a passage on
   one line of HTML as on many.
 - HTML: a page with a `<main>` is read from `<main>` only; one without reads every top-level `<article>`,
   in document order, and leaves out the site's `<header>`, `<footer>`, `<nav>` and `<aside>` between

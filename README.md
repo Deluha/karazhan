@@ -85,13 +85,15 @@ document, or counted as unsupported, as below.
 - **Renames and deletions.** A new path whose content equals that of a path that left the source is the
   same document, re-pointed with its passages kept; documents whose path is gone are removed. A file
   that is skipped is never taken for gone: a document already indexed stays.
-- **Passages.** A document is cut into passages along its headings (about 200 words, 300 at most; a
-  fenced code block, table or list item is never cut), each with its heading path and 1-based line range.
-  A passage of Markdown, plain text or reStructuredText is its source lines. The text of HTML and of
-  Python docstrings and comments is extracted, so it is cut at the boundaries of its blocks, and a block
-  over the cap is cut at word boundaries, at a sentence end where one falls in range; every such passage
-  cites the lines of its block, so two passages of one page or one docstring may cite the same lines, as
-  they do when a page is minified onto one line.
+- **Passages.** A document is cut into passages along its headings (about 200 words, 300 at most, the
+  heading that goes with a block counted; a fenced code block, table or list item is never cut), each
+  with its heading path and 1-based line range. A passage of Markdown, plain text or reStructuredText is
+  its source lines, cut between lines, so one line over the cap, with its heading, stays whole. The text
+  of HTML and of Python docstrings and comments is extracted, so it is cut at the boundaries of its
+  blocks, and a block that would pass the cap, with its heading, is cut at word boundaries, at a sentence
+  end where one falls in range; every such passage cites the lines of its block, so two passages of one
+  page, one docstring or one long comment line may cite the same lines, as they do when a page is
+  minified onto one line.
   A passage whose heading path and text are unchanged keeps its row when the document changes, so
   anything that points at it keeps working.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
@@ -142,7 +144,8 @@ says `dry_run`, and a line on standard error says `dry run: nothing was written`
 `revision` is the commit a git source was read at, with `(dirty)` when tracked files differ from it, and
 `-` for a directory. `--verbose` adds, below the table, each source's counts of ignored files,
 unsupported files, symbolic links skipped, fallback encodings and oversized passages (a fence, table
-or list item over the size cap, which stays one passage). Each skipped file is one line on standard error,
+or list item, or one line of Markdown, text or reStructuredText, over the size cap with its heading,
+which stays one passage). Each skipped file is one line on standard error,
 `karazhan: skipped docs/dump.md: <why>`, and the exit code stays 0. At a terminal a line on standard error
 shows the progress; piped, or with `--json`, there is none. With no sources `sync` says
 `no sources; add one with "karazhan source add PATH"`.

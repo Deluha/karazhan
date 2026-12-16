@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import accumulate
 
 from karazhan._parsers import Block, ParsedDocument
@@ -44,7 +44,9 @@ class Passage:
     end_line: int
     text: str
     content_hash: str  # the passage's identity across syncs
-    oversized: bool  # more than MAX words that no rule could cut: a fence, table or list item
+    # More than MAX words that nothing could cut: a fence, table or list item with its heading, or
+    # one line of a verbatim source (Markdown, text, reStructuredText) with its heading.
+    oversized: bool
 
 
 @dataclass(frozen=True)
@@ -103,15 +105,25 @@ def _sections(blocks: Sequence[Block]) -> list[int]:
     return sections
 
 
-def _pieces(block: Block, section: int) -> list[_Atom]:
-    """The lines of an over-long block cut into pieces of at most TARGET words, where they allow."""
+def _first_limit(welded: int) -> int:
+    """The words the first piece of a block may hold beside the ``welded`` words of its headings."""
+    return max(1, min(TARGET, MAX - welded))
+
+
+def _pieces(block: Block, section: int, welded: int, *, cut_lines: bool) -> list[_Atom]:
+    """The lines of an over-long block cut into pieces of at most TARGET words, where they allow.
+
+    The first piece leaves room for the ``welded`` words of the headings that go with it. A single
+    line over the cap stays whole in a verbatim source; elsewhere (``cut_lines``) it is cut at
+    words, each piece citing the line.
+    """
     rows = block.text.split("\n")
     runs: list[tuple[int, int]] = []
     first = 0
     words = 0
     for i, row in enumerate(rows):
         count = len(row.split())
-        if i > first and words + count > TARGET:
+        if i > first and words + count > (TARGET if runs else _first_limit(welded)):
             runs.append((first, i))
             first, words = i, 0
         words += count
@@ -127,34 +139,30 @@ def _pieces(block: Block, section: int) -> list[_Atom]:
         if piece:
             text = "\n".join(piece)
             start = block.start_line + first
-            pieces.append(
-                _Atom(
-                    block.kind,
-                    start,
-                    start + len(piece) - 1,
-                    text,
-                    block.heading_path,
-                    True,
-                    len(text.split()),
-                    section,
-                )
-            )
+            line = replace(block, text=text, start_line=start, end_line=start + len(piece) - 1)
+            held = 0 if pieces else welded
+            if cut_lines and len(text.split()) > MAX - held:
+                pieces.extend(_word_pieces(line, section, held))
+            else:
+                pieces.append(_atom(line, section, splittable=True))
     return pieces
 
 
-def _word_pieces(block: Block, section: int) -> list[_Atom]:
+def _word_pieces(block: Block, section: int, welded: int) -> list[_Atom]:
     """The text of an over-long block cut into pieces of at most TARGET words, all citing its lines.
 
-    A piece ends at a sentence end when one lies in the second half of its range, else at a space.
+    The first piece leaves room for the ``welded`` words of headings. A piece ends at a sentence
+    end when one lies in the second half of its range, else at a space.
     """
     text = block.text
     spans = [match.span() for match in _WORD.finditer(text)]
     pieces: list[_Atom] = []
     first = 0
     while first < len(spans):
-        last = min(first + TARGET, len(spans))
+        limit = TARGET if pieces else _first_limit(welded)
+        last = min(first + limit, len(spans))
         if last < len(spans):
-            ends = range(last, first + TARGET // 2 - 1, -1)
+            ends = range(last, first + limit // 2 - 1, -1)
             last = next(
                 (
                     end
@@ -165,47 +173,57 @@ def _word_pieces(block: Block, section: int) -> list[_Atom]:
             )
         piece = text[spans[first][0] : spans[last - 1][1]]
         pieces.append(
-            _Atom(
-                block.kind,
-                block.start_line,
-                block.end_line,
-                piece,
-                block.heading_path,
-                False,
-                last - first,
-                section,
-            )
+            _atom(replace(block, text=piece), section, splittable=False, words=last - first)
         )
         first = last
     return pieces
 
 
-def _atoms(document: ParsedDocument, verbatim: bool) -> list[_Atom]:
+def _atom(block: Block, section: int, *, splittable: bool, words: int | None = None) -> _Atom:
+    return _Atom(
+        block.kind,
+        block.start_line,
+        block.end_line,
+        block.text,
+        block.heading_path,
+        splittable,
+        len(block.text.split()) if words is None else words,
+        section,
+    )
+
+
+def _atoms(document: ParsedDocument, prefix: list[int], *, verbatim: bool) -> list[_Atom]:
+    """The blocks as atoms, each cut that would pass the cap with the headings welded to it.
+
+    ``prefix`` holds the words of the source lines up to each line, for a verbatim parser: there a
+    heading counts as its source line does, with its ``#``.
+    """
     atoms: list[_Atom] = []
+    chain: tuple[int, int, int] | None = None  # section, first line and words of the headings above
     for block, section in zip(document.blocks, _sections(document.blocks), strict=True):
+        if block.kind == _HEADING:
+            _, first_line, heading_words = (
+                chain if chain and chain[0] == section else (0, block.start_line, 0)
+            )
+            chain = (section, first_line, heading_words + len(block.text.split()))
+            atoms.append(_atom(block, section, splittable=False))
+            continue
+        welded = 0
+        if chain and chain[0] == section:
+            welded = prefix[block.start_line - 1] - prefix[chain[1] - 1] if verbatim else chain[2]
+        chain = None
         words = len(block.text.split())
         # Only a comment's text can map line for line; a docstring is cleaned and may hold escapes.
         mapped = verbatim or (
             block.kind == "comment" and block.text.count("\n") == block.end_line - block.start_line
         )
-        splittable = mapped and block.kind not in _WHOLE
-        if splittable and words > MAX:
-            atoms.extend(_pieces(block, section))
-        elif not mapped and block.kind not in _WHOLE and words > MAX:
-            atoms.extend(_word_pieces(block, section))
+        if block.kind in _WHOLE or words + welded <= MAX:
+            atoms.append(_atom(block, section, splittable=mapped and block.kind not in _WHOLE))
         else:
-            atoms.append(
-                _Atom(
-                    block.kind,
-                    block.start_line,
-                    block.end_line,
-                    block.text,
-                    block.heading_path,
-                    splittable,
-                    words,
-                    section,
-                )
-            )
+            if mapped:
+                atoms.extend(_pieces(block, section, welded, cut_lines=not verbatim))
+            else:
+                atoms.extend(_word_pieces(block, section, welded))
     return atoms
 
 
@@ -241,11 +259,11 @@ def chunk(document: ParsedDocument, lines: Sequence[str], *, verbatim: bool) -> 
     at words, so two passages of such a document may cite the same lines. See ``ROADMAP.md``,
     *Phase 4*.
     """
-    atoms = _atoms(document, verbatim)
-    if not atoms:
-        return ()
     # Words of the source from one line to another, so the cap holds for the text with its gaps.
     prefix = [0, *accumulate(len(line.split()) for line in lines)] if verbatim else []
+    atoms = _atoms(document, prefix, verbatim=verbatim)
+    if not atoms:
+        return ()
 
     def size(first: int, end: int, summed: int) -> int:
         return prefix[end] - prefix[first - 1] if verbatim else summed
