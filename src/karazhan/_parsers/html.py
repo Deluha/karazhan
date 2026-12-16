@@ -18,8 +18,8 @@ _FURNITURE = _DROPPED | _PAGE_FURNITURE
 # is never closed holds no page, and its text is never prose.
 _CHROME = _FURNITURE - _RAW
 # The only start tags a head holds; any other one ends it, as in the HTML tree builder.
-_HEAD_TAGS = frozenset({"meta", "link", "title", "style", "script", "base", "noscript", "template"})
-# These hold markup of their own inside a head, which does not end it.
+_HEAD_TAGS = frozenset({"meta", "link", "title", "style", "script", "base"})
+# These hold markup of their own inside a head, which does not end it; only a body does.
 _HEAD_HOLDERS = frozenset({"noscript", "template"})
 _HEADINGS = {f"h{level}": level for level in range(1, 7)}
 # The tags of these end the text before them, and the next text starts a new paragraph.
@@ -88,7 +88,7 @@ class _Furniture:
         """Follow a head's own markup: a head never closed ends at the first tag not of a head."""
         if tag in _HEAD_HOLDERS:
             self._holders = max(self._holders + (1 if starting else -1), 0)
-        elif starting and not self._holders and tag not in _HEAD_TAGS:
+        elif starting and (tag == "body" or (not self._holders and tag not in _HEAD_TAGS)):
             self.tag = None
 
 
@@ -347,8 +347,8 @@ class HtmlParser:
         # A well-formed page never ends inside its chrome. One that does (an ``<aside>`` or a
         # ``<nav>`` never closed) holds the rest of the page in it, so the page is read again with
         # that element, and the ones of its name after it, as content; each read adds one name. A
-        # first read that has text keeps its root in every re-read, so the teasers of a kept
-        # element do not replace the page; an empty one lets the re-reads choose.
+        # read that has text keeps its root in every re-read after it, so the teasers of a kept
+        # element do not replace the page; the reads before it, all empty, let the re-reads choose.
         kept: dict[str, int] = {}
         root = _root_of(text, _FURNITURE, kept, _ROOTS)
         extractor = _read(text, _FURNITURE, kept, root)
@@ -358,9 +358,13 @@ class HtmlParser:
             if choose:
                 root = _root_of(text, _FURNITURE, kept, _ROOTS)
             extractor = _read(text, _FURNITURE, kept, root)
-        # A page that has text is never empty: its body is read without its root (an empty
-        # ``<main>`` hides the rest), then with its header and footer kept, then with all its
-        # furniture kept, each as chosen and then by the body; the menus come last.
+            choose = choose and not extractor.blocks
+        # A page with text in its body is never read as empty: each step below reads it again with
+        # more kept, until one has text. The body alone comes first (an empty ``<main>`` hides the
+        # rest), then the header and footer kept, then the menus and asides too, those last two
+        # by the root the page has and then by the body. What stays out is text that is never
+        # page text (a script, a style, a title) and a head's unclosed ``<noscript>`` or
+        # ``<template>`` with no ``<body>`` after it.
         for furniture, roots in (
             (_FURNITURE, _BODY),
             (_DROPPED, _ROOTS),

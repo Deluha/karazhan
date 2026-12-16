@@ -1,4 +1,5 @@
-"""Hypothesis generators of documents in each parser syntax, shared by two test files."""
+"""Hypothesis generators of documents in each parser syntax, shared by the parser, chunker and
+curator property tests."""
 
 import re
 import string
@@ -83,7 +84,7 @@ MINIFIED_HTML_ELEMENTS = st.one_of(
     st.tuples(WORD, WORD).map(lambda t: f"<table><tr><td>{t[0]}</td><td>{t[1]}</td></tr></table>"),
 )
 # Pages that may be torn: end tags left out or wrong, furniture never closed, a head left open.
-MALFORMED_TAGS = [
+_MALFORMED_TAGS = [
     "div", "p", "main", "article", "section", "nav", "aside", "header", "footer", "h1", "h2",
     "ul", "li", "pre", "table", "tr", "td", "script", "title", "span", "noscript", "template",
     "style",
@@ -98,7 +99,7 @@ _HTML_LEAF = st.one_of(
     st.just("<br>"),
 )
 # None closes an element rightly; "" leaves it open; a tag name closes another element instead.
-_HTML_CLOSING = st.one_of(*[st.none()] * 6, *[st.just("")] * 3, st.sampled_from(MALFORMED_TAGS))
+_HTML_CLOSING = st.one_of(*[st.none()] * 6, *[st.just("")] * 3, st.sampled_from(_MALFORMED_TAGS))
 # The page's furniture is torn more often than the rest, as a reader of it must meet.
 _FURNITURE_TAGS = ["nav", "aside", "header", "footer", "article", "main"]
 
@@ -110,7 +111,7 @@ def _torn(tag: str, inner: list[str], closing: str | None) -> str:
 
 def _torn_element(children: st.SearchStrategy[str]) -> st.SearchStrategy[str]:
     return st.tuples(
-        st.sampled_from(MALFORMED_TAGS + _FURNITURE_TAGS * 2),
+        st.sampled_from(_MALFORMED_TAGS + _FURNITURE_TAGS * 2),
         st.lists(children, max_size=3),
         _HTML_CLOSING,
     ).map(lambda t: _torn(*t))
@@ -128,18 +129,27 @@ _HTML_PIECE = st.one_of(
     ),
     st.sampled_from([*_FURNITURE_TAGS[:4], "article"]).map(lambda t: f"<{t}>"),
 )
-_HTML_RUN = st.lists(_HTML_PIECE, max_size=8).map("".join)
+HTML_RUN = st.lists(_HTML_PIECE, max_size=8).map("".join)
+# Furniture opened one inside another and never closed, each holding some text or a root element.
+_HTML_LAYER = st.tuples(
+    st.sampled_from(_FURNITURE_TAGS[:4]),
+    st.sampled_from(["<p>{}</p>", "<article><p>{}</p></article>", "<main><p>{}</p></main>"]),
+    _HTML_WORD,
+).map(lambda t: f"<{t[0]}>{t[1].format(t[2])}")
+_HTML_LAYERS = st.lists(_HTML_LAYER, min_size=2, max_size=4).map("".join)
 
+# The head a page may start with, closed or not; a holder (noscript, template) may be left open.
+HTML_HEADS = [
+    "",
+    "<head><title>T</title></head>",
+    "<head><meta charset=utf-8><title>T</title>",
+    "<head><title>T</title><noscript><img src=x></noscript></head>",
+    "<head><title>T</title><noscript><img src=x>",
+    "<head><title>T</title><template><div>x</div>",
+]
 MALFORMED_HTML = st.tuples(
-    st.sampled_from(
-        [
-            "",
-            "<head><title>T</title></head>",
-            "<head><meta charset=utf-8><title>T</title>",
-            "<head><title>T</title><noscript><img src=x></noscript></head>",
-        ]
-    ),
-    st.one_of(st.recursive(_HTML_LEAF, _torn_element, max_leaves=12), _HTML_RUN),
+    st.sampled_from(HTML_HEADS),
+    st.one_of(st.recursive(_HTML_LEAF, _torn_element, max_leaves=12), HTML_RUN, _HTML_LAYERS),
     st.sampled_from(["body", "html", "bare"]),
 ).map(
     lambda t: {

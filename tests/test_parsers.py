@@ -2,6 +2,7 @@
 
 import codecs
 import logging
+from collections.abc import Iterable
 
 import pytest
 from hypothesis import given, settings
@@ -11,6 +12,8 @@ from karazhan._parsers import PARSERS, Block, ParsedDocument, decode, looks_bina
 from karazhan._parsers.html import _FURNITURE, _ROOTS, _read, _root_of
 from tests._documents import (
     HTML_ELEMENTS,
+    HTML_HEADS,
+    HTML_RUN,
     MALFORMED_HTML,
     MARKDOWN_ELEMENTS,
     PYTHON_ELEMENTS,
@@ -724,21 +727,27 @@ def test_html_a_head_that_is_never_closed_ends_at_the_first_tag_not_of_a_head() 
     assert document.title == "T"
 
 
-def test_html_a_head_holds_its_meta_links_scripts_and_styles() -> None:
-    # No <body>, so nothing but the head rule keeps the head's own text out of the page; the
-    # stray text sits where a head's tags are, not after the first tag that ends it.
-    page = (
-        "<head><meta charset=utf-8>stray<link rel=x><title>T</title>"
-        "<script>s</script><style>c</style></head><p>text</p>"
-    )
+@pytest.mark.parametrize(
+    "head_tag",
+    [
+        "<meta charset=utf-8>",
+        "<link rel=x>",
+        "<base href=/>",
+        "<title>T</title>",
+        "<style>c</style>",
+        "<script>s</script>",
+    ],
+)
+def test_html_a_head_never_closed_holds_each_of_its_own_tags(head_tag: str) -> None:
+    # No <body>: only the head rule keeps the text between a head's tags out of the page.
+    page = f"<head>{head_tag}stray<p>text</p>"
 
     assert texts(parse("html", page)) == ["text"]
 
 
-def test_html_a_head_never_closed_holds_its_base_and_its_noscript_and_template() -> None:
+def test_html_a_head_never_closed_holds_its_noscript_and_template() -> None:
     page = (
-        "<head><base href=/><title>T</title><noscript>no js</noscript>"
-        "<template><p>t</p></template><p>text</p>"
+        "<head><title>T</title><noscript>no js</noscript><template><p>t</p></template><p>text</p>"
     )
 
     assert texts(parse("html", page)) == ["text"]
@@ -752,6 +761,28 @@ def test_html_the_tags_inside_a_heads_noscript_or_template_do_not_end_it(holder:
     )
 
     assert texts(parse("html", page)) == ["text"]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<html><head><title>T</title><noscript><img src=x><body><h1>Post</h1>"
+        "<p>Real content</p></body></html>",
+        "<head><title>T</title><template><div>x</div><body><h1>Post</h1><p>Real content</p>",
+    ],
+)
+def test_html_a_body_ends_a_head_even_inside_its_noscript_or_template(page: str) -> None:
+    assert texts(parse("html", page)) == ["Post", "Real content"]
+
+
+@settings(max_examples=200)
+@given(st.sampled_from(HTML_HEADS), HTML_RUN, st.sampled_from(["", "</body></html>"]))
+def test_html_a_page_whose_body_has_text_is_never_empty(head: str, run: str, end: str) -> None:
+    page = f"<html>{head}<body>{run}{end}"
+
+    document = parse("html", page)
+
+    assert bool(document.blocks) == bool(WORDS_IN_HTML.search(run))
 
 
 @pytest.mark.parametrize("site", ["header", "footer"])
@@ -856,6 +887,23 @@ def test_html_a_main_inside_a_kept_element_does_not_replace_the_page_without_a_r
     assert texts(parse("html", page)) == ["Real content", "menu", "Teaser"]
 
 
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<body><nav>menu<h1>Post</h1><p>Real content</p><aside>Related"
+        "<article><p>Teaser</p></article></body>",
+        "<body><header>Site<h1>Post</h1><p>Real content</p><footer>more"
+        "<main><p>Teaser</p></main></body>",
+    ],
+)
+def test_html_the_first_read_that_has_text_keeps_its_root_when_the_reads_before_it_were_empty(
+    page: str,
+) -> None:
+    # The first read, with no kept element, has no text; the second has, and the root it chose
+    # stays: a teaser in the element the third read adds does not replace the page.
+    assert {"Post", "Real content"} <= set(texts(parse("html", page)))
+
+
 def test_html_an_empty_first_read_lets_the_reads_after_it_choose_the_root() -> None:
     page = "<header>site</header><nav>menu<main>Post"
 
@@ -878,15 +926,42 @@ def test_html_a_page_with_text_only_in_its_menus_is_read_from_them() -> None:
     assert texts(parse("html", "<header></header><nav>Home About</nav>")) == ["Home About"]
 
 
+def test_html_an_empty_main_is_not_read_when_the_body_has_text_beside_the_furniture() -> None:
+    page = "<body><header>Site</header><p>text</p><main></main><footer>Copyright</footer></body>"
+
+    assert texts(parse("html", page)) == ["text"]
+
+
+def test_html_an_article_in_the_header_is_read_when_the_page_has_no_other_text() -> None:
+    page = "<header><h1>Site</h1><article><p>Post</p></article></header><nav>menu</nav>"
+
+    assert texts(parse("html", page)) == ["Post"]
+
+
+def test_html_an_empty_main_in_the_menus_does_not_hide_their_text() -> None:
+    assert texts(parse("html", "<nav><main></main>Home About</nav>")) == ["Home About"]
+
+
+def _words(blocks: Iterable[Block]) -> set[str]:
+    return {w for block in blocks for w in WORDS_IN_HTML.findall(block.text)}
+
+
+def _first_read_with_text(page: str) -> set[str]:
+    """The words of the first read of the page that has text, as the parser makes its reads."""
+    kept: dict[str, int] = {}
+    root = _root_of(page, _FURNITURE, kept, _ROOTS)
+    read = _read(page, _FURNITURE, kept, root)
+    while not read.blocks and (open_chrome := read.open_chrome) and open_chrome[0] not in kept:
+        kept[open_chrome[0]] = open_chrome[1]
+        root = _root_of(page, _FURNITURE, kept, _ROOTS)
+        read = _read(page, _FURNITURE, kept, root)
+    return _words(read.blocks)
+
+
 @settings(max_examples=300)
 @given(MALFORMED_HTML)
-def test_html_a_page_never_loses_a_word_of_its_first_read(page: str) -> None:
-    first = _read(page, _FURNITURE, {}, _root_of(page, _FURNITURE, {}, _ROOTS))
-    kept = {w for block in first.blocks for w in WORDS_IN_HTML.findall(block.text)}
-
-    final = {w for block in parse("html", page).blocks for w in WORDS_IN_HTML.findall(block.text)}
-
-    assert kept <= final
+def test_html_a_page_never_loses_a_word_of_the_first_read_that_has_text(page: str) -> None:
+    assert _first_read_with_text(page) <= _words(parse("html", page).blocks)
 
 
 def test_html_nested_lists_give_each_item_its_own_block() -> None:
