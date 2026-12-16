@@ -689,16 +689,26 @@ def test_extracted_text_passages_are_in_bounds_ascending_capped_and_the_joined_b
 def test_html_passages_start_at_every_level_one_or_two_heading_and_keep_the_cap(
     joiner: str,
 ) -> None:
-    # Paragraph lengths crowd round the cap, where a heading welded to a paragraph tips it over.
+    # Paragraph lengths crowd round the cap, where a heading welded to a paragraph tips it over; the
+    # heading lengths reach it too, where the first piece of a paragraph has room for one word.
     length = st.one_of(st.integers(270, 301), st.integers(1, 450))
-    sections = st.tuples(st.integers(1, 6), st.integers(0, 15), st.lists(length, max_size=3))
+    extra = st.one_of(st.integers(0, 15), st.integers(280, 310))
+    sections = st.tuples(st.integers(1, 6), extra, st.lists(length, max_size=3))
 
     @example([(1, 0, [300])])
     @example([(2, 9, [295])])
+    @example([(3, 298, [252])])
+    @example([(3, 298, [2])])
+    @example([(3, 297, [252])])
+    @example([(3, 299, [252])])
+    @example([(3, 300, [252])])
+    @example([(3, 149, []), (4, 149, [252])])
     @given(st.lists(sections, min_size=1, max_size=8))
     def check(parts: list[tuple[int, int, list[int]]]) -> None:
         def paragraph(size: int) -> str:
-            return " ".join(f"w{i}." if i % 9 == 8 else f"w{i}" for i in range(size))
+            return " ".join(
+                f"w{i}." if i % 9 == 8 or i == size - 1 else f"w{i}" for i in range(size)
+            )
 
         page = joiner.join(
             f"<h{level}>mark{index}{' h' * extra}</h{level}>"
@@ -708,8 +718,10 @@ def test_html_passages_start_at_every_level_one_or_two_heading_and_keep_the_cap(
         passages = passages_of("html", page)
 
         for passage in passages:
-            assert not passage.oversized
-            assert count(passage.text) <= MAX
+            assert passage.oversized == (count(passage.text) > MAX)
+            if passage.oversized:
+                # Headings are never cut: only headings of the cap's size leave no room for a word.
+                assert len(re.findall(r"mark\d+|\bh\b", passage.text)) >= MAX
             # Only a passage's first block may be a level 1 or 2 heading.
             for mark in re.findall(r"mark\d+", passage.text):
                 if parts[int(mark[4:])][0] <= 2:
@@ -717,8 +729,42 @@ def test_html_passages_start_at_every_level_one_or_two_heading_and_keep_the_cap(
         assert {m for p in passages for m in re.findall(r"mark\d+", p.text)} == {
             f"mark{index}" for index in range(len(parts))
         }
+        # Extracted text has no overlap, so every word of the page is in exactly one passage.
+        source = [
+            word
+            for index, (_, extra, sizes) in enumerate(parts)
+            for word in [f"mark{index}", *["h"] * extra, *(paragraph(size) for size in sizes)]
+        ]
+        assert [w for p in passages for w in p.text.split()] == " ".join(source).split()
 
     check()
+
+
+@pytest.mark.parametrize(
+    ("headings", "body"),
+    [
+        ([299], 252),
+        ([299], 2),
+        ([150, 150], 252),
+    ],
+    ids=["a paragraph ending in a sentence", "two words", "a chain of headings"],
+)
+def test_a_heading_that_leaves_room_for_one_word_does_not_repeat_the_paragraph(
+    headings: list[int], body: int
+) -> None:
+    # The first piece holds the one word the heading leaves room for; it once repeated the block.
+    levels = "".join(f"<h{3 + i}>{words(n, f'h{i}x')}</h{3 + i}>" for i, n in enumerate(headings))
+    paragraph = " ".join(f"w{i}" for i in range(body - 1)) + " end."
+
+    passages = passages_of("html", f"{levels}<p>{paragraph}</p>")
+
+    assert [w for p in passages for w in p.text.split()] == (
+        " ".join([*(words(n, f"h{i}x") for i, n in enumerate(headings)), paragraph]).split()
+    )
+    assert all(p.oversized == (count(p.text) > MAX) for p in passages)
+    assert [p.oversized for p in passages] == [sum(headings) + 1 > MAX] + [False] * (
+        len(passages) - 1
+    )
 
 
 def test_small_paragraphs_make_passages_that_each_repeat_the_last_one_before() -> None:

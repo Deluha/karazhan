@@ -162,7 +162,8 @@ def _word_pieces(block: Block, section: int, welded: int) -> list[_Atom]:
         limit = TARGET if pieces else _first_limit(welded)
         last = min(first + limit, len(spans))
         if last < len(spans):
-            ends = range(last, first + limit // 2 - 1, -1)
+            # Stay above ``first``: with a budget of 1 the range would reach ``spans[-1]``.
+            ends = range(last, max(first, first + limit // 2 - 1), -1)
             last = next(
                 (
                     end
