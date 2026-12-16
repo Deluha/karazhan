@@ -33,7 +33,7 @@ from karazhan._tower import (
     find_layout,
     load_config,
 )
-from tests._towers import FIXTURES, add_next_migration
+from tests._towers import FIXTURES, add_next_migration, fresh_tower, old_tower, writing
 
 
 def make_tower(root: Path) -> Layout:
@@ -529,16 +529,56 @@ def test_an_export_does_not_overwrite(tmp_path: Path) -> None:
 
 
 def test_a_second_writer_is_told_to_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    with Tower.create(tmp_path) as tower:
-        monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+    layout = create_layout(tmp_path, {})
+    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
+    add_next_migration(monkeypatch)
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
 
+    with Tower.open(tmp_path) as tower:
         with (
-            _moroes.write_session(Layout(tmp_path.resolve()), "auto"),
+            writing(layout, "auto", migrating=True),
             pytest.raises(TowerBusyError, match="another karazhan process is writing"),
         ):
-            tower.export(tmp_path / "x.db")
+            tower.migrate()
 
-    assert not (tmp_path / "x.db").exists()
+        assert tower.migrate().to_version == 2
+
+
+def test_an_export_does_not_wait_for_a_writer(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+    destination = tmp_path / "x.db"
+
+    with Tower.open(tmp_path) as tower, writing(layout, "wal") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("UPDATE meta SET value = 'uncommitted' WHERE key = 'created_by'")
+
+        assert tower.export(destination).size_bytes > 0
+        writer.execute("ROLLBACK")
+
+    assert destination.is_file()
+
+
+def test_an_export_changes_nothing_in_the_tower(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
+        raw.commit()
+    before = layout.database.read_bytes()
+
+    with Tower.open(tmp_path) as tower:
+        tower.export(tmp_path / "x.db")
+
+    assert layout.database.read_bytes() == before
+
+
+def test_a_closed_tower_raises_a_clear_error(tmp_path: Path) -> None:
+    tower = Tower.create(tmp_path)
+    tower.close()
+    tower.close()
+
+    for call in (tower.status, tower.doctor, tower.migrate, lambda: tower.export(tmp_path / "x")):
+        with pytest.raises(KarazhanError, match="is closed"):
+            call()
 
 
 def test_a_tower_that_is_current_is_not_migrated(tmp_path: Path) -> None:
@@ -575,3 +615,59 @@ def test_an_older_tower_opens_and_only_migrates_until_it_is_migrated(
     assert result.backup is not None
     assert result.backup.is_file()
     assert result.to_dict()["backup"] == str(result.backup)
+
+
+# Switching the journal mode of a tower that is open elsewhere.
+
+
+def mode_of(layout: Layout) -> str:
+    with closing(sqlite3.connect(layout.database)) as raw:
+        return str(raw.execute("PRAGMA journal_mode").fetchone()[0])
+
+
+def test_an_explicit_delete_mode_switches_a_wal_tower_on_the_towers_own_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(tmp_path, monkeypatch, "wal")
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+
+    with Tower.open(tmp_path) as tower:
+        assert tower.migrate().to_version == 2
+
+    assert mode_of(layout) == "delete"
+
+
+def test_an_explicit_mode_that_another_process_prevents_is_a_busy_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(tmp_path, monkeypatch, "wal")
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with closing(sqlite3.connect(layout.database)) as other, Tower.open(tmp_path) as tower:
+        other.execute("SELECT count(*) FROM meta").fetchall()  # another process, reading
+
+        with pytest.raises(TowerBusyError, match="cannot switch the tower to journal_mode delete"):
+            tower.migrate()
+        assert tower.path.exists()
+
+    assert mode_of(layout) == "wal"
+    assert not layout.backups.exists()
+
+
+def test_auto_keeps_the_mode_and_warns_when_another_process_prevents_a_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    layout = old_tower(tmp_path, monkeypatch, "wal")
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: "nfs")
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with closing(sqlite3.connect(layout.database)) as other, Tower.open(tmp_path) as tower:
+        other.execute("SELECT count(*) FROM meta").fetchall()
+        result = tower.migrate()
+
+    assert result.to_version == 2
+    assert mode_of(layout) == "wal"
+    assert [record.getMessage() for record in caplog.records] == [
+        "the tower stays in wal mode: another process has it open"
+    ]

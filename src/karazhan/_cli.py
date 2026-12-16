@@ -4,6 +4,7 @@ A command parses its arguments, calls the engine and renders the result; it hold
 """
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -35,8 +36,8 @@ class _Command(click.Command):
                 ["--tower", "tower_path"],
                 type=click.Path(file_okay=False, path_type=Path),
                 metavar="DIR",
-                help="The directory that holds .karazhan/ (default: KARAZHAN_TOWER, then the"
-                " nearest one above here).",
+                help="The directory that holds .karazhan/. Default: KARAZHAN_TOWER, else the"
+                " nearest tower above here; for init, KARAZHAN_TOWER, else here.",
             ),
             click.Option(["--json", "as_json"], is_flag=True, help="Print one JSON document."),
         ]
@@ -98,15 +99,26 @@ def _doctor_text(report: DoctorReport, verbose: bool) -> str:
     return "\n".join(lines)
 
 
+class _Diagnostics(logging.Handler):
+    """What the engine logs, as a line on standard error."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        click.echo(f"karazhan: {record.getMessage()}", err=True)
+
+
 @click.group()
 @click.version_option(__version__, prog_name="karazhan", message="%(prog)s %(version)s")
-def main() -> None:
+@click.pass_context
+def main(ctx: click.Context) -> None:
     """Karazhan: a local-first knowledge library."""
+    engine, handler = logging.getLogger("karazhan"), _Diagnostics()
+    engine.addHandler(handler)
+    ctx.call_on_close(lambda: engine.removeHandler(handler))
 
 
 @main.command(cls=_Command)
 def init(tower_path: Path | None, as_json: bool) -> None:
-    """Create a tower in the current directory, or in --tower."""
+    """Create a tower in --tower, in KARAZHAN_TOWER, or else in the current directory."""
     with Tower.create(tower_path) as tower:
         document = {"schema_version": JSON_SCHEMA_VERSION, "tower": str(tower.path)}
         _show(document, as_json, f"created tower {tower.path}")

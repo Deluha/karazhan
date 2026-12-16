@@ -1,5 +1,6 @@
 """The command line: every command, its output and its exit code."""
 
+import errno
 import json
 import runpy
 import shutil
@@ -15,7 +16,7 @@ from click.testing import CliRunner, Result
 from karazhan import Tower, __version__, _moroes
 from karazhan._cli import _size, main
 from karazhan._tower import Layout, create_layout
-from tests._towers import FIXTURES, add_next_migration, fresh_tower
+from tests._towers import fresh_tower, old_tower, writing
 
 COMMANDS = ["init", "status", "doctor", "export", "migrate"]
 
@@ -35,14 +36,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def tower(home: Path) -> Layout:
     """A tower in the current directory, made of a rollback journal so a test can lock it."""
     return fresh_tower(home)
-
-
-def old_tower(home: Path, monkeypatch: pytest.MonkeyPatch) -> Layout:
-    """The committed schema-1 tower, in a world where the current schema is 2."""
-    layout = create_layout(home, {})
-    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
-    add_next_migration(monkeypatch)
-    return layout
 
 
 def test_version_prints_the_package_version() -> None:
@@ -323,23 +316,32 @@ def test_export_does_not_overwrite_a_file(tower: Layout) -> None:
 
 
 def test_a_second_writer_fails_with_the_busy_message(
-    tower: Layout, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    layout = old_tower(home, monkeypatch)
     monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
 
-    with _moroes.write_session(tower, "delete"):
-        result = run("export", "notes.db")
+    with writing(layout, "delete", migrating=True):
+        result = run("migrate")
 
     assert result.exit_code == 1
     assert result.stderr == (
         "karazhan: another karazhan process is writing to this tower; try again when it finishes\n"
     )
-    assert not (tower.root / "notes.db").exists()
+    assert not layout.backups.exists()
 
 
-def test_a_reader_is_not_stopped_by_a_writer(tower: Layout) -> None:
-    with _moroes.write_session(tower, "delete"):
+def test_a_reader_is_not_stopped_by_a_writer_with_a_transaction_open(home: Path) -> None:
+    layout = fresh_tower(home, "wal")
+
+    with writing(layout, "wal") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("UPDATE meta SET value = 'uncommitted' WHERE key = 'created_by'")
+
         assert run("status").exit_code == 0
+        assert run("doctor").exit_code == 0
+        assert run("export", "notes.db").exit_code == 0
+        writer.execute("ROLLBACK")
 
 
 def test_migrate_of_a_current_tower_changes_nothing(tower: Layout) -> None:
@@ -443,3 +445,139 @@ def test_a_file_that_is_not_a_tower_is_a_failure(tower: Layout) -> None:
 )
 def test_sizes_read_in_kib_and_mib(size: int, text: str) -> None:
     assert _size(size) == text
+
+
+def test_a_wal_tower_migrates_under_an_explicit_delete_mode(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(home, monkeypatch, "wal")
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+
+    result = run("migrate")
+
+    assert result.exit_code == 0
+    with closing(sqlite3.connect(layout.database)) as raw:
+        assert raw.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+
+
+def test_a_journal_switch_another_process_prevents_is_one_line_on_standard_error(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(home, monkeypatch, "wal")
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with closing(sqlite3.connect(layout.database)) as other:
+        other.execute("SELECT count(*) FROM meta").fetchall()
+        result = run("migrate")
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "karazhan: cannot switch the tower to journal_mode delete while another process has it"
+        " open; try again when it finishes\n"
+    )
+
+
+def test_auto_warns_on_standard_error_and_goes_on(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(home, monkeypatch, "wal")
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: "nfs")
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with closing(sqlite3.connect(layout.database)) as other:
+        other.execute("SELECT count(*) FROM meta").fetchall()
+        result = run("migrate")
+
+    assert result.exit_code == 0
+    assert result.stderr.splitlines()[0] == (
+        "karazhan: the tower stays in wal mode: another process has it open"
+    )
+    assert result.stderr.splitlines()[1].startswith("karazhan: backup at ")
+
+
+# Every failure is one line on standard error and an exit code, never a traceback.
+
+
+def assert_one_clean_line(result: Result, line: str) -> None:
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr == line + "\n"
+    assert "Traceback" not in result.stderr
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_a_sqlite_failure_names_the_tower_and_what_was_being_done(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_connection: object) -> None:
+        raise sqlite3.DatabaseError("disk I/O error")
+
+    monkeypatch.setattr(_moroes, "counts", fail)
+
+    assert_one_clean_line(
+        run("status"), f"karazhan: cannot read the tower {tower.database}: disk I/O error"
+    )
+
+
+def test_a_file_system_failure_names_the_tower_and_what_was_being_done(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_connection: object) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(_moroes, "counts", fail)
+
+    assert_one_clean_line(
+        run("status"), f"karazhan: cannot read the tower {tower.database}: Input/output error"
+    )
+
+
+def test_a_failing_export_names_the_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(_connection: object, _destination: object) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(_moroes, "export_to", fail)
+
+    assert_one_clean_line(
+        run("export", "notes.db"),
+        f"karazhan: cannot export the tower {tower.database}: database or disk is full",
+    )
+
+
+def test_an_export_into_a_missing_directory_is_one_line(tower: Layout) -> None:
+    result = run("export", "missing/notes.db")
+
+    assert_one_clean_line(
+        result, "karazhan: cannot write missing/notes.db: No such file or directory"
+    )
+
+
+def test_a_directory_this_user_may_not_search_is_one_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Path.is_file
+
+    def is_file(self: Path) -> bool:
+        if self.name == "tower.db":
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+    assert_one_clean_line(
+        run("status"),
+        f"karazhan: cannot look for a tower in {home.resolve()}: Permission denied",
+    )
+
+
+def test_a_tower_that_cannot_be_created_is_one_line(home: Path) -> None:
+    (home / ".karazhan").write_text("a file, not a directory")
+
+    result = run("init")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith(f"karazhan: cannot create {home.resolve()}/.karazhan:")
+    assert len(result.stderr.splitlines()) == 1
+    assert "Traceback" not in result.stderr

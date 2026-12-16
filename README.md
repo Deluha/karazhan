@@ -64,8 +64,9 @@ above it. Copy a tower with `karazhan export`, not with `cp`.
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
-A command that writes (`init`, `export`, `migrate`) holds a lock on `.karazhan/write.lock`; a second one
-waits five seconds and then fails with a message. Reading never waits. A tower uses write-ahead logging,
+A command that writes (`init`, `migrate`) holds a lock on `.karazhan/write.lock`; a second one
+waits five seconds and then fails with a message. Reading never waits. `export` only reads: it takes no
+lock and copies one consistent snapshot, even while another command writes. A tower uses write-ahead logging,
 and a rollback journal where the location does not support it, such as a network drive.
 
 ### Configuration

@@ -1,7 +1,9 @@
 """Moroes: the store, the only module that opens a SQLite connection or runs a statement."""
 
 import ctypes
+import functools
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -25,17 +27,21 @@ from karazhan._errors import (
 )
 
 if TYPE_CHECKING:
-    # Only for annotations: the Tower class of _tower.py will import this module.
+    # For annotations only: _tower.py imports this module, so this one cannot import it back.
     from karazhan._tower import Layout
+
+logger = logging.getLogger(__name__)
 
 Connection = sqlite3.Connection  # for annotations elsewhere, which may not import sqlite3
 
 APPLICATION_ID = 0x4B5A484E  # "KZHN": tells a tower from any other SQLite file
 BUSY_TIMEOUT_SECONDS = 5.0
 MINIMUM_SQLITE = (3, 37, 2)  # STRICT tables
+MINIMUM_SQLITE_TEXT = ".".join(str(part) for part in MINIMUM_SQLITE)
+BUSY_MESSAGE = "another karazhan process is writing to this tower; try again when it finishes"
 BACKUP_TIME = "%Y%m%dT%H%M%SZ"
 ISO_TIME = "%Y-%m-%dT%H:%M:%SZ"
-# What `PRAGMA journal_mode` is asked for, and the file systems where write-ahead logging is unsafe.
+# File systems where write-ahead logging is unsafe: it needs shared memory and working file locks.
 NETWORK_FILESYSTEMS = frozenset(
     {"nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p"}
 )
@@ -95,12 +101,13 @@ def _has_fts5() -> bool:
     return True
 
 
+@functools.cache  # a pass is remembered for the process; a failure is checked again
 def check_sqlite() -> None:
     """Fail with a clear message when this SQLite cannot run a tower."""
-    minimum = ".".join(str(part) for part in MINIMUM_SQLITE)
     if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
         raise UnsupportedSQLiteError(
-            f"SQLite {sqlite3.sqlite_version} is too old; Karazhan needs {minimum} or later"
+            f"SQLite {sqlite3.sqlite_version} is too old;"
+            f" Karazhan needs {MINIMUM_SQLITE_TEXT} or later"
         )
     if not _has_fts5():
         raise UnsupportedSQLiteError(
@@ -119,6 +126,31 @@ def connect(database: Path) -> sqlite3.Connection:
     connection = _open(database)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
+
+
+def _is_busy(error: sqlite3.Error) -> bool:
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
+
+
+@contextmanager
+def guard(layout: "Layout", operation: str) -> Iterator[None]:
+    """The boundary of the store: nothing from SQLite or the file system escapes it raw.
+
+    Another process holding the tower becomes ``TowerBusyError``; any other SQLite or file system
+    error becomes a ``KarazhanError`` that names the tower and what was being done to it.
+    """
+    try:
+        yield
+    except sqlite3.Error as error:
+        if _is_busy(error):
+            raise TowerBusyError(BUSY_MESSAGE) from error
+        raise KarazhanError(f"cannot {operation} the tower {layout.database}: {error}") from error
+    except OSError as error:
+        reason = error.strerror or str(error)
+        raise KarazhanError(f"cannot {operation} the tower {layout.database}: {reason}") from error
 
 
 def _create_private(path: Path) -> None:
@@ -182,7 +214,8 @@ def _transaction(connection: sqlite3.Connection) -> Iterator[None]:
     try:
         yield
     except BaseException:
-        connection.execute("ROLLBACK")
+        if connection.in_transaction:  # SQLite rolls back by itself after some errors
+            connection.execute("ROLLBACK")
         raise
     connection.execute("COMMIT")
 
@@ -211,19 +244,13 @@ def _write_lock(layout: "Layout") -> Iterator[None]:
     """Hold an exclusive transaction on ``write.lock``, a small SQLite file of its own.
 
     The operating system releases the lock when the process dies, so a crash never wedges the tower.
-    A second writer waits for the busy timeout and then gives up.
+    A second writer waits for the busy timeout and then gives up with a busy error, which ``guard``
+    turns into ``TowerBusyError``.
     """
     with suppress(FileExistsError):
         _create_private(layout.write_lock)
     with closing(_open(layout.write_lock)) as lock:
-        try:
-            lock.execute("BEGIN EXCLUSIVE")
-        except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                raise
-            raise TowerBusyError(
-                "another karazhan process is writing to this tower; try again when it finishes"
-            ) from error
+        lock.execute("BEGIN EXCLUSIVE")
         yield
 
 
@@ -281,13 +308,29 @@ def apply_journal_mode(connection: sqlite3.Connection, layout: "Layout", configu
     """Set the journal mode: write-ahead logging, or a rollback journal where it is unsafe.
 
     ``auto`` falls back to the rollback journal on a network file system and where SQLite does not
-    accept write-ahead logging; ``wal`` insists and fails instead.
+    accept write-ahead logging; ``wal`` insists and fails instead. Switching needs the tower to
+    itself: when another process has it open, ``auto`` keeps the mode it has and warns, and an
+    explicit mode fails with a busy error.
     """
     use_wal = configured == "wal" or (
         configured == "auto" and network_filesystem(layout.directory) is None
     )
     mode = "wal" if use_wal else "delete"
-    actual = connection.execute(f"PRAGMA journal_mode = {mode}").fetchone()[0]
+    try:
+        actual = connection.execute(f"PRAGMA journal_mode = {mode}").fetchone()[0]
+    except sqlite3.OperationalError as error:
+        if not _is_busy(error):
+            raise
+        if configured != "auto":
+            raise TowerBusyError(
+                f"cannot switch the tower to journal_mode {mode} while another process has it"
+                " open; try again when it finishes"
+            ) from error
+        logger.warning(
+            "the tower stays in %s mode: another process has it open",
+            current_journal_mode(connection),
+        )
+        return
     if use_wal and actual != "wal" and configured == "wal":
         raise KarazhanError(
             f"write-ahead logging is not available in {layout.directory}; set journal_mode to"
@@ -343,18 +386,20 @@ def create_tower(layout: "Layout", journal_mode: str) -> None:
 
 @contextmanager
 def write_session(
-    layout: "Layout", journal_mode: str, *, migrating: bool = False
-) -> Iterator[sqlite3.Connection]:
-    """The one writer: hold the lock and a connection for a write command's whole run.
+    layout: "Layout", connection: sqlite3.Connection, journal_mode: str, *, migrating: bool = False
+) -> Iterator[None]:
+    """The one writer: hold the lock for a write command's whole run, on the caller's connection.
 
-    A tower of an older schema is refused unless the command is the migration. When the block ends
-    without an error the tower records who wrote it, then the log is checkpointed.
+    The caller's own connection does the work, so the journal switch has no other connection of
+    this process to wait for. A tower of an older schema is refused unless the command is the
+    migration. When the block ends without an error the tower records who wrote it, then the log
+    is checkpointed.
     """
-    with _write_lock(layout), closing(open_tower(layout)) as connection:
+    with _write_lock(layout):
         if not migrating:
             require_current(connection, layout)
         apply_journal_mode(connection, layout, journal_mode)
-        yield connection
+        yield
         _set_meta(connection, {"last_written_by": _written_by()})
         _checkpoint(connection)
 

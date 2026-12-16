@@ -7,6 +7,7 @@ import sqlite3  # noqa: TID251 - plants a foreign file and locks or corrupts a t
 import stat
 import subprocess
 import sys
+from collections.abc import Iterator
 from contextlib import closing
 from importlib import resources
 from pathlib import Path
@@ -27,10 +28,17 @@ from karazhan._moroes import (
     migrate_tower,
     open_tower,
     require_current,
-    write_session,
 )
 from karazhan._tower import Layout, create_layout
-from tests._towers import FIXTURES, add_next_migration, fresh_tower
+from tests._towers import FIXTURES, add_next_migration, fresh_tower, writing
+
+
+@pytest.fixture(autouse=True)
+def _check_sqlite_afresh() -> Iterator[None]:
+    """The start-up check remembers a pass; a test that patches SQLite's version needs it again."""
+    _moroes.check_sqlite.cache_clear()
+    yield
+    _moroes.check_sqlite.cache_clear()
 
 
 def tables(layout: Layout) -> set[str]:
@@ -132,7 +140,7 @@ def test_an_sqlite_file_of_another_application_is_refused(tmp_path: Path) -> Non
         open_tower(layout)
 
 
-def test_a_tower_that_is_locked_is_not_called_foreign(
+def test_a_tower_that_is_locked_is_busy_not_foreign(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     layout = fresh_tower(tmp_path)
@@ -140,7 +148,7 @@ def test_a_tower_that_is_locked_is_not_called_foreign(
     with closing(sqlite3.connect(layout.database, isolation_level=None)) as other:
         other.execute("BEGIN EXCLUSIVE")
 
-        with pytest.raises(sqlite3.OperationalError, match="locked"):
+        with pytest.raises(TowerBusyError), _moroes.guard(layout, "open"):
             open_tower(layout)
 
 
@@ -316,7 +324,7 @@ def test_a_write_session_records_who_wrote_last(tmp_path: Path) -> None:
     with closing(open_tower(layout)) as connection:
         connection.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
 
-    with write_session(layout, "delete"):
+    with writing(layout, "delete"):
         pass
 
     assert meta(layout)["last_written_by"] == f"karazhan {__version__}"
@@ -328,7 +336,7 @@ def test_a_write_session_that_fails_records_nothing(tmp_path: Path) -> None:
     with closing(open_tower(layout)) as connection:
         connection.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
 
-    with pytest.raises(ValueError, match="stop"), write_session(layout, "delete"):
+    with pytest.raises(ValueError, match="stop"), writing(layout, "delete"):
         raise ValueError("stop")
 
     assert meta(layout)["last_written_by"] == "karazhan 0.0.1"
@@ -340,9 +348,9 @@ def test_a_write_session_refuses_an_older_tower_unless_it_migrates(
     layout = fresh_tower(tmp_path)
     add_next_migration(monkeypatch)
 
-    with pytest.raises(TowerNeedsMigrationError), write_session(layout, "delete"):
+    with pytest.raises(TowerNeedsMigrationError), writing(layout, "delete"):
         pytest.fail("the session must not start")
-    with write_session(layout, "delete", migrating=True) as connection:
+    with writing(layout, "delete", migrating=True) as connection:
         migrate_tower(connection, layout)
 
     with closing(open_tower(layout)) as connection:
@@ -355,15 +363,15 @@ def test_a_second_writer_gets_a_clear_message_and_the_first_is_not_disturbed(
     layout = fresh_tower(tmp_path)
     monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
 
-    with write_session(layout, "delete") as connection:
+    with writing(layout, "delete") as connection:
         with (
             pytest.raises(TowerBusyError, match="another karazhan process is writing"),
-            write_session(layout, "delete"),
+            writing(layout, "delete"),
         ):
             pytest.fail("the second writer must not start")
         connection.execute("UPDATE meta SET value = 'kept' WHERE key = 'created_by'")
 
-    with write_session(layout, "delete"):
+    with writing(layout, "delete"):
         pass
     assert meta(layout)["created_by"] == "kept"
 
@@ -375,11 +383,14 @@ def test_a_lock_is_free_again_when_its_process_dies(
     holder = (
         "import sys\n"
         "from pathlib import Path\n"
-        "from karazhan._moroes import write_session\n"
+        "from contextlib import closing\n"
+        "from karazhan._moroes import open_tower, write_session\n"
         "from karazhan._tower import Layout\n"
-        "with write_session(Layout(Path(sys.argv[1])), 'delete'):\n"
-        "    print('locked', flush=True)\n"
-        "    sys.stdin.read()\n"
+        "layout = Layout(Path(sys.argv[1]))\n"
+        "with closing(open_tower(layout)) as connection:\n"
+        "    with write_session(layout, connection, 'delete'):\n"
+        "        print('locked', flush=True)\n"
+        "        sys.stdin.read()\n"
     )
     process = subprocess.Popen(  # noqa: S603
         [sys.executable, "-c", holder, str(layout.root)],
@@ -391,7 +402,7 @@ def test_a_lock_is_free_again_when_its_process_dies(
         assert process.stdout is not None
         assert process.stdout.readline() == "locked\n"
         monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
-        with pytest.raises(TowerBusyError), write_session(layout, "delete"):
+        with pytest.raises(TowerBusyError), writing(layout, "delete"):
             pytest.fail("the other process holds the lock")
     finally:
         process.kill()
@@ -400,15 +411,19 @@ def test_a_lock_is_free_again_when_its_process_dies(
             if stream:
                 stream.close()
 
-    with write_session(layout, "delete"):
+    with writing(layout, "delete"):
         pass
 
 
-def test_readers_are_not_blocked_by_a_writer(tmp_path: Path) -> None:
+def test_a_reader_reads_while_a_writer_holds_a_write_transaction(tmp_path: Path) -> None:
     layout = fresh_tower(tmp_path, "wal")
 
-    with write_session(layout, "wal"):
+    with writing(layout, "wal") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("UPDATE meta SET value = 'uncommitted' WHERE key = 'created_by'")
+
         assert meta(layout)["created_by"] == f"karazhan {__version__}"
+        writer.execute("ROLLBACK")
 
 
 @pytest.mark.parametrize(("configured", "expected"), [("wal", "wal"), ("delete", "delete")])
@@ -432,7 +447,7 @@ def test_auto_falls_back_to_a_rollback_journal_on_a_network_file_system(
     layout = fresh_tower(tmp_path, "wal")
     monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: "nfs")
 
-    with write_session(layout, "auto"):
+    with writing(layout, "auto"):
         pass
 
     assert journal_mode(layout) == "delete"
@@ -455,7 +470,7 @@ def test_a_write_session_leaves_no_log_behind_while_a_reader_stays_open(tmp_path
 
     with closing(open_tower(layout)) as reader:
         reader.execute("SELECT count(*) FROM meta").fetchall()
-        with write_session(layout, "wal") as connection:
+        with writing(layout, "wal") as connection:
             connection.execute("UPDATE meta SET value = 'x' WHERE key = 'created_by'")
             assert log.stat().st_size > 0
 
@@ -466,7 +481,7 @@ def test_a_write_session_leaves_no_log_behind_while_a_reader_stays_open(tmp_path
 def test_the_log_files_are_private_too(tmp_path: Path) -> None:
     layout = fresh_tower(tmp_path, "wal")
 
-    with write_session(layout, "wal") as connection:
+    with writing(layout, "wal") as connection:
         connection.execute("UPDATE meta SET value = 'x' WHERE key = 'created_by'")
         for suffix in ("-wal", "-shm"):
             part = layout.database.with_name("tower.db" + suffix)
@@ -548,8 +563,8 @@ def test_the_location_of_a_tower_is_not_checked_on_macos(
     assert _moroes.network_filesystem(tmp_path) is None
 
 
-def test_the_installed_machine_can_tell_where_a_temporary_directory_is(tmp_path: Path) -> None:
-    assert _moroes.network_filesystem(tmp_path) in {None, "nfs", "nfs4", "cifs", "smb3", "9p"}
+def test_a_temporary_directory_is_not_on_a_network_file_system(tmp_path: Path) -> None:
+    assert _moroes.network_filesystem(tmp_path) is None
 
 
 @pytest.mark.parametrize(
@@ -674,3 +689,20 @@ def test_an_export_that_fails_leaves_no_file_behind(tmp_path: Path) -> None:
             _moroes.export_to(connection, target)
 
     assert not target.exists()
+
+
+def test_a_failure_of_sqlite_or_the_file_system_names_the_tower_and_the_operation() -> None:
+    layout = Layout(Path("/somewhere"))
+
+    with (
+        pytest.raises(KarazhanError, match=r"cannot read the tower .*tower\.db: disk I/O error"),
+        _moroes.guard(layout, "read"),
+    ):
+        raise sqlite3.DatabaseError("disk I/O error")
+    with (
+        pytest.raises(KarazhanError, match=r"cannot export the tower .*tower\.db: No space"),
+        _moroes.guard(layout, "export"),
+    ):
+        raise OSError(28, "No space left on device")
+    with pytest.raises(ValueError, match="a bug"), _moroes.guard(layout, "read"):
+        raise ValueError("a bug")

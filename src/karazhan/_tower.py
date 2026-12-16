@@ -5,14 +5,15 @@ import os
 import stat
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Self
 
 from karazhan import _moroes
-from karazhan._errors import ConfigError, TowerExistsError, TowerNotFoundError
+from karazhan._errors import ConfigError, KarazhanError, TowerExistsError, TowerNotFoundError
 
 PathLike = str | os.PathLike[str]
 
@@ -74,18 +75,26 @@ def _chosen_root(path: Path | None, environ: Mapping[str, str]) -> Path | None:
     return Path(named).resolve() if named else None
 
 
+def _has_tower(layout: Layout) -> bool:
+    try:
+        return layout.database.is_file()
+    except OSError as error:  # a directory this user may not search
+        reason = error.strerror or str(error)
+        raise KarazhanError(f"cannot look for a tower in {layout.root}: {reason}") from error
+
+
 def find_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
     """Find the tower: the given directory, else ``KARAZHAN_TOWER``, else the nearest above."""
     chosen = _chosen_root(path, environ)
     if chosen is not None:
         layout = Layout(chosen)
-        if not layout.database.is_file():
+        if not _has_tower(layout):
             raise TowerNotFoundError(f'tower not found in {chosen}; run "karazhan init" there')
         return layout
     start = Path.cwd().resolve()
     for directory in (start, *start.parents):
         layout = Layout(directory)
-        if layout.database.is_file():
+        if _has_tower(layout):
             return layout
     raise TowerNotFoundError(f'tower not found in {start} or its parents; run "karazhan init"')
 
@@ -97,14 +106,18 @@ def create_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
     there is kept, so a configuration written before ``init`` survives it.
     """
     layout = Layout(_chosen_root(path, environ) or Path.cwd().resolve())
-    if layout.database.exists():
+    if _has_tower(layout):
         raise TowerExistsError(f"a tower already exists in {layout.directory}")
-    layout.directory.mkdir(parents=True, exist_ok=True)
-    # Not mkdir(mode=...): the umask would apply, and the directory may exist already.
-    layout.directory.chmod(0o700)
-    for file, text in ((layout.gitignore, GITIGNORE), (layout.config, CONFIG_TEMPLATE)):
-        if not file.exists():
-            file.write_text(text, encoding="utf-8")
+    try:
+        layout.directory.mkdir(parents=True, exist_ok=True)
+        # Not mkdir(mode=...): the umask would apply, and the directory may exist already.
+        layout.directory.chmod(0o700)
+        for file, text in ((layout.gitignore, GITIGNORE), (layout.config, CONFIG_TEMPLATE)):
+            if not file.exists():
+                file.write_text(text, encoding="utf-8")
+    except OSError as error:
+        reason = error.strerror or str(error)
+        raise KarazhanError(f"cannot create {layout.directory}: {reason}") from error
     return layout
 
 
@@ -277,11 +290,13 @@ def _location_check(layout: Layout, journal: str) -> DoctorCheck:
     platform = sys.platform
     if platform == "darwin":
         return DoctorCheck("location", "skip", "not checked on macOS")
-    kind = _moroes.network_filesystem(layout.root)
+    kind = _moroes.network_filesystem(layout.directory)
     if kind is None:
         return DoctorCheck("location", "ok", "no network file system detected")
     logging = "on, which a network file system does not support" if journal == "wal" else "off"
-    detail = f"{layout.root} is a network file system ({kind}); write-ahead logging is {logging}"
+    detail = (
+        f"{layout.directory} is a network file system ({kind}); write-ahead logging is {logging}"
+    )
     return DoctorCheck("location", "warn", detail)
 
 
@@ -289,28 +304,31 @@ class Tower:
     """A tower: one SQLite file with the library it holds. Open or create one, and close it.
 
     A tower of an older schema opens, so that ``migrate`` can bring it up; every other method then
-    raises ``TowerNeedsMigrationError``. Use it as a context manager to close it.
+    raises ``TowerNeedsMigrationError``. After ``close`` every method raises ``KarazhanError``. Use
+    it as a context manager to close it.
     """
 
     def __init__(self, layout: Layout, config: Config, connection: _moroes.Connection) -> None:
         self._layout = layout
         self._config = config
-        self._connection = connection
+        self._connection: _moroes.Connection | None = connection
 
     @classmethod
     def create(cls, path: PathLike | None = None) -> Self:
         """Create a tower in ``path`` (default: ``KARAZHAN_TOWER``, then the current directory)."""
         layout = create_layout(None if path is None else Path(path), os.environ)
         config = load_config(layout, os.environ)
-        _moroes.create_tower(layout, config.journal_mode)
-        return cls(layout, config, _moroes.open_tower(layout))
+        with _moroes.guard(layout, "create"):
+            _moroes.create_tower(layout, config.journal_mode)
+            return cls(layout, config, _moroes.open_tower(layout))
 
     @classmethod
     def open(cls, path: PathLike | None = None) -> Self:
         """Open the tower of ``path``, of ``KARAZHAN_TOWER``, or the nearest one above here."""
         layout = find_layout(None if path is None else Path(path), os.environ)
         config = load_config(layout, os.environ)
-        return cls(layout, config, _moroes.open_tower(layout))
+        with _moroes.guard(layout, "open"):
+            return cls(layout, config, _moroes.open_tower(layout))
 
     @property
     def path(self) -> Path:
@@ -318,7 +336,9 @@ class Tower:
         return self._layout.database
 
     def close(self) -> None:
-        self._connection.close()
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
 
     def __enter__(self) -> Self:
         return self
@@ -331,22 +351,32 @@ class Tower:
     ) -> None:
         self.close()
 
+    @contextmanager
+    def _working(self, operation: str, *, migrating: bool = False) -> Iterator[_moroes.Connection]:
+        """The open connection, for a method that needs the tower at its current schema."""
+        if self._connection is None:
+            raise KarazhanError(f"the tower {self._layout.database} is closed")
+        with _moroes.guard(self._layout, operation):
+            if not migrating:
+                _moroes.require_current(self._connection, self._layout)
+            yield self._connection
+
     def status(self) -> Status:
-        _moroes.require_current(self._connection, self._layout)
-        sources, documents, passages = _moroes.counts(self._connection)
-        database = self._layout.database
-        log = database.with_name(database.name + "-wal")
-        size = database.stat().st_size + (log.stat().st_size if log.exists() else 0)
-        return Status(
-            tower=database,
-            tower_schema_version=_moroes.schema_version(self._connection),
-            size_bytes=size,
-            sources=sources,
-            documents=documents,
-            passages=passages,
-            fingerprint=json.loads(_moroes.read_meta(self._connection)["fingerprint"]),
-            stale_documents=_moroes.stale_documents(self._connection),
-        )
+        with self._working("read") as connection:
+            sources, documents, passages = _moroes.counts(connection)
+            database = self._layout.database
+            log = database.with_name(database.name + "-wal")
+            size = database.stat().st_size + (log.stat().st_size if log.exists() else 0)
+            return Status(
+                tower=database,
+                tower_schema_version=_moroes.schema_version(connection),
+                size_bytes=size,
+                sources=sources,
+                documents=documents,
+                passages=passages,
+                fingerprint=json.loads(_moroes.read_meta(connection)["fingerprint"]),
+                stale_documents=_moroes.stale_documents(connection),
+            )
 
     def doctor(self) -> DoctorReport:
         """Check the tower, in the order of the report.
@@ -354,45 +384,52 @@ class Tower:
         An unsupported SQLite, a foreign file and a newer schema stop every command when the tower
         opens, so the first two checks are reached only when they pass.
         """
-        _moroes.require_current(self._connection, self._layout)
-        connection = self._connection
-        version, current = _moroes.sqlite_version(), _moroes.current_version()
-        minimum = ".".join(str(part) for part in _moroes.MINIMUM_SQLITE)
-        problems = _moroes.integrity_problems(connection)
-        journal = _moroes.current_journal_mode(connection)
-        checks = (
-            DoctorCheck("sqlite", "ok", f"{version} with FTS5 (minimum {minimum})"),
-            DoctorCheck("schema", "ok", f"version {current} of {current}, application id matches"),
-            DoctorCheck(
-                "integrity",
-                "fail" if problems else "ok",
-                "integrity_check: " + ("; ".join(problems[:3]) if problems else "ok"),
-            ),
-            # A damaged file may not survive the foreign key scan; the integrity check says it all.
-            _orphans_check(connection)
-            if not problems
-            else DoctorCheck("orphans", "skip", "not checked after a failed integrity check"),
-            DoctorCheck("journal", "ok", journal),
-            _permissions_check(self._layout),
-            _location_check(self._layout, journal),
-        )
-        return DoctorReport(checks, tuple(_moroes.compile_options(connection)))
+        with self._working("check") as connection:
+            version, current = _moroes.sqlite_version(), _moroes.current_version()
+            minimum = _moroes.MINIMUM_SQLITE_TEXT
+            problems = _moroes.integrity_problems(connection)
+            journal = _moroes.current_journal_mode(connection)
+            checks = (
+                DoctorCheck("sqlite", "ok", f"{version} with FTS5 (minimum {minimum})"),
+                DoctorCheck(
+                    "schema", "ok", f"version {current} of {current}, application id matches"
+                ),
+                DoctorCheck(
+                    "integrity",
+                    "fail" if problems else "ok",
+                    "integrity_check: " + ("; ".join(problems[:3]) if problems else "ok"),
+                ),
+                # A damaged file may not survive the foreign key scan; the integrity check says it
+                # all.
+                _orphans_check(connection)
+                if not problems
+                else DoctorCheck("orphans", "skip", "not checked after a failed integrity check"),
+                DoctorCheck("journal", "ok", journal),
+                _permissions_check(self._layout),
+                _location_check(self._layout, journal),
+            )
+            return DoctorReport(checks, tuple(_moroes.compile_options(connection)))
 
     def export(self, destination: PathLike) -> ExportResult:
-        """Write one compacted, self-contained copy of the tower; it never overwrites a file."""
+        """Write one compacted, self-contained copy of the tower; it never overwrites a file.
+
+        A read: it takes no lock and writes nothing to the tower, and ``VACUUM INTO`` copies one
+        consistent snapshot while others read or write.
+        """
         target = Path(destination)
-        with _moroes.write_session(self._layout, self._config.journal_mode) as connection:
+        with self._working("export") as connection:
             _moroes.export_to(connection, target)
-        return ExportResult(target, target.stat().st_size)
+            return ExportResult(target, target.stat().st_size)
 
     def migrate(self) -> MigrateResult:
         """Bring the tower to this Karazhan's schema, after a backup; a current tower is left be."""
         database = self._layout.database
-        version = _moroes.schema_version(self._connection)
-        if version == _moroes.current_version():
-            return MigrateResult(database, version, version, None)
-        with _moroes.write_session(
-            self._layout, self._config.journal_mode, migrating=True
-        ) as connection:
-            moved = _moroes.migrate_tower(connection, self._layout)
-        return MigrateResult(database, moved.from_version, moved.to_version, moved.backup)
+        with self._working("migrate", migrating=True) as connection:
+            version = _moroes.schema_version(connection)
+            if version == _moroes.current_version():
+                return MigrateResult(database, version, version, None)
+            with _moroes.write_session(
+                self._layout, connection, self._config.journal_mode, migrating=True
+            ):
+                moved = _moroes.migrate_tower(connection, self._layout)
+            return MigrateResult(database, moved.from_version, moved.to_version, moved.backup)

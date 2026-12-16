@@ -1,5 +1,8 @@
 """Towers for the tests: the committed fixtures, and a schema one version ahead of them."""
 
+import shutil
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -22,3 +25,27 @@ def add_next_migration(monkeypatch: pytest.MonkeyPatch, step: Migration = EXTRA_
     """Make this Karazhan know one schema version more than the towers built so far."""
     steps = [*_moroes.migrations(), step]
     monkeypatch.setattr(_moroes, "migrations", lambda: steps)
+
+
+@contextmanager
+def writing(
+    layout: Layout, journal_mode: str = "delete", *, migrating: bool = False
+) -> Iterator[_moroes.Connection]:
+    """A write session on a connection of its own, behind the store's boundary, as a Tower has."""
+    with (
+        _moroes.guard(layout, "write"),
+        closing(_moroes.open_tower(layout)) as connection,
+        _moroes.write_session(layout, connection, journal_mode, migrating=migrating),
+    ):
+        yield connection
+
+
+def old_tower(root: Path, monkeypatch: pytest.MonkeyPatch, journal_mode: str = "delete") -> Layout:
+    """The committed schema-1 tower, in a world where the current schema is 2."""
+    layout = create_layout(root, {})
+    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
+    if journal_mode == "wal":
+        with closing(_moroes.connect(layout.database)) as connection:
+            connection.execute("PRAGMA journal_mode = wal")
+    add_next_migration(monkeypatch)
+    return layout
