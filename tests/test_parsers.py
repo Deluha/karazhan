@@ -2,6 +2,7 @@
 
 import codecs
 import logging
+import re
 from collections.abc import Iterable
 
 import pytest
@@ -1279,10 +1280,12 @@ def test_python_a_file_that_cannot_even_be_tokenized_has_no_blocks_and_does_not_
 
     assert document.blocks == ()
     assert document.title == "open.py"
-    assert caplog.messages == [
-        "open.py is not valid Python (line 2): its docstrings are not read",
-        "open.py cannot be tokenized (line 3): its comments are not read",
-    ]
+    syntax, tokens = caplog.messages
+    assert syntax == "open.py is not valid Python (line 2): its docstrings are not read"
+    # The tokenizer names line 3 on Python 3.11 and line 2 from 3.12 on.
+    assert re.fullmatch(
+        r"open\.py cannot be tokenized \(line [23]\): its comments are not read", tokens
+    )
 
 
 def test_python_a_null_byte_does_not_raise() -> None:
