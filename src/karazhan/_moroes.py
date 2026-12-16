@@ -40,7 +40,7 @@ APPLICATION_ID = 0x4B5A484E  # "KZHN": tells a tower from any other SQLite file
 BUSY_TIMEOUT_SECONDS = 5.0
 MINIMUM_SQLITE = (3, 37, 2)  # STRICT tables
 MINIMUM_SQLITE_TEXT = ".".join(str(part) for part in MINIMUM_SQLITE)
-BUSY_MESSAGE = "another karazhan process is writing to this tower; try again when it finishes"
+BUSY_MESSAGE = "another process is using this tower; try again when it finishes"
 BACKUP_TIME = "%Y%m%dT%H%M%SZ"
 ISO_TIME = "%Y-%m-%dT%H:%M:%SZ"
 # File systems where write-ahead logging is unsafe: it needs shared memory and working file locks.
@@ -428,18 +428,16 @@ def create_tower(layout: "Layout", journal_mode: str) -> None:
 
 @contextmanager
 def write_session(
-    layout: "Layout", connection: sqlite3.Connection, journal_mode: str, *, migrating: bool = False
+    layout: "Layout", connection: sqlite3.Connection, journal_mode: str
 ) -> Iterator[None]:
     """The one writer: hold the lock for a write command's whole run, on the caller's connection.
 
     The caller's own connection does the work, so the journal switch has no other connection of
-    this process to wait for. A tower of an older schema is refused unless the command is the
-    migration. When the block ends without an error the tower records who wrote it, then the log
-    is checkpointed.
+    this process to wait for. The caller sees to the schema: a tower of an older schema is only
+    for the migration. When the block ends without an error the tower records who wrote it, then
+    the log is checkpointed.
     """
     with _write_lock(layout):
-        if not migrating:
-            require_current(connection, layout)
         apply_journal_mode(connection, layout, journal_mode)
         yield
         _set_meta(connection, {"last_written_by": _written_by()})
@@ -543,7 +541,9 @@ def export_to(connection: sqlite3.Connection, destination: Path) -> None:
     except FileExistsError as error:
         raise KarazhanError(f"{destination} already exists; export does not overwrite") from error
     except OSError as error:
-        raise KarazhanError(f"cannot write {destination}: {error.strerror}") from error
+        raise KarazhanError(
+            f"cannot write {destination}: {error.strerror or str(error)}"
+        ) from error
     try:
         connection.execute("VACUUM INTO ?", (str(destination),))
     except BaseException:

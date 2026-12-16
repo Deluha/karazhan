@@ -28,14 +28,12 @@ def add_next_migration(monkeypatch: pytest.MonkeyPatch, step: Migration = EXTRA_
 
 
 @contextmanager
-def writing(
-    layout: Layout, journal_mode: str = "delete", *, migrating: bool = False
-) -> Iterator[_moroes.Connection]:
+def writing(layout: Layout, journal_mode: str = "delete") -> Iterator[_moroes.Connection]:
     """A write session on a connection of its own, behind the store's boundary, as a Tower has."""
     with (
         _moroes.guard(layout, "write"),
         closing(_moroes.open_tower(layout)) as connection,
-        _moroes.write_session(layout, connection, journal_mode, migrating=migrating),
+        _moroes.write_session(layout, connection, journal_mode),
     ):
         yield connection
 

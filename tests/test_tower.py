@@ -549,8 +549,8 @@ def test_a_second_writer_is_told_to_wait(tmp_path: Path, monkeypatch: pytest.Mon
 
     with Tower.open(tmp_path) as tower:
         with (
-            writing(layout, "auto", migrating=True),
-            pytest.raises(TowerBusyError, match="another karazhan process is writing"),
+            writing(layout, "auto"),
+            pytest.raises(TowerBusyError, match="another process is using this tower"),
         ):
             tower.migrate()
 

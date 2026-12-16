@@ -448,15 +448,13 @@ def test_a_write_session_that_fails_records_nothing(tmp_path: Path) -> None:
     assert meta(layout)["last_written_by"] == "karazhan 0.0.1"
 
 
-def test_a_write_session_refuses_an_older_tower_unless_it_migrates(
+def test_a_write_session_can_migrate_an_older_tower(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     layout = fresh_tower(tmp_path)
     add_next_migration(monkeypatch)
 
-    with pytest.raises(TowerNeedsMigrationError), writing(layout, "delete"):
-        pytest.fail("the session must not start")
-    with writing(layout, "delete", migrating=True) as connection:
+    with writing(layout, "delete") as connection:
         migrate_tower(connection, layout)
 
     with closing(open_tower(layout)) as connection:
@@ -471,7 +469,7 @@ def test_a_second_writer_gets_a_clear_message_and_the_first_is_not_disturbed(
 
     with writing(layout, "delete") as connection:
         with (
-            pytest.raises(TowerBusyError, match="another karazhan process is writing"),
+            pytest.raises(TowerBusyError, match="another process is using this tower"),
             writing(layout, "delete"),
         ):
             pytest.fail("the second writer must not start")

@@ -322,12 +322,12 @@ def test_a_second_writer_fails_with_the_busy_message(
     layout = old_tower(home, monkeypatch)
     monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
 
-    with writing(layout, "delete", migrating=True):
+    with writing(layout, "delete"):
         result = run("migrate")
 
     assert result.exit_code == 1
     assert result.stderr == (
-        "karazhan: another karazhan process is writing to this tower; try again when it finishes\n"
+        "karazhan: another process is using this tower; try again when it finishes\n"
     )
     assert not layout.backups.exists()
 

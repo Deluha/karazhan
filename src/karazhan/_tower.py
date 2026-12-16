@@ -446,8 +446,6 @@ class Tower:
             version = _moroes.schema_version(connection)
             if version == _moroes.current_version():
                 return MigrateResult(database, version, version, None)
-            with _moroes.write_session(
-                self._layout, connection, self._config.journal_mode, migrating=True
-            ):
+            with _moroes.write_session(self._layout, connection, self._config.journal_mode):
                 moved = _moroes.migrate_tower(connection, self._layout)
             return MigrateResult(database, moved.from_version, moved.to_version, moved.backup)
