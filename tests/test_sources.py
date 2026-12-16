@@ -536,6 +536,19 @@ def test_a_file_link_to_something_the_rules_exclude_is_ignored_not_indexed(tmp_p
     assert (scan.ignored, scan.skipped) == (8, ())
 
 
+def test_a_file_link_to_a_target_the_built_in_rules_exclude_by_another_case_is_ignored(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path, {".ENV": "KEY=1", "Node_Modules/x.md": "# Dependency\n", "real.md": "# Real\n"})
+    link(tmp_path / "settings.txt", tmp_path / ".ENV")
+    link(tmp_path / "dep.md", tmp_path / "Node_Modules" / "x.md")
+
+    scan = DirectorySource(tmp_path.resolve(), {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["real.md"]
+    assert (scan.ignored, scan.skipped) == (4, ())
+
+
 def test_a_directory_link_is_never_followed(tmp_path: Path) -> None:
     root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
     write(root, {"real/a.md": "", "b.md": ""})

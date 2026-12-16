@@ -261,6 +261,42 @@ def test_a_built_in_file_is_excluded_at_any_depth(tmp_path: Path, name: str) -> 
     assert not matcher.excludes(name, True)  # a directory of that name is only a directory
 
 
+@pytest.mark.parametrize(
+    "name", [".ENV", ".Env.Local", "ID_RSA", "SERVER.PEM", "Tls.Key", "Vault.KDBX", ".NetRC"]
+)
+def test_a_built_in_file_is_excluded_whatever_its_case(tmp_path: Path, name: str) -> None:
+    matcher = matcher_for(tmp_path, {name: "x", f"sub/{name}": "x"})
+
+    assert matcher.excludes(name, False)
+    assert matcher.excludes(f"sub/{name}", False)
+
+
+@pytest.mark.parametrize(
+    "directory", ["Node_Modules", "BUILD", "Build", ".GIT", "__PyCache__", "Pkg.Egg-Info", ".Venv"]
+)
+def test_a_built_in_directory_is_excluded_whatever_its_case(tmp_path: Path, directory: str) -> None:
+    inside = Path(directory, "a.md").as_posix()
+    matcher = matcher_for(tmp_path, {inside: "x"})
+
+    assert matcher.excludes(directory, True)
+    assert matcher.excludes(inside, False)
+    assert not matcher.excludes(directory, False)
+
+
+def test_a_rule_of_an_ignore_file_still_tells_cases_apart(tmp_path: Path) -> None:
+    matcher = matcher_for(
+        tmp_path,
+        {".gitignore": "Drafts/\nNOTES.md\n", "Drafts/a.md": "", "drafts/a.md": ""},
+    )
+
+    assert matcher.excludes("Drafts", True)
+    assert not matcher.excludes("drafts", True)
+    assert matcher.excludes("NOTES.md", False)
+    assert not matcher.excludes("notes.md", False)
+    assert not IgnoreFile.parse("", "Build/\n").verdict("build", True)
+    assert IgnoreFile.parse("", "Build/\n", ignore_case=True).verdict("build", True)
+
+
 def test_a_directory_holding_pyvenv_cfg_is_a_virtual_environment(tmp_path: Path) -> None:
     matcher = matcher_for(
         tmp_path,

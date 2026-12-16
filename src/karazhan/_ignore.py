@@ -12,7 +12,8 @@ from karazhan._errors import KarazhanError, reason
 GITIGNORE_FILE = ".gitignore"
 KARAZHANIGNORE = ".karazhanignore"
 
-# Never indexed, and never re-included by an ignore file (ROADMAP.md, Phase 4 sign-off).
+# Never indexed, and never re-included by an ignore file (ROADMAP.md, Phase 4 sign-off). They match
+# without regard to case, so ``.ENV`` and ``Node_Modules`` are left out on every platform.
 BUILTIN_DIRECTORIES = (
     ".git", ".hg", ".svn", ".karazhan", "node_modules", "bower_components", "vendor",
     "__pycache__", ".venv", "venv", ".tox", ".nox", ".mypy_cache", ".pytest_cache",
@@ -130,7 +131,7 @@ class Rule:
     directories_only: bool
 
     @classmethod
-    def parse(cls, line: str) -> "Rule | None":
+    def parse(cls, line: str, *, ignore_case: bool = False) -> "Rule | None":
         """The rule a gitignore line holds; None for a blank line, a comment or no match."""
         line = _trim_trailing_spaces(line)
         if not line or line.startswith("#"):
@@ -150,7 +151,8 @@ class Rule:
         if not anchored:
             expression = "(?:.*/)?" + expression
         try:
-            return cls(re.compile(expression, re.DOTALL), negated, directories_only)
+            flags = re.DOTALL | (re.IGNORECASE if ignore_case else 0)
+            return cls(re.compile(expression, flags), negated, directories_only)
         except re.error:  # a range such as [z-a]
             return None
 
@@ -166,9 +168,10 @@ class IgnoreFile:
     rules: tuple[Rule, ...]
 
     @classmethod
-    def parse(cls, directory: str, text: str) -> "IgnoreFile":
+    def parse(cls, directory: str, text: str, *, ignore_case: bool = False) -> "IgnoreFile":
         lines = (line.removesuffix("\r") for line in text.removeprefix("﻿").split("\n"))
-        return cls(directory, tuple(rule for rule in map(Rule.parse, lines) if rule))
+        rules = (Rule.parse(line, ignore_case=ignore_case) for line in lines)
+        return cls(directory, tuple(rule for rule in rules if rule))
 
     def verdict(self, path: str, is_directory: bool) -> bool | None:
         """True if the last rule that matches excludes the path, False if it re-includes it."""
@@ -180,7 +183,8 @@ class IgnoreFile:
 
 
 def _builtin(patterns: tuple[str, ...], suffix: str = "") -> IgnoreFile:
-    return IgnoreFile.parse("", "\n".join(pattern + suffix for pattern in patterns))
+    text = "\n".join(pattern + suffix for pattern in patterns)
+    return IgnoreFile.parse("", text, ignore_case=True)
 
 
 class TreeMatcher:

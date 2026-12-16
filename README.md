@@ -115,12 +115,14 @@ document, or counted as unsupported, as below.
   added as a source.
 - **What is left out.** A source honours `.gitignore` at every level of a directory (a git source uses
   git's tracked files instead) and a `.karazhanignore` file in the same syntax, at every level of both.
-  Some things are never indexed, whatever an ignore file says: the directories `.git`, `.hg`, `.svn`,
-  `.karazhan`, `node_modules`, `bower_components`, `vendor`, `__pycache__`, `.venv`, `venv` (and any
-  directory with a `pyvenv.cfg`), `.tox`, `.nox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `build`,
-  `dist`, `_build`, `target`, `site-packages`, `*.egg-info`, `.next`, `.nuxt`, `htmlcov`, `.idea` and
-  `.vscode`, and the files `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.crt`, `*.cer`,
-  `*.der`, `*.jks`, `*.keystore`, `*.kdbx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.netrc` and
+  Some things are never indexed, whatever an ignore file says and whatever the case of their names (`.ENV`
+  and `Node_Modules` too; the rules of your own ignore files still tell cases apart): the directories
+  `.git`, `.hg`, `.svn`, `.karazhan`, `node_modules`, `bower_components`, `vendor`, `__pycache__`,
+  `.venv`, `venv` (and any directory with a `pyvenv.cfg`), `.tox`, `.nox`, `.mypy_cache`,
+  `.pytest_cache`, `.ruff_cache`, `build`, `dist`, `_build`, `target`, `site-packages`, `*.egg-info`,
+  `.next`, `.nuxt`, `htmlcov`, `.idea` and `.vscode`, and the files `.env`, `.env.*`, `*.pem`, `*.key`,
+  `*.p12`, `*.pfx`, `*.crt`, `*.cer`, `*.der`, `*.jks`, `*.keystore`, `*.kdbx`, `id_rsa`, `id_dsa`,
+  `id_ecdsa`, `id_ed25519`, `.netrc` and
   `.pgpass`. A directory link, or a Windows junction, is never followed, and a file link only when it
   points inside the source to a file the rules keep; a git source skips tracked links.
 

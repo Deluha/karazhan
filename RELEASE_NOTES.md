@@ -61,6 +61,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - HTML: a page with a `<main>` is read from `<main>` only; one without reads every top-level `<article>`,
   in document order, and leaves out the site's `<header>`, `<footer>`, `<nav>` and `<aside>` between
   them; one with neither reads the body. An article's own header and footer are kept.
+- The built-in exclusions (dependency and build directories, `.env`, key and certificate files) match
+  without regard to case, so `.ENV`, `ID_RSA`, `SERVER.PEM` and `Node_Modules/` are left out on every
+  platform; the rules of a `.gitignore` or `.karazhanignore` file stay case-sensitive.
 - Configuration: `[sync] max_file_size` and `KARAZHAN_MAX_FILE_SIZE` (default 1 MiB).
 - Schema 2 (`0002_document_title.sql`): `documents.title` and `documents.encoding`; `karazhan migrate`
   upgrades a tower made by an earlier build, after a backup. `status` now counts the documents built by
