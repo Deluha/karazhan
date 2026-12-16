@@ -87,6 +87,7 @@ def test_everyday_commands_run_without_a_prompt(command: str) -> None:
         "uv run pytest --cov --cov-report=annotate",
         "git grep -Otouch hello",
         "git grep --open-files-in-pager=rm -l -e .",
+        "git grep --op=touch hello",
         "uv run pytest --cov-report xml:/tmp/coverage.xml",
         "uv run --locked pytest --cov-report html:/tmp/cov",
         "uv run pytest --rootdir=/tmp/elsewhere",

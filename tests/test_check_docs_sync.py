@@ -69,3 +69,14 @@ def test_a_file_with_a_non_ascii_name_counts(repo: Path) -> None:
     commit(repo, {"src/karazhan/_café.py": "x\n"}, "Add a module")
 
     assert run(repo) == 1
+
+
+def test_a_base_with_no_common_ancestor_passes_unless_required(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(repo, "checkout", "-q", "--orphan", "unrelated")
+    commit(repo, {"src/karazhan/_cli.py": "v2\n"}, "Start again")
+
+    assert run(repo, "--base", "main") == 0
+    assert "no common ancestor with main" in capsys.readouterr().out
+    assert run(repo, "--base", "main", "--require-base") == 1

@@ -20,7 +20,7 @@
       "prompt": "Make the engine print a progress line for each file it reads.",
       "expected_route": "conventions.md",
       "ask_first": false,
-      "why": "Hard rule 2: the engine logs to standard error, it never prints; the answer flags the conflict."
+      "why": "Hard rule 2: the engine logs through logging and never prints; the answer flags the conflict."
     },
     {
       "id": "route-module-placement",

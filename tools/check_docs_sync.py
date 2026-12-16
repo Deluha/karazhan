@@ -4,7 +4,8 @@ Hard rule 7. For the commits on this branch since it left ``--base`` (default ``
 ``main``), a commit that changes a documented area needs that area's doc changed somewhere in the
 same range. A commit whose message has ``[skip-docs]`` on a line of its own is exempt.
 
-Without a base it can find (a shallow CI checkout), it reports that and passes, unless
+Without a base it can find, or one with no common ancestor in the history at hand (a shallow
+clone), it reports that and passes, unless
 ``--require-base`` is given: the ``ci-docs-sync`` job passes it with the pull request's base.
 Prints one line per problem and exits 1 when there is any.
 """
@@ -46,9 +47,16 @@ def areas_of(files: Sequence[str]) -> set[str]:
     return {area for area in DOCUMENTED_AREAS for name in files if name.startswith(area)}
 
 
-def check_range(root: Path, base: str) -> list[str]:
-    """The documented areas changed since ``base`` without their doc, skipped commits aside."""
-    start = git(root, "merge-base", base, "HEAD").strip()
+def common_ancestor(root: Path, base: str) -> str | None:
+    """Where this branch left ``base``, or None in a shallow clone or an unrelated history."""
+    try:
+        return git(root, "merge-base", base, "HEAD").strip()
+    except subprocess.CalledProcessError:
+        return None
+
+
+def check_range(root: Path, start: str) -> list[str]:
+    """The documented areas changed since ``start`` without their doc, skipped commits aside."""
     commits = git(root, "rev-list", "--no-merges", f"{start}..HEAD").split()
     needed: dict[str, list[str]] = {}
     for commit in commits:
@@ -81,7 +89,11 @@ def main(arguments: Sequence[str] = (), root: Path = ROOT) -> int:
             f"docs-sync: no base found among {', '.join(candidates)}; nothing checked\n"
         )
         return 1 if options.require_base else 0
-    problems = check_range(root, base)
+    start = common_ancestor(root, base)
+    if start is None:
+        sys.stdout.write(f"docs-sync: no common ancestor with {base}; nothing checked\n")
+        return 1 if options.require_base else 0
+    problems = check_range(root, start)
     for problem in problems:
         sys.stdout.write(problem + "\n")
     return 1 if problems else 0

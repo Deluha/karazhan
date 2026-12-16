@@ -13,7 +13,8 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
    [recipes.md](recipes.md#grep-before-coding)); extend the canonical one rather than copy it. The engine
    never prints and never writes to `sys.stdout`: it logs through `logging.getLogger(__name__)` and returns
    values. Only the Opera (`_cli.py`) renders. Standard output carries the result and nothing else, so it
-   can be piped; banners, progress and diagnostics go to standard error. Guarded by ruff `T20`.
+   can be piped; banners, progress and diagnostics go to standard error. Ruff `T20` guards `print`; the
+   `sys.stdout` ban gets its guard with the first engine module.
 3. **Offline by default.** No network call at import, index, search or test time. A download runs only on
    an explicit command, pinned to a revision and verified by checksum, and it is an ask-first item. Guarded
    by the ruff ban on network modules (`TID251`) and the offline fixture in `tests/conftest.py`.

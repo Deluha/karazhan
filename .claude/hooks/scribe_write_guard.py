@@ -13,7 +13,11 @@ if sys.version_info < (3, 10):  # noqa: UP036 - this runs on whatever python3 th
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools import agent_hooks
+try:
+    from tools import agent_hooks
+except Exception as error:  # a guard that cannot load must refuse, not let the write through
+    sys.stderr.write(f"scribe: the guard cannot load ({error!r}); refused\n")
+    sys.exit(2)
 
 if __name__ == "__main__":
     sys.exit(agent_hooks.scribe_write_guard())

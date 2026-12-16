@@ -238,3 +238,18 @@ def test_the_scribe_guard_refuses_on_a_python3_older_than_3_10(
         runpy.run_path(str(HOOKS / "scribe_write_guard.py"), run_name="__main__")
 
     assert stopped.value.code == agent_hooks.REPORT
+
+
+@needs_hooks
+def test_the_scribe_guard_refuses_when_its_logic_cannot_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tools
+
+    monkeypatch.delattr(tools, "agent_hooks")
+    monkeypatch.setitem(sys.modules, "tools.agent_hooks", None)
+
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(str(HOOKS / "scribe_write_guard.py"), run_name="__main__")
+
+    assert stopped.value.code == agent_hooks.REPORT

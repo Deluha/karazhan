@@ -29,7 +29,7 @@ MAX_LINES = 80
 MAX_BYTES = 8 * 1024
 SKILL = ".claude/skills/karazhan-development"
 ROLES = f"{SKILL}/recipes.md"
-MODEL_ALIASES = frozenset({"opus", "sonnet", "haiku", "fable", "inherit"})
+MODEL_ALIASES = frozenset({"opus", "sonnet", "haiku", "inherit"})
 POINTER_ONLY_MAX_LINES = 6
 
 _FENCE = re.compile(r"^\s*(```|~~~)")

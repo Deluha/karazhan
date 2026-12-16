@@ -59,7 +59,7 @@
       "Bash(uv run --locked pytest *cache_dir*)",
       "Bash(uv run --locked pytest *log_file*)",
       "Bash(git grep *-O*)",
-      "Bash(git grep *--open-files-in-pager*)",
+      "Bash(git grep *--op*)",
       "Bash(uv run pytest *--cov-report*xml*)",
       "Bash(uv run pytest *--cov-report*html*)",
       "Bash(uv run pytest *--cov-report*json*)",
