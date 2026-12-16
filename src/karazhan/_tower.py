@@ -45,6 +45,10 @@ class Layout:
         return self.directory / "config.toml"
 
     @property
+    def backups(self) -> Path:
+        return self.directory / "backups"
+
+    @property
     def gitignore(self) -> Path:
         return self.directory / ".gitignore"
 

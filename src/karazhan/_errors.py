@@ -15,3 +15,15 @@ class TowerExistsError(KarazhanError):
 
 class ConfigError(KarazhanError):
     """The configuration file or an environment variable holds something not accepted."""
+
+
+class ForeignFileError(KarazhanError):
+    """A file where a tower should be is not a Karazhan tower."""
+
+
+class TowerTooNewError(KarazhanError):
+    """The tower was written by a newer Karazhan than this one."""
+
+
+class TowerNeedsMigrationError(KarazhanError):
+    """The tower's schema is older than this Karazhan's; ``karazhan migrate`` brings it up."""
