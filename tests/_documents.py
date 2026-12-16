@@ -6,6 +6,8 @@ from hypothesis import strategies as st
 
 WORD = st.text(alphabet=string.ascii_lowercase, min_size=1, max_size=8)
 SENTENCE = st.lists(WORD, min_size=1, max_size=5).map(" ".join)
+# A heading title that often repeats, as "Notes" or "Usage" does in a real document.
+TITLE = st.one_of(SENTENCE, st.sampled_from(["Notes", "Setup", "Usage"]))
 LINES = st.lists(SENTENCE, min_size=1, max_size=3).map("\n".join)
 CODE_LINE = st.one_of(SENTENCE, SENTENCE.map("# ".join), st.just(""), st.just("    "))
 GAPS = st.sampled_from(["\n\n", "\n\n\n", "\n \n", "\n"])
@@ -20,8 +22,8 @@ def document_of(elements: st.SearchStrategy[str], max_elements: int = 8) -> st.S
 
 MARKDOWN_ELEMENTS = st.one_of(
     LINES,
-    st.tuples(st.integers(1, 6), SENTENCE).map(lambda t: "#" * t[0] + " " + t[1]),
-    st.tuples(SENTENCE, st.sampled_from(["===", "---", "-----"])).map("\n".join),
+    st.tuples(st.integers(1, 6), TITLE).map(lambda t: "#" * t[0] + " " + t[1]),
+    st.tuples(TITLE, st.sampled_from(["===", "---", "-----"])).map("\n".join),
     st.tuples(st.sampled_from(["```", "~~~", "````"]), st.lists(CODE_LINE, max_size=4)).map(
         lambda t: "\n".join([t[0], *t[1], t[0]])
     ),
@@ -33,7 +35,7 @@ MARKDOWN_ELEMENTS = st.one_of(
 )
 RST_ELEMENTS = st.one_of(
     LINES,
-    st.tuples(SENTENCE, st.sampled_from("=-~^"), st.booleans(), st.integers(0, 3)).map(
+    st.tuples(TITLE, st.sampled_from("=-~^"), st.booleans(), st.integers(0, 3)).map(
         lambda t: (
             (t[1] * (len(t[0]) + t[3]) + "\n" if t[2] else "")
             + t[0]
@@ -57,7 +59,7 @@ TEXT_ELEMENTS = st.one_of(LINES, SENTENCE.map(lambda s: "# " + s), st.just("   "
 
 HTML_ELEMENTS = st.one_of(
     LINES.map(lambda s: f"<p>{s}</p>"),
-    st.tuples(st.integers(1, 6), SENTENCE).map(lambda t: f"<h{t[0]}>{t[1]}</h{t[0]}>"),
+    st.tuples(st.integers(1, 6), TITLE).map(lambda t: f"<h{t[0]}>{t[1]}</h{t[0]}>"),
     LINES.map(lambda s: f"<pre>\n{s}\n</pre>"),
     st.tuples(WORD, WORD).map(
         lambda t: f"<table>\n<tr><td>{t[0]}</td><td>{t[1]}</td></tr>\n</table>"

@@ -55,6 +55,7 @@ class _Atom:
     heading_path: tuple[str, ...]
     splittable: bool  # may be cut at lines: not a whole kind, and its text maps onto its lines
     words: int
+    section: int  # a passage never holds atoms of two sections
 
 
 @dataclass
@@ -78,12 +79,28 @@ def content_hash(heading_path: tuple[str, ...], text: str) -> str:
     return hashlib.sha256(f"{head}\n{text}".encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _section(atom: _Atom) -> tuple[str, ...]:
-    """The level 1 and 2 headings above an atom; Python has none, so this is its definition."""
-    return atom.heading_path[:2]
+def _sections(blocks: Sequence[Block]) -> list[int]:
+    """The section each block is in: a level 1 or 2 heading opens a new one.
+
+    Counting the headings, not comparing their titles, keeps two ``## Notes`` apart and lets the
+    ``###`` headings under a ``#`` merge. A document with no heading blocks (Python) is cut where
+    the first two names of a block's path change: a top-level definition and each of its members.
+    """
+    headed = any(block.kind == _HEADING for block in blocks)
+    sections: list[int] = []
+    current = 0
+    scope: tuple[str, ...] = ()
+    for block in blocks:
+        if headed:
+            current += block.kind == _HEADING and block.level <= 2
+        elif block.heading_path[:2] != scope:
+            scope = block.heading_path[:2]
+            current += 1
+        sections.append(current)
+    return sections
 
 
-def _pieces(block: Block) -> list[_Atom]:
+def _pieces(block: Block, section: int) -> list[_Atom]:
     """The lines of an over-long block cut into pieces of at most TARGET words, where they allow."""
     rows = block.text.split("\n")
     runs: list[tuple[int, int]] = []
@@ -116,6 +133,7 @@ def _pieces(block: Block) -> list[_Atom]:
                     block.heading_path,
                     True,
                     len(text.split()),
+                    section,
                 )
             )
     return pieces
@@ -123,12 +141,12 @@ def _pieces(block: Block) -> list[_Atom]:
 
 def _atoms(document: ParsedDocument, verbatim: bool) -> list[_Atom]:
     atoms: list[_Atom] = []
-    for block in document.blocks:
+    for block, section in zip(document.blocks, _sections(document.blocks), strict=True):
         words = len(block.text.split())
         mapped = verbatim or block.text.count("\n") == block.end_line - block.start_line
         splittable = mapped and block.kind not in _WHOLE
         if splittable and words > MAX:
-            atoms.extend(_pieces(block))
+            atoms.extend(_pieces(block, section))
         else:
             atoms.append(
                 _Atom(
@@ -139,6 +157,7 @@ def _atoms(document: ParsedDocument, verbatim: bool) -> list[_Atom]:
                     block.heading_path,
                     splittable,
                     words,
+                    section,
                 )
             )
     return atoms
@@ -156,7 +175,7 @@ def _units(atoms: list[_Atom]) -> list[_Run]:
     for cell in cells:
         last = units[-1].atoms[-1] if units else None
         # A heading goes with what follows it, unless a level 1 or 2 heading lies between.
-        if last and last.kind == _HEADING and _section(last) == _section(cell.atoms[0]):
+        if last and last.kind == _HEADING and last.section == cell.atoms[0].section:
             units[-1].extend(cell)
         else:
             units.append(cell)
@@ -194,7 +213,7 @@ def chunk(document: ParsedDocument, lines: Sequence[str], *, verbatim: bool) -> 
         # A unit that still ends in a heading has nothing after it in its section: it stands alone.
         if current and (
             unit.atoms[-1].kind == _HEADING
-            or _section(current.atoms[-1]) != _section(unit.atoms[0])
+            or current.atoms[-1].section != unit.atoms[0].section
             or size(
                 current.atoms[0].start_line,
                 max(current.end, unit.end),

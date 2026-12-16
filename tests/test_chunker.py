@@ -125,6 +125,33 @@ def test_a_level_two_heading_is_never_crossed() -> None:
     assert [p.heading_path for p in passages] == [("T",), ("T", "A"), ("T", "B")]
 
 
+def test_a_repeated_level_two_title_is_still_a_new_section() -> None:
+    passages = markdown("# Doc\n\n## Notes\n\nfirst part.\n\n## Notes\n\nsecond part.\n")
+
+    assert [p.text for p in passages] == [
+        "# Doc",
+        "## Notes\n\nfirst part.",
+        "## Notes\n\nsecond part.",
+    ]
+    assert [p.heading_path for p in passages] == [("Doc",), ("Doc", "Notes"), ("Doc", "Notes")]
+
+
+def test_level_three_sections_under_a_level_one_heading_merge_whatever_their_titles() -> None:
+    passages = markdown("# Guide\n\n### Linux\n\nlinux words.\n\n### Mac\n\nmac words.\n")
+
+    assert len(passages) == 1
+    assert passages[0].heading_path == ("Guide",)
+    assert spans(passages) == [(1, 9)]
+
+
+def test_a_level_two_heading_stays_with_the_level_three_heading_under_it() -> None:
+    passages = markdown("## Setup\n\n### Linux\n\nlinux words.\n\n### Mac\n\nmac words.\n")
+
+    assert [p.text for p in passages] == [
+        "## Setup\n\n### Linux\n\nlinux words.\n\n### Mac\n\nmac words."
+    ]
+
+
 def test_a_level_one_heading_is_never_crossed() -> None:
     passages = markdown("# A\nshort one\n\n# B\nshort two")
 
@@ -354,6 +381,34 @@ class Tower:
     assert spans(passages) == [(1, 1), (5, 5), (9, 9), (12, 12), (15, 15)]
 
 
+def test_a_document_with_no_headings_is_cut_at_each_definition_and_member() -> None:
+    source = """# about the module
+
+def a():
+    # first in a
+    x = 1
+    # more in a
+    pass
+
+class B:
+    def c(self):
+        # in c
+        pass
+    def d(self):
+        # in d
+        pass
+"""
+
+    passages = passages_of("python", source)
+
+    assert [(p.heading_path, p.text) for p in passages] == [
+        ((), "about the module"),
+        (("a",), "first in a\n\nmore in a"),
+        (("B", "c"), "in c"),
+        (("B", "d"), "in d"),
+    ]
+
+
 # Properties
 
 
@@ -401,7 +456,10 @@ def check_verbatim(text: str, passages: tuple[Passage, ...], document: ParsedDoc
             for block in document.blocks
             if passage.start_line <= block.start_line and block.end_line <= passage.end_line
         ]
-        assert len({block.heading_path[:2] for block in inside}) <= 1
+        # A level 1 or 2 heading opens a section, so only the first block of a passage may be one.
+        assert all(
+            block is inside[0] for block in inside if block.kind == "heading" and block.level <= 2
+        )
         if inside and inside[-1].kind == "heading":
             assert all(block.kind == "heading" for block in inside)
 
