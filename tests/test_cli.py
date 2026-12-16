@@ -698,3 +698,20 @@ def test_a_damaged_fingerprint_is_one_line_for_status_and_a_failed_check_for_doc
     doctor = run("doctor")
     assert doctor.exit_code == 1
     assert "fail  meta          the 'fingerprint' row is damaged: " in doctor.stdout
+
+
+def test_a_damaged_lock_file_is_one_line_naming_it_and_the_remedy(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(home, monkeypatch)
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+    layout.write_lock.write_bytes(b"not a lock, just some text " * 20)
+
+    result = run("migrate")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stderr.startswith(f"karazhan: {layout.write_lock} is damaged (")
+    assert result.stderr.endswith("remove .karazhan/write.lock and try again\n")
+    assert "Traceback" not in result.stderr

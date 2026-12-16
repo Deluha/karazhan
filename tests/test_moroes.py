@@ -1039,3 +1039,42 @@ def test_which_journal_modes_meet_which_configuration(
     configured: str, wanted: str, actual: str, settled: bool
 ) -> None:
     assert _moroes.journal_mode_ok(configured, wanted, actual) is settled
+
+
+def test_a_busy_stamp_after_the_work_is_committed_warns_and_keeps_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    layout = fresh_tower(tmp_path)
+    add_next_migration(monkeypatch)
+
+    def busy(_connection: object, _rows: object) -> None:
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise error
+
+    with closing(open_tower(layout)) as connection:
+        with _moroes.write_session(layout, connection, "delete"):
+            result = migrate_tower(connection, layout)
+            monkeypatch.setattr(_moroes, "_set_meta", busy)
+
+        assert (result.from_version, result.to_version) == (1, 2)
+        assert _moroes.schema_version(connection) == 2
+    assert [record.getMessage() for record in caplog.records] == [
+        "the tower was written, but who wrote it could not be recorded: busy"
+    ]
+
+
+def test_a_stamp_that_fails_for_another_reason_is_not_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path)
+
+    def broken(_connection: object, _rows: object) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with (
+        closing(open_tower(layout)) as connection,
+        pytest.raises(sqlite3.OperationalError, match="disk I/O error"),
+        _moroes.write_session(layout, connection, "delete"),
+    ):
+        monkeypatch.setattr(_moroes, "_set_meta", broken)

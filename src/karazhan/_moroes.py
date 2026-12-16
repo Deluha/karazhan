@@ -286,7 +286,15 @@ def _write_lock(layout: "Layout") -> Iterator[None]:
     with suppress(FileExistsError):
         _create_private(layout.write_lock)
     with closing(_open(layout.write_lock)) as lock:
-        lock.execute("BEGIN EXCLUSIVE")
+        try:
+            lock.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError as error:  # not a database: something else wrote to the file
+            raise KarazhanError(
+                f"{layout.write_lock} is damaged ({error});"
+                " remove .karazhan/write.lock and try again"
+            ) from error
         yield
 
 
@@ -467,7 +475,13 @@ def write_session(
     with _write_lock(layout):
         apply_journal_mode(connection, layout, journal_mode)
         yield
-        _set_meta(connection, {"last_written_by": _written_by()})
+        try:
+            _set_meta(connection, {"last_written_by": _written_by()})
+        except sqlite3.OperationalError as error:
+            if not _is_busy(error):
+                raise
+            # The work is committed: its result must not be lost for want of a stamp.
+            logger.warning("the tower was written, but who wrote it could not be recorded: busy")
         _checkpoint(connection)
 
 

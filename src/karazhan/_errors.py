@@ -19,7 +19,7 @@ class TowerExistsError(KarazhanError):
 
 
 class TowerBusyError(KarazhanError):
-    """Another Karazhan process is writing to the tower."""
+    """Another process is using the tower."""
 
 
 class UnsupportedSQLiteError(KarazhanError):
