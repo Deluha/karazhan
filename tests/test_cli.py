@@ -581,3 +581,17 @@ def test_a_tower_that_cannot_be_created_is_one_line(home: Path) -> None:
     assert result.stderr.startswith(f"karazhan: cannot create {home.resolve()}/.karazhan:")
     assert len(result.stderr.splitlines()) == 1
     assert "Traceback" not in result.stderr
+
+
+def test_a_karazhan_file_with_no_schema_is_a_failure_with_a_remedy_not_a_migration(
+    home: Path,
+) -> None:
+    layout = create_layout(home, {})
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute(f"PRAGMA application_id = {0x4B5A484E}")
+
+    for arguments in (["status"], ["migrate"], ["init"]):
+        result = run(*arguments)
+        assert result.exit_code == 1
+
+    assert 'remove it and run "karazhan init"' in run("status").stderr

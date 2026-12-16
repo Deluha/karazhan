@@ -1,5 +1,7 @@
 """Moroes' and the tower's expected failures: typed errors the Opera renders as one line."""
 
+from pathlib import Path
+
 
 class KarazhanError(Exception):
     """Base of every failure Karazhan expects; the command line prints its message and exits 1."""
@@ -11,6 +13,9 @@ class TowerNotFoundError(KarazhanError):
 
 class TowerExistsError(KarazhanError):
     """A tower already exists where one was to be created."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(f"a tower already exists in {directory}")
 
 
 class TowerBusyError(KarazhanError):

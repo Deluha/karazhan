@@ -28,6 +28,7 @@ from karazhan._errors import ConfigError, TowerExistsError
 from karazhan._tower import (
     CONFIG_TEMPLATE,
     GITIGNORE,
+    CreateResult,
     Layout,
     create_layout,
     find_layout,
@@ -671,3 +672,25 @@ def test_auto_keeps_the_mode_and_warns_when_another_process_prevents_a_switch(
     assert [record.getMessage() for record in caplog.records] == [
         "the tower stays in wal mode: another process has it open"
     ]
+
+
+def test_a_migrated_tower_still_has_its_meta_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_tower(tmp_path, monkeypatch)
+
+    with Tower.open(tmp_path) as tower:
+        tower.migrate()
+        status = tower.status()
+
+    assert status.tower_schema_version == 2
+    with closing(sqlite3.connect(tower.path)) as raw:
+        keys = {row[0] for row in raw.execute("SELECT key FROM meta")}
+    assert keys == {"created_at", "created_by", "last_written_by", "fingerprint"}
+
+
+def test_the_creation_result_is_the_init_document(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        result = CreateResult(tower.path)
+
+    assert result.to_dict() == {"schema_version": 1, "tower": str(tower.path)}

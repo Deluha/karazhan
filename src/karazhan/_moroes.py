@@ -21,6 +21,7 @@ from karazhan._errors import (
     ForeignFileError,
     KarazhanError,
     TowerBusyError,
+    TowerExistsError,
     TowerNeedsMigrationError,
     TowerTooNewError,
     UnsupportedSQLiteError,
@@ -177,6 +178,11 @@ def _check_identity(connection: sqlite3.Connection, layout: "Layout") -> None:
     if application_id != APPLICATION_ID:
         raise ForeignFileError(f"{layout.database} is an SQLite file, but not a Karazhan tower")
     version = schema_version(connection)
+    if version == 0:  # init builds a tower aside and moves it in, so this one is not ours to finish
+        raise ForeignFileError(
+            f"{layout.database} is a Karazhan file with no schema, so it is damaged;"
+            ' remove it and run "karazhan init"'
+        )
     if version > current_version():
         raise TowerTooNewError(
             f"the tower {layout.database} has schema {version}, newer than the schema"
@@ -361,13 +367,19 @@ def _checkpoint(connection: sqlite3.Connection) -> None:
 
 
 def create_tower(layout: "Layout", journal_mode: str) -> None:
-    """Create ``tower.db`` at the current schema, with its ``meta`` rows.
+    """Create ``tower.db`` at the current schema, with its ``meta`` rows, all or nothing.
 
-    A crash half way leaves a file that ``migrate`` completes, as ``application_id`` is set first.
+    The tower is built in ``tower.db.new`` under the write lock and moved into place at the end, so
+    a crash leaves no ``tower.db`` at all, never a half-made one. The next ``init`` clears what a
+    crash left behind.
     """
     with _write_lock(layout):
-        _create_private(layout.database)
-        with closing(connect(layout.database)) as connection:
+        if layout.database.exists():  # another init finished while this one waited for the lock
+            raise TowerExistsError(layout.directory)
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(f"{layout.staging}{suffix}").unlink(missing_ok=True)
+        _create_private(layout.staging)
+        with closing(connect(layout.staging)) as connection:
             connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             apply_journal_mode(connection, layout, journal_mode)
             for step in migrations():
@@ -382,6 +394,7 @@ def create_tower(layout: "Layout", journal_mode: str) -> None:
                 },
             )
             _checkpoint(connection)
+        os.replace(layout.staging, layout.database)
 
 
 @contextmanager

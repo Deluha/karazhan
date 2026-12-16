@@ -55,11 +55,12 @@ with Tower.create("notes") as tower:  # or Tower.open(): the same discovery as t
 
 ### Where a tower lives
 
-`karazhan init` makes `.karazhan/` in the current directory: `tower.db` (the library, one SQLite file),
-`config.toml` and a `.gitignore` that holds `*`, so a tower, which holds the text of your files, is not
-committed by accident. Every other command finds the tower the way git finds a repository: `--tower DIR`,
-then the `KARAZHAN_TOWER` environment variable, then the nearest `.karazhan/` in the current directory or
-above it. Copy a tower with `karazhan export`, not with `cp`.
+`karazhan init` makes `.karazhan/` in the directory `--tower DIR` names, else the one `KARAZHAN_TOWER`
+names, else the current directory: `tower.db` (the library, one SQLite file), `config.toml` and a
+`.gitignore` that holds `*`, so a tower, which holds the text of your files, is not committed by accident.
+The tower appears all at once or not at all, so an interrupted `init` can simply be run again. Every other
+command finds the tower the way git finds a repository: `--tower DIR`, then the `KARAZHAN_TOWER`
+environment variable, then the nearest `.karazhan/` in the current directory or above it. Copy a tower with `karazhan export`, not with `cp`.
 
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.

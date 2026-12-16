@@ -20,7 +20,7 @@ from karazhan import (
     TowerNeedsMigrationError,
     __version__,
 )
-from karazhan._tower import JSON_SCHEMA_VERSION
+from karazhan._tower import CreateResult
 
 EXIT_FAILURE = 1
 EXIT_NEEDS_MIGRATION = 3
@@ -120,8 +120,7 @@ def main(ctx: click.Context) -> None:
 def init(tower_path: Path | None, as_json: bool) -> None:
     """Create a tower in --tower, in KARAZHAN_TOWER, or else in the current directory."""
     with Tower.create(tower_path) as tower:
-        document = {"schema_version": JSON_SCHEMA_VERSION, "tower": str(tower.path)}
-        _show(document, as_json, f"created tower {tower.path}")
+        _show(CreateResult(tower.path).to_dict(), as_json, f"created tower {tower.path}")
 
 
 @main.command(cls=_Command)

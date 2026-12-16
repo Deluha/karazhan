@@ -59,6 +59,11 @@ class Layout:
         return self.directory / "write.lock"
 
     @property
+    def staging(self) -> Path:
+        """Where ``init`` builds a tower before it moves it into place."""
+        return self.directory / "tower.db.new"
+
+    @property
     def backups(self) -> Path:
         return self.directory / "backups"
 
@@ -107,7 +112,7 @@ def create_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
     """
     layout = Layout(_chosen_root(path, environ) or Path.cwd().resolve())
     if _has_tower(layout):
-        raise TowerExistsError(f"a tower already exists in {layout.directory}")
+        raise TowerExistsError(layout.directory)
     try:
         layout.directory.mkdir(parents=True, exist_ok=True)
         # Not mkdir(mode=...): the umask would apply, and the directory may exist already.
@@ -173,6 +178,16 @@ def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
 
 
 JSON_SCHEMA_VERSION = 1  # of the --json documents and the to_dict() of every result
+
+
+@dataclass(frozen=True)
+class CreateResult:
+    """The tower ``init`` made; ``to_dict()`` is its ``--json`` document."""
+
+    tower: Path
+
+    def to_dict(self) -> dict[str, object]:
+        return {"schema_version": JSON_SCHEMA_VERSION, "tower": str(self.tower)}
 
 
 @dataclass(frozen=True)

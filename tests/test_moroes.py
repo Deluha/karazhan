@@ -7,7 +7,9 @@ import sqlite3  # noqa: TID251 - plants a foreign file and locks or corrupts a t
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from importlib import resources
 from pathlib import Path
@@ -19,6 +21,7 @@ from karazhan._errors import (
     ForeignFileError,
     KarazhanError,
     TowerBusyError,
+    TowerExistsError,
     TowerNeedsMigrationError,
     TowerTooNewError,
     UnsupportedSQLiteError,
@@ -706,3 +709,97 @@ def test_a_failure_of_sqlite_or_the_file_system_names_the_tower_and_the_operatio
         raise OSError(28, "No space left on device")
     with pytest.raises(ValueError, match="a bug"), _moroes.guard(layout, "read"):
         raise ValueError("a bug")
+
+
+# init is all or nothing.
+
+
+def test_a_tower_that_fails_to_build_leaves_no_tower_and_the_next_init_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = create_layout(tmp_path, {})
+
+    def crash(_connection: object, _rows: object) -> None:
+        raise RuntimeError("the machine lost power")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(_moroes, "_set_meta", crash)
+        with pytest.raises(RuntimeError, match="lost power"):
+            _moroes.create_tower(layout, "delete")
+
+    assert not layout.database.exists()
+    assert layout.staging.exists()  # what a crash leaves behind
+
+    _moroes.create_tower(layout, "delete")
+
+    assert not layout.staging.exists()
+    assert set(meta(layout)) == {"created_at", "created_by", "last_written_by", "fingerprint"}
+
+
+def test_whatever_a_crashed_init_left_is_removed_by_the_next(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        Path(f"{layout.staging}{suffix}").write_bytes(b"left behind by a crash " * 50)
+
+    _moroes.create_tower(layout, "delete")
+
+    assert sorted(path.name for path in layout.directory.iterdir() if "tower.db" in path.name) == [
+        "tower.db"
+    ]
+    with closing(open_tower(layout)) as connection:
+        require_current(connection, layout)
+
+
+def test_a_tower_is_built_in_the_mode_asked_for_and_moved_in_whole(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+
+    assert journal_mode(layout) == "wal"
+    assert not layout.staging.exists()
+    assert set(meta(layout)) == {"created_at", "created_by", "last_written_by", "fingerprint"}
+
+
+def test_a_second_init_that_waited_for_the_lock_finds_the_tower_and_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    layout = fresh_tower(tmp_path)
+    before = layout.database.read_bytes()
+
+    with pytest.raises(TowerExistsError, match=r"a tower already exists in .*\.karazhan"):
+        _moroes.create_tower(layout, "delete")
+
+    assert layout.database.read_bytes() == before
+    assert not layout.staging.exists()
+
+
+def test_two_inits_at_once_make_one_tower_and_the_loser_is_told(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    start = threading.Barrier(2)
+
+    def init() -> str:
+        start.wait()
+        try:
+            with _moroes.guard(layout, "create"):
+                _moroes.create_tower(layout, "delete")
+        except TowerExistsError:
+            return "exists"
+        return "created"
+
+    with ThreadPoolExecutor(2) as pool:
+        outcomes = sorted(pool.map(lambda _: init(), range(2)))
+
+    assert outcomes == ["created", "exists"]
+    with closing(open_tower(layout)) as connection:
+        require_current(connection, layout)
+
+
+def test_a_karazhan_file_with_no_schema_is_damaged_not_in_need_of_migration(
+    tmp_path: Path,
+) -> None:
+    layout = create_layout(tmp_path, {})
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute(f"PRAGMA application_id = {0x4B5A484E}")
+
+    with pytest.raises(
+        ForeignFileError, match=r'no schema.*damaged; remove it and run "karazhan init"'
+    ):
+        open_tower(layout)
