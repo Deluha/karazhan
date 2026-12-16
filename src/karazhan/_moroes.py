@@ -1,17 +1,28 @@
 """Moroes: the store, the only module that opens a SQLite connection or runs a statement."""
 
+import ctypes
+import json
 import os
 import re
 import sqlite3
+import sys
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from karazhan._errors import ForeignFileError, TowerNeedsMigrationError, TowerTooNewError
+import karazhan
+from karazhan._errors import (
+    ForeignFileError,
+    KarazhanError,
+    TowerBusyError,
+    TowerNeedsMigrationError,
+    TowerTooNewError,
+    UnsupportedSQLiteError,
+)
 
 if TYPE_CHECKING:
     # Only for annotations: the Tower class of _tower.py will import this module.
@@ -19,7 +30,22 @@ if TYPE_CHECKING:
 
 APPLICATION_ID = 0x4B5A484E  # "KZHN": tells a tower from any other SQLite file
 BUSY_TIMEOUT_SECONDS = 5.0
+MINIMUM_SQLITE = (3, 37, 2)  # STRICT tables
 BACKUP_TIME = "%Y%m%dT%H%M%SZ"
+ISO_TIME = "%Y-%m-%dT%H:%M:%SZ"
+# What `PRAGMA journal_mode` is asked for, and the file systems where write-ahead logging is unsafe.
+NETWORK_FILESYSTEMS = frozenset(
+    {"nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p"}
+)
+DRIVE_REMOTE = 4  # GetDriveTypeW
+# The shape of meta.fingerprint, with nothing built yet; each phase that builds a part fills it in.
+EMPTY_FINGERPRINT: dict[str, object] = {
+    "parsers": {},
+    "chunker": None,
+    "tokenizer": None,
+    "redaction": None,
+    "embedding": None,
+}
 MIGRATION_NAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
 
 
@@ -58,9 +84,37 @@ def current_version() -> int:
     return migrations()[-1].version
 
 
-def connect(database: Path) -> sqlite3.Connection:
+def _has_fts5() -> bool:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        try:
+            connection.execute("CREATE VIRTUAL TABLE probe USING fts5(text)")
+        except sqlite3.OperationalError:
+            return False
+    return True
+
+
+def check_sqlite() -> None:
+    """Fail with a clear message when this SQLite cannot run a tower."""
+    minimum = ".".join(str(part) for part in MINIMUM_SQLITE)
+    if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
+        raise UnsupportedSQLiteError(
+            f"SQLite {sqlite3.sqlite_version} is too old; Karazhan needs {minimum} or later"
+        )
+    if not _has_fts5():
+        raise UnsupportedSQLiteError(
+            f"this SQLite ({sqlite3.sqlite_version}) was built without FTS5, which Karazhan needs;"
+            " use a Python whose SQLite has it (python.org, a Linux distribution or Homebrew)"
+        )
+
+
+def _open(path: Path) -> sqlite3.Connection:
     """Open a connection in autocommit mode: a transaction is only ever one this module begins."""
-    connection = sqlite3.connect(database, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+    check_sqlite()
+    return sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+
+
+def connect(database: Path) -> sqlite3.Connection:
+    connection = _open(database)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
 
@@ -68,6 +122,10 @@ def connect(database: Path) -> sqlite3.Connection:
 def _create_private(path: Path) -> None:
     """Create an empty file only its owner can read; SQLite copies its mode to -wal and -shm."""
     os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+
+
+def _utc_now(form: str) -> str:
+    return datetime.now(UTC).strftime(form)
 
 
 def schema_version(connection: sqlite3.Connection) -> int:
@@ -146,23 +204,163 @@ def _apply(connection: sqlite3.Connection, step: Migration) -> None:
         connection.execute(f"PRAGMA user_version = {step.version}")
 
 
-def create_tower(layout: "Layout") -> None:
-    """Create ``tower.db`` at the current schema.
+@contextmanager
+def _write_lock(layout: "Layout") -> Iterator[None]:
+    """Hold an exclusive transaction on ``write.lock``, a small SQLite file of its own.
+
+    The operating system releases the lock when the process dies, so a crash never wedges the tower.
+    A second writer waits for the busy timeout and then gives up.
+    """
+    with suppress(FileExistsError):
+        _create_private(layout.write_lock)
+    with closing(_open(layout.write_lock)) as lock:
+        try:
+            lock.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            raise TowerBusyError(
+                "another karazhan process is writing to this tower; try again when it finishes"
+            ) from error
+        yield
+
+
+def _read_mountinfo() -> str:
+    try:
+        return Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _filesystem_of(path: Path, mountinfo: str) -> str | None:
+    """The type of the file system holding ``path``, from the text of ``/proc/self/mountinfo``.
+
+    The deepest mount point that contains the path wins, and a later mount hides an earlier one.
+    """
+    best, found = -1, None
+    for line in mountinfo.splitlines():
+        before, separator, after = line.partition(" - ")
+        fields = before.split()
+        if not separator or len(fields) < 5 or not after:
+            continue
+        # The kernel writes a space, a tab or a backslash in a mount point as an octal escape.
+        mount_point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        depth = len(Path(mount_point).parts)
+        if path.is_relative_to(mount_point) and depth >= best:
+            best, found = depth, after.split()[0]
+    return found
+
+
+def _is_unc_drive(drive: str) -> bool:
+    r"""Whether a Windows drive is a share (``\\server\share``), not a local ``\\?\C:``."""
+    return drive.startswith("\\\\") and not re.match(r"\\\\[?.]\\[A-Za-z]:", drive)
+
+
+def network_filesystem(path: Path) -> str | None:
+    """The kind of network file system holding ``path``, or None.
+
+    Best effort, and None also where it cannot tell: macOS is not checked. Write-ahead logging needs
+    shared memory and working file locks, which a network file system does not promise.
+    """
+    path = path.resolve()
+    kind: str | None = None
+    if sys.platform == "linux":
+        filesystem = _filesystem_of(path, _read_mountinfo())
+        kind = filesystem if filesystem in NETWORK_FILESYSTEMS else None
+    elif sys.platform == "win32":  # pragma: no cover - runs on Windows only
+        if _is_unc_drive(path.drive):
+            kind = "network share"
+        elif ctypes.windll.kernel32.GetDriveTypeW(path.drive + "\\") == DRIVE_REMOTE:
+            kind = "network drive"
+    return kind
+
+
+def apply_journal_mode(connection: sqlite3.Connection, layout: "Layout", configured: str) -> None:
+    """Set the journal mode: write-ahead logging, or a rollback journal where it is unsafe.
+
+    ``auto`` falls back to the rollback journal on a network file system and where SQLite does not
+    accept write-ahead logging; ``wal`` insists and fails instead.
+    """
+    use_wal = configured == "wal" or (
+        configured == "auto" and network_filesystem(layout.directory) is None
+    )
+    mode = "wal" if use_wal else "delete"
+    actual = connection.execute(f"PRAGMA journal_mode = {mode}").fetchone()[0]
+    if use_wal and actual != "wal" and configured == "wal":
+        raise KarazhanError(
+            f"write-ahead logging is not available in {layout.directory}; set journal_mode to"
+            ' "auto" or "delete"'
+        )
+
+
+def _written_by() -> str:
+    return f"karazhan {karazhan.__version__}"
+
+
+def _set_meta(connection: sqlite3.Connection, rows: dict[str, str]) -> None:
+    with _transaction(connection):
+        connection.executemany(
+            "INSERT INTO meta (key, value) VALUES (?, ?)"
+            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            rows.items(),
+        )
+
+
+def _checkpoint(connection: sqlite3.Connection) -> None:
+    """Fold the write-ahead log into the database and empty it.
+
+    Best effort: a reader that is still reading holds part of the log, and the next write command
+    folds it instead.
+    """
+    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def create_tower(layout: "Layout", journal_mode: str) -> None:
+    """Create ``tower.db`` at the current schema, with its ``meta`` rows.
 
     A crash half way leaves a file that ``migrate`` completes, as ``application_id`` is set first.
     """
-    _create_private(layout.database)
-    with closing(connect(layout.database)) as connection:
-        connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
-        for step in migrations():
-            _apply(connection, step)
+    with _write_lock(layout):
+        _create_private(layout.database)
+        with closing(connect(layout.database)) as connection:
+            connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+            apply_journal_mode(connection, layout, journal_mode)
+            for step in migrations():
+                _apply(connection, step)
+            _set_meta(
+                connection,
+                {
+                    "created_at": _utc_now(ISO_TIME),
+                    "created_by": _written_by(),
+                    "last_written_by": _written_by(),
+                    "fingerprint": json.dumps(EMPTY_FINGERPRINT),
+                },
+            )
+            _checkpoint(connection)
+
+
+@contextmanager
+def write_session(
+    layout: "Layout", journal_mode: str, *, migrating: bool = False
+) -> Iterator[sqlite3.Connection]:
+    """The one writer: hold the lock and a connection for a write command's whole run.
+
+    A tower of an older schema is refused unless the command is the migration. When the block ends
+    without an error the tower records who wrote it, then the log is checkpointed.
+    """
+    with _write_lock(layout), closing(open_tower(layout)) as connection:
+        if not migrating:
+            require_current(connection, layout)
+        apply_journal_mode(connection, layout, journal_mode)
+        yield connection
+        _set_meta(connection, {"last_written_by": _written_by()})
+        _checkpoint(connection)
 
 
 def _backup(connection: sqlite3.Connection, layout: "Layout", version: int) -> Path:
     """Copy the tower with SQLite's backup API, which is consistent while others read it."""
     layout.backups.mkdir(mode=0o700, exist_ok=True)
-    stamp = datetime.now(UTC).strftime(BACKUP_TIME)
-    path = layout.backups / f"tower-v{version}-{stamp}.db"
+    path = layout.backups / f"tower-v{version}-{_utc_now(BACKUP_TIME)}.db"
     _create_private(path)
     with closing(sqlite3.connect(path)) as target:
         connection.backup(target)

@@ -13,6 +13,14 @@ class TowerExistsError(KarazhanError):
     """A tower already exists where one was to be created."""
 
 
+class TowerBusyError(KarazhanError):
+    """Another Karazhan process is writing to the tower."""
+
+
+class UnsupportedSQLiteError(KarazhanError):
+    """The SQLite library is older than Karazhan needs, or was built without FTS5."""
+
+
 class ConfigError(KarazhanError):
     """The configuration file or an environment variable holds something not accepted."""
 

@@ -79,3 +79,60 @@ def test_a_module_inside_a_private_subpackage_is_private() -> None:
     assert problems("src/karazhan/api/search.py")[0].startswith(
         "src/karazhan/api/search.py: public"
     )
+
+
+ENGINE_MODULE = "src/karazhan/_moroes.py"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nsys.stdout.write('x')\n",
+        "import sys\nsys.stderr.write('x')\n",
+        "from sys import stdout\n",
+        "import sys\nstream = sys.stdout\n",
+    ],
+)
+def test_an_engine_module_that_touches_a_standard_stream_is_reported(source: str) -> None:
+    [problem] = conventions.problems_of(PurePosixPath(ENGINE_MODULE), source)
+
+    assert problem.startswith(f"{ENGINE_MODULE}:")
+    assert "engine-output" in problem
+    assert "hard rule 2" in problem
+
+
+def test_the_problem_names_the_line() -> None:
+    source = "import sys\n\n\ndef f() -> None:\n    sys.stdout.write('x')\n"
+
+    [problem] = conventions.problems_of(PurePosixPath(ENGINE_MODULE), source)
+
+    assert problem.startswith(f"{ENGINE_MODULE}:5: engine-output")
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("src/karazhan/_cli.py", "import sys\nsys.stdout.write('x')\n"),
+        ("tools/sqlite_info.py", "import sys\nsys.stdout.write('x')\n"),
+        ("tests/test_cli.py", "import sys\nsys.stdout.write('x')\n"),
+        (ENGINE_MODULE, "import sys\nplatform = sys.platform\nstdout = 'a name, not a stream'\n"),
+        (ENGINE_MODULE, '"""Never writes to sys.stdout."""\n'),
+        (ENGINE_MODULE, "from sys import platform\n"),
+        (ENGINE_MODULE, "def broken(:\n"),
+    ],
+)
+def test_only_the_engine_is_held_to_the_stream_ban(name: str, source: str) -> None:
+    assert conventions.problems_of(PurePosixPath(name), source) == []
+
+
+def test_the_engine_files_of_a_checkout_are_read_for_the_stream_ban(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "repo"
+    (root / "src" / "karazhan").mkdir(parents=True)
+    (root / "src" / "karazhan" / "_store.py").write_text("import sys\nsys.stdout.write('x')\n")
+    (root / "src" / "karazhan" / "_clean.py").write_text("x = 1\n")
+
+    assert conventions.main([str(root / "src" / "karazhan" / "_clean.py")], root) == 0
+    assert conventions.main([str(root / "src" / "karazhan" / "_store.py")], root) == 1
+    assert "_store.py:2: engine-output" in capsys.readouterr().out

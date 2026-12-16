@@ -45,6 +45,10 @@ class Layout:
         return self.directory / "config.toml"
 
     @property
+    def write_lock(self) -> Path:
+        return self.directory / "write.lock"
+
+    @property
     def backups(self) -> Path:
         return self.directory / "backups"
 

@@ -6,13 +6,16 @@ hook passes the file it just saw edited). Rules, each named in its message:
 - public-module (hard rule 8): a module under ``src/karazhan/`` is private (``_*.py``);
 - test-location (hard rule 4): a test file lives under ``tests/``;
 - markdown (hard rule 4): markdown is a permanent doc at the root, or guidance under ``.claude/`` or
-  ``.github/``.
+  ``.github/``;
+- engine-output (hard rule 2): a module under ``src/karazhan/`` other than the Opera (``_cli.py``)
+  never touches ``sys.stdout`` or ``sys.stderr``.
 
 It grows with the lessons loop: a new rule comes with a test of one violation and one
 compliant case.
 Prints one line per problem and exits 1 when there is any.
 """
 
+import ast
 import subprocess
 import sys
 from collections.abc import Iterable, Sequence
@@ -34,10 +37,35 @@ PERMANENT_DOCS = frozenset(
     }
 )
 GUIDANCE_DIRS = (".claude", ".github")
+OPERA = PACKAGE / "_cli.py"
+STANDARD_STREAMS = frozenset({"stdout", "stderr"})
 
 
-def problems_of(path: PurePosixPath) -> list[str]:
-    """What the hard rules say is wrong with one file, given by its path from the root."""
+def stream_uses(source: str) -> list[int]:
+    """The line of every use of ``sys.stdout`` or ``sys.stderr`` in Python source."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []  # ruff and mypy report it; this checker has nothing to add
+    lines = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr in STANDARD_STREAMS
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "sys"
+        ):
+            lines.append(node.lineno)
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+            lines += [node.lineno for alias in node.names if alias.name in STANDARD_STREAMS]
+    return sorted(lines)
+
+
+def problems_of(path: PurePosixPath, source: str = "") -> list[str]:
+    """What the hard rules say is wrong with one file, given by its path from the root.
+
+    ``source`` is the file's text, which the rules that read code need; without it they pass.
+    """
     problems = []
     inside = path.relative_to(PACKAGE).parts if path.is_relative_to(PACKAGE) else ()
     # The first part below the package decides: karazhan._store.x is private, karazhan.store is not.
@@ -46,6 +74,12 @@ def problems_of(path: PurePosixPath) -> list[str]:
             f"{path}: public-module: engine modules are private (_*.py) behind the facade"
             " karazhan/__init__.py (hard rule 8)"
         )
+    if path.suffix == ".py" and path.is_relative_to(PACKAGE) and path != OPERA:
+        problems += [
+            f"{path}:{line}: engine-output: only the Opera (_cli.py) renders; the engine returns"
+            " values or logs, and never uses sys.stdout or sys.stderr (hard rule 2)"
+            for line in stream_uses(source)
+        ]
     is_test = path.suffix == ".py" and (
         path.name.startswith("test_") or path.stem.endswith("_test") or path.name == "conftest.py"
     )
@@ -61,8 +95,14 @@ def problems_of(path: PurePosixPath) -> list[str]:
     return problems
 
 
-def check(paths: Iterable[PurePosixPath]) -> list[str]:
-    return [problem for path in paths for problem in problems_of(path)]
+def check(paths: Iterable[PurePosixPath], root: Path = ROOT) -> list[str]:
+    problems = []
+    for path in paths:
+        source = ""
+        if path.suffix == ".py" and path.is_relative_to(PACKAGE):
+            source = (root / path).read_text(encoding="utf-8")
+        problems += problems_of(path, source)
+    return problems
 
 
 def repository_files(root: Path) -> list[PurePosixPath]:
@@ -88,7 +128,7 @@ def given_files(arguments: Sequence[str], root: Path) -> list[PurePosixPath]:
 
 def main(arguments: Sequence[str] = (), root: Path = ROOT) -> int:
     files = given_files(arguments, root) if arguments else repository_files(root)
-    problems = check(files)
+    problems = check(files, root)
     for problem in problems:
         sys.stdout.write(problem + "\n")
     return 1 if problems else 0

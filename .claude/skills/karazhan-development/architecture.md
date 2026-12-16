@@ -12,7 +12,7 @@ Where code goes and what it is called. The systems and their codenames are defin
 | `src/karazhan/_cli.py` | The Opera: every command; parses, calls the engine, renders | Phase 1 |
 | `src/karazhan/_errors.py` | The expected failures, typed: `KarazhanError` and its subclasses | Phase 3 |
 | `src/karazhan/_tower.py` | The tower's place on disk: layout, discovery, configuration | Phase 3 |
-| `src/karazhan/_moroes.py` | Moroes, the store: the only module that opens a connection or runs SQL; the migration runner | Phase 3 |
+| `src/karazhan/_moroes.py` | Moroes, the store: the only module that opens a connection or runs SQL; the migration runner, the write lock, the journal mode | Phase 3 |
 | `src/karazhan/_migrations/` | The numbered, forward-only SQL migrations, shipped in the wheel | Phase 3 |
 | `src/karazhan/_*.py` | Engine modules, one per system or concern, private | Phase 3 on |
 | `tests/` | Every test, and `conftest.py` with the offline guard | Phase 1 |

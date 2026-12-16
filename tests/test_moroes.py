@@ -1,9 +1,11 @@
 """Moroes: the schema, the migration runner and the checks that refuse a file that is not ours."""
 
+import json
 import re
 import shutil
-import sqlite3
+import sqlite3  # noqa: TID251 - plants a foreign file and locks or corrupts a tower on purpose
 import stat
+import subprocess
 import sys
 from contextlib import closing
 from importlib import resources
@@ -11,18 +13,32 @@ from pathlib import Path
 
 import pytest
 
-from karazhan import _moroes
-from karazhan._errors import ForeignFileError, TowerNeedsMigrationError, TowerTooNewError
-from karazhan._moroes import Migration, create_tower, migrate_tower, open_tower, require_current
+from karazhan import __version__, _moroes
+from karazhan._errors import (
+    ForeignFileError,
+    KarazhanError,
+    TowerBusyError,
+    TowerNeedsMigrationError,
+    TowerTooNewError,
+    UnsupportedSQLiteError,
+)
+from karazhan._moroes import (
+    Migration,
+    create_tower,
+    migrate_tower,
+    open_tower,
+    require_current,
+    write_session,
+)
 from karazhan._tower import Layout, create_layout
 
 FIXTURES = Path(__file__).parent / "fixtures" / "towers"
 EXTRA_TABLE = Migration(2, "CREATE TABLE extra (x INTEGER) STRICT;\n")
 
 
-def fresh_tower(root: Path) -> Layout:
+def fresh_tower(root: Path, journal_mode: str = "delete") -> Layout:
     layout = create_layout(root, {})
-    create_tower(layout)
+    create_tower(layout, journal_mode)
     return layout
 
 
@@ -283,3 +299,283 @@ def test_a_fixture_tower_migrates_to_the_current_schema(tmp_path: Path, fixture:
         assert connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert connection.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
+
+
+def meta(layout: Layout) -> dict[str, str]:
+    with closing(open_tower(layout)) as connection:
+        return dict(connection.execute("SELECT key, value FROM meta").fetchall())
+
+
+def journal_mode(layout: Layout) -> str:
+    with closing(open_tower(layout)) as connection:
+        return str(connection.execute("PRAGMA journal_mode").fetchone()[0])
+
+
+def test_a_new_tower_records_who_made_it_and_an_empty_fingerprint(tmp_path: Path) -> None:
+    rows = meta(fresh_tower(tmp_path))
+
+    assert rows.keys() == {"created_at", "created_by", "last_written_by", "fingerprint"}
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", rows["created_at"])
+    assert rows["created_by"] == rows["last_written_by"] == f"karazhan {__version__}"
+    assert json.loads(rows["fingerprint"]) == {
+        "parsers": {},
+        "chunker": None,
+        "tokenizer": None,
+        "redaction": None,
+        "embedding": None,
+    }
+
+
+def test_a_write_session_records_who_wrote_last(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    with closing(open_tower(layout)) as connection:
+        connection.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
+
+    with write_session(layout, "delete"):
+        pass
+
+    assert meta(layout)["last_written_by"] == f"karazhan {__version__}"
+    assert meta(layout)["created_by"] == f"karazhan {__version__}"
+
+
+def test_a_write_session_that_fails_records_nothing(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    with closing(open_tower(layout)) as connection:
+        connection.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
+
+    with pytest.raises(ValueError, match="stop"), write_session(layout, "delete"):
+        raise ValueError("stop")
+
+    assert meta(layout)["last_written_by"] == "karazhan 0.0.1"
+
+
+def test_a_write_session_refuses_an_older_tower_unless_it_migrates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path)
+    add_next_migration(monkeypatch)
+
+    with pytest.raises(TowerNeedsMigrationError), write_session(layout, "delete"):
+        pytest.fail("the session must not start")
+    with write_session(layout, "delete", migrating=True) as connection:
+        migrate_tower(connection, layout)
+
+    with closing(open_tower(layout)) as connection:
+        assert _moroes.schema_version(connection) == 2
+
+
+def test_a_second_writer_gets_a_clear_message_and_the_first_is_not_disturbed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path)
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with write_session(layout, "delete") as connection:
+        with (
+            pytest.raises(TowerBusyError, match="another karazhan process is writing"),
+            write_session(layout, "delete"),
+        ):
+            pytest.fail("the second writer must not start")
+        connection.execute("UPDATE meta SET value = 'kept' WHERE key = 'created_by'")
+
+    with write_session(layout, "delete"):
+        pass
+    assert meta(layout)["created_by"] == "kept"
+
+
+def test_a_lock_is_free_again_when_its_process_dies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path)
+    holder = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from karazhan._moroes import write_session\n"
+        "from karazhan._tower import Layout\n"
+        "with write_session(Layout(Path(sys.argv[1])), 'delete'):\n"
+        "    print('locked', flush=True)\n"
+        "    sys.stdin.read()\n"
+    )
+    process = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", holder, str(layout.root)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline() == "locked\n"
+        monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+        with pytest.raises(TowerBusyError), write_session(layout, "delete"):
+            pytest.fail("the other process holds the lock")
+    finally:
+        process.kill()
+        process.wait()
+        for stream in (process.stdin, process.stdout):
+            if stream:
+                stream.close()
+
+    with write_session(layout, "delete"):
+        pass
+
+
+def test_readers_are_not_blocked_by_a_writer(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+
+    with write_session(layout, "wal"):
+        assert meta(layout)["created_by"] == f"karazhan {__version__}"
+
+
+@pytest.mark.parametrize(("configured", "expected"), [("wal", "wal"), ("delete", "delete")])
+def test_the_configured_journal_mode_is_used(
+    tmp_path: Path, configured: str, expected: str
+) -> None:
+    assert journal_mode(fresh_tower(tmp_path, configured)) == expected
+
+
+def test_auto_uses_write_ahead_logging_on_a_local_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
+
+    assert journal_mode(fresh_tower(tmp_path, "auto")) == "wal"
+
+
+def test_auto_falls_back_to_a_rollback_journal_on_a_network_file_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: "nfs")
+
+    with write_session(layout, "auto"):
+        pass
+
+    assert journal_mode(layout) == "delete"
+
+
+def test_a_place_that_cannot_log_ahead_falls_back_on_auto_and_fails_on_wal(
+    tmp_path: Path,
+) -> None:
+    layout = Layout(tmp_path)
+    with closing(_moroes.connect(Path(":memory:"))) as connection:
+        _moroes.apply_journal_mode(connection, layout, "auto")
+        assert connection.execute("PRAGMA journal_mode").fetchone() == ("memory",)
+        with pytest.raises(KarazhanError, match='journal_mode to "auto" or "delete"'):
+            _moroes.apply_journal_mode(connection, layout, "wal")
+
+
+def test_a_write_session_leaves_no_log_behind_while_a_reader_stays_open(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+    log = layout.database.with_name("tower.db-wal")
+
+    with closing(open_tower(layout)) as reader:
+        reader.execute("SELECT count(*) FROM meta").fetchall()
+        with write_session(layout, "wal") as connection:
+            connection.execute("UPDATE meta SET value = 'x' WHERE key = 'created_by'")
+            assert log.stat().st_size > 0
+
+        assert log.stat().st_size == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files inherit the folder's ACLs")
+def test_the_log_files_are_private_too(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+
+    with write_session(layout, "wal") as connection:
+        connection.execute("UPDATE meta SET value = 'x' WHERE key = 'created_by'")
+        for suffix in ("-wal", "-shm"):
+            part = layout.database.with_name("tower.db" + suffix)
+            assert stat.S_IMODE(part.stat().st_mode) == 0o600
+
+
+def test_the_installed_sqlite_passes_the_start_up_check() -> None:
+    _moroes.check_sqlite()
+
+
+def test_a_sqlite_older_than_the_minimum_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sqlite3, "sqlite_version", "3.37.1")
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 37, 1))
+
+    with pytest.raises(UnsupportedSQLiteError, match=r"SQLite 3\.37\.1 is too old.*3\.37\.2"):
+        _moroes.check_sqlite()
+
+
+def test_a_sqlite_without_fts5_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(_moroes, "_has_fts5", lambda: False)
+
+    with pytest.raises(UnsupportedSQLiteError, match="built without FTS5"):
+        _moroes.check_sqlite()
+    with pytest.raises(UnsupportedSQLiteError, match="built without FTS5"):
+        _moroes.connect(tmp_path / "x.db")
+
+
+MOUNTINFO = r"""
+22 28 0:21 / /proc rw,relatime - proc proc rw
+28 1 254:0 / / rw,relatime - ext4 /dev/vda rw
+41 28 0:40 / /mnt/share rw,relatime shared:5 - nfs4 server:/export rw,vers=4.2
+42 41 0:41 / /mnt/share/local rw,relatime - ext4 /dev/vdb rw
+43 28 0:42 / /mnt/with\040space rw,relatime - cifs //server/share rw
+44 28 0:43 / /mnt/stacked rw,relatime - nfs server:/a rw
+45 28 0:44 / /mnt/stacked rw,relatime - ext4 /dev/vdc rw
+not a mount line
+"""
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/home/ada/notes", "ext4"),
+        ("/mnt/share/notes", "nfs4"),
+        ("/mnt/share", "nfs4"),
+        ("/mnt/share/local/notes", "ext4"),
+        ("/mnt/with space/notes", "cifs"),
+        ("/mnt/stacked/x", "ext4"),
+        ("/mnt/shared", "ext4"),
+    ],
+)
+def test_the_file_system_of_a_path_comes_from_the_deepest_latest_mount(
+    path: str, expected: str
+) -> None:
+    assert _moroes._filesystem_of(Path(path), MOUNTINFO) == expected
+
+
+def test_a_path_outside_every_mount_has_no_file_system() -> None:
+    assert _moroes._filesystem_of(Path("/anywhere"), "") is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/mountinfo")
+def test_a_network_file_system_is_named_and_a_local_one_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mountinfo = f"1 0 0:1 / / rw - ext4 /dev/vda rw\n2 1 0:2 / {tmp_path.resolve()} rw - 9p x rw\n"
+    monkeypatch.setattr(_moroes, "_read_mountinfo", lambda: mountinfo)
+    assert _moroes.network_filesystem(tmp_path) == "9p"
+
+    monkeypatch.setattr(_moroes, "_read_mountinfo", lambda: "1 0 0:1 / / rw - ext4 /dev/vda rw\n")
+    assert _moroes.network_filesystem(tmp_path) is None
+
+
+def test_the_location_of_a_tower_is_not_checked_on_macos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    assert _moroes.network_filesystem(tmp_path) is None
+
+
+def test_the_installed_machine_can_tell_where_a_temporary_directory_is(tmp_path: Path) -> None:
+    assert _moroes.network_filesystem(tmp_path) in {None, "nfs", "nfs4", "cifs", "smb3", "9p"}
+
+
+@pytest.mark.parametrize(
+    ("drive", "is_share"),
+    [
+        ("\\\\server\\share", True),
+        ("\\\\?\\UNC\\server\\share", True),
+        ("\\\\?\\C:", False),
+        ("C:", False),
+        ("", False),
+    ],
+)
+def test_a_windows_share_is_told_from_a_local_drive(drive: str, is_share: bool) -> None:
+    assert _moroes._is_unc_drive(drive) is is_share

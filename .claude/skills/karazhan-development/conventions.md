@@ -13,8 +13,8 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
    [recipes.md](recipes.md#grep-before-coding)); extend the canonical one rather than copy it. The engine
    never prints and never writes to `sys.stdout`: it logs through `logging.getLogger(__name__)` and returns
    values. Only the Opera (`_cli.py`) renders. Standard output carries the result and nothing else, so it
-   can be piped; banners, progress and diagnostics go to standard error. Ruff `T20` guards `print`; the
-   `sys.stdout` ban gets its guard with the first engine module.
+   can be piped; banners, progress and diagnostics go to standard error. Ruff `T20` guards `print`;
+   `tools/check_conventions.py` guards `sys.stdout` and `sys.stderr` outside `_cli.py`.
 3. **Offline by default.** No network call at import, index, search or test time. A download runs only on
    an explicit command, pinned to a revision and verified by checksum, and it is an ask-first item. Guarded
    by the ruff ban on network modules (`TID251`) and the offline fixture in `tests/conftest.py`.
@@ -24,7 +24,8 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
    and `.github/`. Notes, plans and scratch files stay outside the repository (the `scribe` agent). Guarded
    by `tools/check_conventions.py`.
 5. **Moroes is the only writer.** Every SQLite statement lives in the store module; a schema change is a
-   new numbered, forward-only migration, never an edit of a merged one. The lint ban arrives in Phase 3.
+   new numbered, forward-only migration, never an edit of a merged one. Guarded by the ruff ban on `sqlite3`
+   (`TID251`), exempt in `_moroes.py` and `tools/sqlite_info.py`; a test opts out per line with a reason.
 6. **A retrieval change carries its Chess Event scores**, before and after, in the pull request. Binding
    from Phase 7, with its workflow file.
 7. **Docs move with the code.** A change to what a user sees updates `README.md` and adds an entry under

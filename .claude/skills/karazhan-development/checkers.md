@@ -10,6 +10,7 @@ permission, then one guidance line.
 |---|---|---|
 | ruff `T20` | Python source | `print` (hard rule 2); `tools/` is exempt, as scripts write their report |
 | ruff `TID251` | imports | `socket`, `http.client`, `urllib.request`, `requests`, `httpx` (hard rule 3) |
+| ruff `TID251` (`sqlite3`) | imports | `import sqlite3` anywhere but `src/karazhan/_moroes.py` and `tools/sqlite_info.py` (hard rule 5); a test opts out per line with `# noqa: TID251 - <why>` |
 | ruff `TID252` | imports | relative imports |
 | ruff `S` | Python source | the bandit security checks |
 | `mypy --strict` | `src`, `tests`, `tools`, for Linux, Windows and macOS | any type error, an unused or uncoded `type: ignore` |
@@ -25,7 +26,7 @@ line per problem, naming the rule, and exits 1 when there is any.
 
 | Checker (verify step) | Parses | Rejects |
 |---|---|---|
-| `check_conventions.py` (`conventions`) | the paths git tracks or would track, or the paths given | a public module under `src/karazhan/` (hard rule 8); a test file outside `tests/`, markdown beyond the permanent docs and `.claude/` or `.github/` (hard rule 4) |
+| `check_conventions.py` (`conventions`) | the paths git tracks or would track, or the paths given | a public module under `src/karazhan/` (hard rule 8); a test file outside `tests/`, markdown beyond the permanent docs and `.claude/` or `.github/` (hard rule 4); a use of `sys.stdout` or `sys.stderr` in `src/karazhan/` outside `_cli.py` (hard rule 2) |
 | `check_guidance_integrity.py` (`guidance`) | `AGENTS.md`, `CLAUDE.md`, every `.md` under `.claude/`, `evals/evals.json`, agent frontmatter | a link, anchor or `@` import that does not resolve; a contract file over 80 lines or 8 KiB; a skill reference with no routing row or several; an eval routed to no row; a path rule or command skill over 6 lines, naming no skill file or no ask-first gate; an agent model that is not a tier alias or differs from the roles table of `recipes.md` |
 | `check_docs_sync.py` (`docs-sync`, and the `ci-docs-sync` job against the pull request's base) | the branch's commits since it left `origin/main` (or `main`, or `--base`) | a commit changing a documented area (`DOCUMENTED_AREAS`: `src/karazhan/` → `README.md`) when the doc did not move in the range; `[skip-docs]` on its own line in a commit body exempts that commit |
 
