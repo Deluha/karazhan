@@ -6,9 +6,10 @@ from typing import ClassVar
 from karazhan._parsers._model import Block, Headings, ParsedDocument, stem
 
 # The head and the title go with the page furniture: the title is read on its own, for the document.
-_DROPPED = frozenset(
-    {"script", "style", "nav", "header", "footer", "aside", "noscript", "template", "head", "title"}
-)
+_DROPPED = frozenset({"script", "style", "nav", "aside", "noscript", "template", "head", "title"})
+# A page's header and footer are furniture, but those inside the ``main`` or ``article`` that is
+# read belong to its content: an article's own header holds its title.
+_PAGE_FURNITURE = frozenset({"header", "footer"})
 _HEADINGS = {f"h{level}": level for level in range(1, 7)}
 # The tags of these end the text before them, and the next text starts a new paragraph.
 _BLOCKS = frozenset(
@@ -62,6 +63,7 @@ class _Extractor(HTMLParser):
         self.blocks: list[Block] = []
         self._line_count = text.count("\n") + 1
         self._root = root
+        self._dropped_tags = _DROPPED if root in ("main", "article") else _DROPPED | _PAGE_FURNITURE
         self._root_state = "before" if root else "in"  # before, in or after the root element
         self._root_depth = 0
         self._drop: str | None = None
@@ -244,7 +246,7 @@ class _Extractor(HTMLParser):
                 if self._drop_depth == 0:
                     self._drop = None
             return True
-        if starting and tag in _DROPPED:
+        if starting and tag in self._dropped_tags:
             if not (self._pre or self._table_depth):
                 self._flush()
             self._drop = tag

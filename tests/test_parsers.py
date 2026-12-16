@@ -556,8 +556,8 @@ def test_html_without_a_body_reads_everything_but_the_head() -> None:
 
 
 def test_html_drops_the_content_of_page_furniture() -> None:
-    page = """<main>
-<header><p>site header</p></header>
+    page = """<header><p>site header</p></header>
+<main>
 <nav><ul><li>menu <nav>inner</nav> item</li></ul></nav>
 <script>var a = "<p>not text</p>";</script>
 <style>p { color: red }</style>
@@ -565,10 +565,47 @@ def test_html_drops_the_content_of_page_furniture() -> None:
 <template><p>template text</p></template>
 <aside>side note</aside>
 <p>kept</p>
-<footer>footer text</footer>
-</main>"""
+</main>
+<footer>footer text</footer>"""
 
     assert texts(parse("html", page)) == ["kept"]
+
+
+def test_html_a_page_header_and_footer_are_dropped_when_there_is_no_main_or_article() -> None:
+    page = "<body><header><h1>Site</h1></header><p>kept</p><footer>footer text</footer></body>"
+
+    assert texts(parse("html", page)) == ["kept"]
+
+
+def test_html_an_articles_own_header_and_footer_are_kept_and_the_page_ones_are_not() -> None:
+    page = """<body>
+<header><h1>Site name</h1><nav>menu</nav></header>
+<article>
+<header><h1>Install guide</h1><p>by the team</p></header>
+<h2>Linux</h2>
+<p>linux steps</p>
+<footer>last edited today</footer>
+</article>
+<footer>copyright</footer>
+</body>"""
+
+    document = parse("html", page)
+
+    assert document.title == "Install guide"
+    assert texts(document) == [
+        "Install guide",
+        "by the team",
+        "Linux",
+        "linux steps",
+        "last edited today",
+    ]
+    assert document.blocks[-1].heading_path == ("Install guide", "Linux")
+
+
+def test_html_the_header_inside_main_is_kept_too() -> None:
+    page = "<header>site</header><main><header><h1>Doc</h1></header><p>text</p></main>"
+
+    assert texts(parse("html", page)) == ["Doc", "text"]
 
 
 def test_html_a_head_that_is_never_closed_ends_at_the_body() -> None:
