@@ -34,7 +34,7 @@ class _Command(click.Command):
         self.params += [
             click.Option(
                 ["--tower", "tower_path"],
-                type=click.Path(file_okay=False, path_type=Path),
+                type=click.Path(file_okay=False, readable=False, path_type=Path),
                 metavar="DIR",
                 help="The directory that holds .karazhan/. Default: KARAZHAN_TOWER, else the"
                 " nearest tower above here; for init, KARAZHAN_TOWER, else here.",
