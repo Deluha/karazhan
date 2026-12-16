@@ -91,6 +91,15 @@ def _comment_blocks(text: str, spans: list[tuple[int, int, tuple[str, ...]]]) ->
     return blocks
 
 
+def _where(error: Exception) -> str:
+    """Where a parse error is, as ``line 6`` when it says; else what it says, once."""
+    if isinstance(error, SyntaxError) and error.lineno:
+        return f"line {error.lineno}"
+    if isinstance(error, tokenize.TokenError) and len(error.args) > 1:
+        return f"line {error.args[1][0]}"
+    return str(error)
+
+
 class PythonParser:
     name: ClassVar[str] = "python"
     version: ClassVar[int] = 1
@@ -104,13 +113,17 @@ class PythonParser:
         try:
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError) as error:
-            log.warning("%s is not valid Python (%s): its docstrings are not read", path, error)
+            log.warning(
+                "%s is not valid Python (%s): its docstrings are not read", path, _where(error)
+            )
         else:
             blocks, spans = _docstring_blocks(tree)
         try:
             blocks.extend(_comment_blocks(text, spans))
         except (tokenize.TokenError, SyntaxError, ValueError) as error:
-            log.warning("%s cannot be tokenized (%s): its comments are not read", path, error)
+            log.warning(
+                "%s cannot be tokenized (%s): its comments are not read", path, _where(error)
+            )
         blocks.sort(key=lambda block: (block.start_line, block.end_line))
         module = next((b for b in blocks if b.kind == "docstring" and not b.heading_path), None)
         title = module.text.splitlines()[0] if module else file_name

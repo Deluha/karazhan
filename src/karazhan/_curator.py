@@ -245,7 +245,7 @@ class _Sync:
         renamed: bool,
     ) -> None:
         text, encoding = decode(data)
-        parsed = parser().parse(text, file.path)
+        parsed = parser().parse(text, f"{self.source.name}/{file.path}")
         passages = chunk(parsed, text.split("\n"), verbatim=parser.verbatim)
         record = DocumentRecord(
             file.path,

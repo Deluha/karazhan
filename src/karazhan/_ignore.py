@@ -9,7 +9,7 @@ from pathlib import Path
 
 from karazhan._errors import KarazhanError, reason
 
-GITIGNORE = ".gitignore"
+GITIGNORE_FILE = ".gitignore"
 KARAZHANIGNORE = ".karazhanignore"
 
 # Never indexed, and never re-included by an ignore file (ROADMAP.md, Phase 4 sign-off).
@@ -278,4 +278,6 @@ class IgnoreRules:
     """
 
     def matcher(self, root: Path, *, gitignore: bool) -> TreeMatcher:
-        return TreeMatcher(root, (GITIGNORE, KARAZHANIGNORE) if gitignore else (KARAZHANIGNORE,))
+        return TreeMatcher(
+            root, (GITIGNORE_FILE, KARAZHANIGNORE) if gitignore else (KARAZHANIGNORE,)
+        )

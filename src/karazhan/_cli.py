@@ -133,6 +133,9 @@ class _Diagnostics(logging.Handler):
     """What the engine logs, as a line on standard error."""
 
     def emit(self, record: logging.LogRecord) -> None:
+        for handler in progress.handlers:  # a warning must not land in the middle of that line
+            if isinstance(handler, _Progress):
+                handler.clear()
         click.echo(f"karazhan: {record.getMessage()}", err=True)
 
 
@@ -151,6 +154,7 @@ class _Progress(logging.Handler):
     def clear(self) -> None:
         if self._width:
             click.echo("\r" + " " * self._width + "\r", err=True, nl=False)
+            self._width = 0
 
 
 def _is_terminal() -> bool:

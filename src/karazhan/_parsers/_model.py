@@ -32,7 +32,8 @@ class Parser(Protocol):
     """Parses one kind of file into a ``ParsedDocument``; ``version`` follows its output.
 
     ``verbatim`` says that a block's text is its source lines as they are, so a passage can be cut
-    from the lines of the file.
+    from the lines of the file. ``parse`` gets the text and a ``path`` that names the file in a
+    warning: the Curator gives the source's name and the POSIX path from its root.
     """
 
     name: ClassVar[str]

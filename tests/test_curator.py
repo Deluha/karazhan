@@ -1328,6 +1328,30 @@ def test_progress_is_shown_on_a_terminal_and_cleared_after(
     assert not _curator.progress.isEnabledFor(logging.INFO)
 
 
+def test_a_warning_clears_the_progress_line_before_it_names_the_source_and_the_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = '"""Doc."""\n# a comment\nx = = 1\n'
+    make_source(home, "docs", {"a.md": "# A\n", "zbad.py": broken})
+    monkeypatch.setattr("karazhan._cli._is_terminal", lambda: True)
+
+    result = run("sync")
+
+    assert result.exit_code == 0
+    warning = "karazhan: docs/zbad.py is not valid Python (line 3): its docstrings are not read\n"
+    assert result.stderr == (
+        "\rsyncing docs: 1/2"
+        + "\r"
+        + " " * len("syncing docs: 1/2")
+        + "\r"
+        + warning
+        + "\rsyncing docs: 2/2"
+        + "\r"
+        + " " * len("syncing docs: 2/2")
+        + "\r"
+    )
+
+
 def test_progress_is_never_shown_when_piped_or_in_json(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
