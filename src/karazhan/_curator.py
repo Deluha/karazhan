@@ -42,8 +42,8 @@ class SourceSync:
     ``skipped`` are the files a scan or a read left out; ``ignored`` counts those the ignore rules
     removed and ``unsupported`` those no parser handles. ``fallback_encoding`` lists the documents
     read as cp1252 or latin-1, and ``oversized_passages`` counts the passages this sync made that no
-    rule could cut under the size cap. ``passages`` is what the source holds after the sync (as it
-    would hold, in a dry run).
+    rule could cut under the size cap (a heading is never cut). ``passages`` is what the source
+    holds after the sync (as it would hold, in a dry run).
     """
 
     name: str

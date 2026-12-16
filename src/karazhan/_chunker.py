@@ -44,8 +44,9 @@ class Passage:
     end_line: int
     text: str
     content_hash: str  # the passage's identity across syncs
-    # More than MAX words that nothing could cut: a fence, table or list item with its heading, or
-    # one line of a verbatim source (Markdown, text, reStructuredText) with its heading.
+    # More than MAX words that nothing could cut: a fence, table or list item with its heading, one
+    # line of a verbatim source (Markdown, text, reStructuredText) with its heading, or headings
+    # that leave no room under the cap (headings are never cut).
     oversized: bool
 
 
