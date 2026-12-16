@@ -159,7 +159,7 @@ def test_a_file_changed_within_the_clocks_grain_with_the_same_size_and_time_is_s
     stamp = (root / "a.md").stat().st_mtime_ns
     tower.sync()  # the file is as young as the sync: its stat cannot be trusted
 
-    (root / "a.md").write_text("bbbb\n", encoding="utf-8")
+    write_files(root, {"a.md": "bbbb\n"})
     os.utime(root / "a.md", ns=(stamp, stamp))
     report = only(tower.sync())
 
@@ -172,7 +172,7 @@ def test_the_stat_of_an_old_file_is_trusted(tower: Tower, tmp_path: Path) -> Non
     settle(root, "a.md")
     tower.sync()
 
-    (root / "a.md").write_text("bbbb\n", encoding="utf-8")  # the same size, the same time
+    write_files(root, {"a.md": "bbbb\n"})  # the same size, the same time
     settle(root, "a.md")
 
     assert counts(only(tower.sync())) == (0, 0, 0, 0, 1)
@@ -212,7 +212,7 @@ def test_editing_one_section_keeps_the_other_passages_rows(tower: Tower, tmp_pat
         "## Gamma\n\ngamma text",
     ]
 
-    (root / "a.md").write_text(SECTIONS.replace("beta text", "beta words"), encoding="utf-8")
+    write_files(root, {"a.md": SECTIONS.replace("beta text", "beta words")})
     report = only(tower.sync())
     after = passage_rows(tower)
 
@@ -232,7 +232,7 @@ def test_a_section_added_in_front_renumbers_the_others_and_keeps_their_rows(
     tower.sync()
     before = passage_rows(tower)
 
-    (root / "a.md").write_text("## First\n\nfirst text\n\n" + SECTIONS, encoding="utf-8")
+    write_files(root, {"a.md": "## First\n\nfirst text\n\n" + SECTIONS})
     only(tower.sync())
     after = passage_rows(tower)
 
@@ -251,7 +251,7 @@ def test_a_section_removed_swaps_and_duplicates_are_matched_in_order(
     before = passage_rows(tower)
     assert [row[5] for row in before] == ["## A\n\nsame", "## B\n\nsame", "## A\n\nsame"]
 
-    (root / "a.md").write_text("## B\n\nsame\n\n## A\n\nsame\n", encoding="utf-8")
+    write_files(root, {"a.md": "## B\n\nsame\n\n## A\n\nsame\n"})
     only(tower.sync())
     after = passage_rows(tower)
 
@@ -367,7 +367,7 @@ def test_a_git_source_records_the_commit_and_whether_the_work_tree_is_dirty(
 
     clean = only(tower.sync())
     head = git(repo, "rev-parse", "HEAD").strip()
-    (repo / "README.md").write_text("# Repo\n\nmore words\n", encoding="utf-8")
+    write_files(repo, {"README.md": "# Repo\n\nmore words\n"})
     dirty = only(tower.sync())
 
     assert (clean.kind, clean.revision, clean.revision_dirty) == ("git", head, False)
@@ -923,7 +923,7 @@ def test_a_file_that_grew_after_the_scan_is_not_read_whole(
     def grow(self: SourceFile, limit: int | None = None) -> bytes:
         asked.append(limit)
         if self.path == "a.md":
-            (root / "a.md").write_text("# A\n" + "word " * 100_000, encoding="utf-8")
+            write_files(root, {"a.md": "# A\n" + "word " * 100_000})
         return real(self, limit)
 
     monkeypatch.setattr(SourceFile, "read_bytes", grow)
@@ -1005,7 +1005,7 @@ def test_an_indexed_file_that_can_no_longer_be_indexed_stays_and_is_reported(
     before = passage_rows(tower, "a.md")
     reason = {"large": "too_large", "binary": "binary", "unreadable": "unreadable"}[make_skipped]
     if make_skipped == "large":
-        (root / "a.md").write_text(SECTIONS + "x" * (1024**2), encoding="utf-8")
+        write_files(root, {"a.md": SECTIONS + "x" * (1024**2)})
     elif make_skipped == "binary":
         (root / "a.md").write_bytes(b"\x00" * 40)
     else:
@@ -1047,7 +1047,7 @@ def test_a_file_that_was_skipped_is_indexed_when_it_stops_being_skipped(
     root = add_source(tower, tmp_path, files={"a.md": b"\x00\x01"})
     assert only(tower.sync()).skipped != ()
 
-    (root / "a.md").write_text("# A\n\nnow text\n", encoding="utf-8")
+    write_files(root, {"a.md": "# A\n\nnow text\n"})
 
     assert counts(only(tower.sync())) == (1, 0, 0, 0, 0)
 
@@ -1158,7 +1158,7 @@ def test_sync_prints_the_signed_off_table(home: Path) -> None:
     repo.mkdir()
     git(repo, "init", "-q")
     commit(repo, {"README.md": "# Repo\n\nwords\n", "docs/a.md": "# A\n\na\n"}, "first")
-    (repo / "README.md").write_text("# Repo\n\nmore words\n", encoding="utf-8")
+    write_files(repo, {"README.md": "# Repo\n\nmore words\n"})
     assert run("source", "add", "karazhan").exit_code == 0
     head = git(repo, "rev-parse", "HEAD").strip()[:7]
 
