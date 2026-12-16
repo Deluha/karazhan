@@ -18,6 +18,7 @@ _BLOCKS = frozenset(
         "figure", "figcaption", "details", "summary", "address", "form", "fieldset", "caption",
     }
 )  # fmt: skip
+# The first of these the page has is read: its one ``main``, else every top-level ``article``.
 _ROOTS = ("main", "article", "body")
 
 
@@ -64,7 +65,8 @@ class _Extractor(HTMLParser):
         self._line_count = text.count("\n") + 1
         self._root = root
         self._dropped_tags = _DROPPED if root in ("main", "article") else _DROPPED | _PAGE_FURNITURE
-        self._root_state = "before" if root else "in"  # before, in or after the root element
+        # Before, in or after the root element; each top-level article is a root of its own.
+        self._root_state = "before" if root else "in"
         self._root_depth = 0
         self._drop: str | None = None
         self._drop_depth = 0
@@ -227,12 +229,14 @@ class _Extractor(HTMLParser):
                 if self._root_state == "before":
                     self._root_state = "in"
                     self._root_depth = 0
+                    self._headings = Headings()  # a second article does not sit under the first's
                 if self._root_state == "in":
                     self._root_depth += 1
             elif self._root_state == "in":
                 self._root_depth -= 1
                 if self._root_depth == 0:
-                    self._root_state = "after"
+                    # Every top-level article is read; the only ``main`` is.
+                    self._root_state = "before" if tag == "article" else "after"
             return False
         return starting and self._root_state != "in"
 

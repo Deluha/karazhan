@@ -534,10 +534,50 @@ def test_html_reads_only_main_when_the_page_has_one() -> None:
     assert texts(parse("html", page)) == ["main text", "inner"]
 
 
-def test_html_reads_only_the_first_article_when_there_is_no_main() -> None:
-    page = "<body><p>before</p><article><p>first</p></article><article>second</article></body>"
+def test_html_reads_every_top_level_article_when_there_is_no_main() -> None:
+    page = (
+        "<body><p>before</p><article><p>first</p></article><div>between</div>"
+        "<article>second</article><article><h2>Third</h2><p>third text</p></article>"
+        "<p>after</p></body>"
+    )
 
-    assert texts(parse("html", page)) == ["first"]
+    document = parse("html", page)
+
+    assert texts(document) == ["first", "second", "Third", "third text"]
+    assert document.blocks[-1].heading_path == ("Third",)
+
+
+def test_html_drops_the_page_chrome_between_articles() -> None:
+    page = (
+        "<body><header>site</header><nav>menu</nav><article><p>one</p></article>"
+        "<aside>side</aside><footer>foot</footer><article><p>two</p></article></body>"
+    )
+
+    assert texts(parse("html", page)) == ["one", "two"]
+
+
+def test_html_an_article_in_another_article_is_read_once() -> None:
+    page = (
+        "<body><article><p>outer</p><article><p>inner</p></article><p>tail</p></article>"
+        "<article><p>next</p></article></body>"
+    )
+
+    assert texts(parse("html", page)) == ["outer", "inner", "tail", "next"]
+
+
+def test_html_the_headings_of_one_article_do_not_sit_over_the_next() -> None:
+    page = "<article><h1>One</h1><p>a</p></article><article><p>b</p></article>"
+
+    assert [b.heading_path for b in parse("html", page).blocks] == [("One",), ("One",), ()]
+
+
+def test_html_reads_only_main_even_when_articles_and_sections_lie_beside_it() -> None:
+    page = (
+        "<body><article>one</article><section><p>section text</p></section>"
+        "<main><p>main text</p></main><article>two</article></body>"
+    )
+
+    assert texts(parse("html", page)) == ["main text"]
 
 
 def test_html_reads_the_body_when_there_is_neither_main_nor_article() -> None:

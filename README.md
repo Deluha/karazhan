@@ -98,10 +98,12 @@ document, or counted as unsupported, as below.
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
 - **File types.** Markdown (`.md`, `.markdown`), plain text (`.txt`, `.text`), reStructuredText (`.rst`),
-  HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). Any other
-  suffix is counted as unsupported and not indexed. Text is UTF-8 (a byte-order mark is dropped), or
-  UTF-16 when it starts with that mark; failing both it is read as cp1252, then latin-1, and the file
-  is listed as a fallback encoding.
+  HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). Of an HTML
+  page, with a `<main>` only `<main>` is read, else every top-level `<article>` (one inside another is
+  read with it), else the body; a page's navigation, header and footer outside the article, and its
+  scripts, are left out. Any other suffix is counted as unsupported and not indexed. Text is UTF-8 (a
+  byte-order mark is dropped), or UTF-16 when it starts with that mark; failing both it is read as
+  cp1252, then latin-1, and the file is listed as a fallback encoding.
 - **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set
   it; checked before the file is read), one that cannot be read (the reason is the operating system's)
   and one with a NUL byte in its first 8 KiB (a binary file; UTF-16 text is told by its byte-order mark)

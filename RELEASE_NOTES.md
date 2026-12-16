@@ -58,6 +58,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
   passage cites its block's lines, so a minified page, a long docstring or a long run of `<br>` lines
   gives several passages that may cite the same lines, and a heading of level 1 or 2 starts a passage on
   one line of HTML as on many.
+- HTML: a page with a `<main>` is read from `<main>` only; one without reads every top-level `<article>`,
+  in document order, and leaves out the site's `<header>`, `<footer>`, `<nav>` and `<aside>` between
+  them; one with neither reads the body. An article's own header and footer are kept.
 - Configuration: `[sync] max_file_size` and `KARAZHAN_MAX_FILE_SIZE` (default 1 MiB).
 - Schema 2 (`0002_document_title.sql`): `documents.title` and `documents.encoding`; `karazhan migrate`
   upgrades a tower made by an earlier build, after a backup. `status` now counts the documents built by
