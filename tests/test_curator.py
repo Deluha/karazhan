@@ -4,6 +4,7 @@ import errno
 import json
 import logging
 import os
+import shutil
 import sqlite3  # noqa: TID251 - reads the rows the API does not return, and plants a damaged one
 import sys
 from collections.abc import Iterator
@@ -422,6 +423,33 @@ def test_a_source_whose_folder_is_gone_is_skipped_keeps_its_documents_and_is_not
     assert after["gone"] == before["gone"]  # no new stamp, and the commit it was read at stays
     assert after["gone"].synced_at == "2000-01-01T00:00:00Z"
     assert tower.doctor().ok
+
+
+@pytest.mark.parametrize("enclosed", [True, False])
+def test_a_git_source_that_is_no_longer_a_work_tree_top_keeps_its_documents_and_commit(
+    tower: Tower, tmp_path: Path, enclosed: bool
+) -> None:
+    outer = repository(tmp_path, "outer", {"README.md": "# Outer\n"}) if enclosed else tmp_path
+    inner = repository(outer, "inner", {"a.md": "# A\n\nwords\n"})
+    tower.add_source(inner, name="inner")
+    tower.sync()
+    before = tower.sources()
+    shutil.rmtree(inner / ".git")
+    if enclosed:  # the repository around it now tracks the same file, at another commit
+        git(outer, "add", "-A")
+        git(outer, "commit", "-q", "-m", "second")
+
+    report = tower.sync()
+
+    [skip] = only(report).skipped
+    assert (skip.path, skip.reason, skip.detail) == (
+        "",
+        "unreadable",
+        "no longer the top of a git work tree",
+    )
+    assert counts(only(report)) == (0, 0, 0, 0, 0)
+    assert rows(tower, "SELECT path FROM documents") == [("a.md",)]
+    assert tower.sources() == before  # the commit it was read at stays, and no new stamp
 
 
 def test_a_file_that_is_not_utf8_is_read_as_a_fallback_and_listed_every_time(

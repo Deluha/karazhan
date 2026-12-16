@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import sqlite3  # noqa: TID251 - plants documents and passages, which only a sync will write
 from collections.abc import Iterator
 from contextlib import closing
@@ -731,12 +732,30 @@ def test_a_git_scan_without_git_is_one_clean_error_naming_the_source_and_the_rem
     assert "\n" not in str(caught.value)
 
 
-def test_a_git_scan_of_a_folder_that_is_no_longer_a_repository_is_one_clean_error(
+def test_a_git_scan_of_a_folder_that_is_no_longer_a_repository_is_skipped(
     tmp_path: Path,
 ) -> None:
     plain = folder(tmp_path, "plain")
 
-    with pytest.raises(
-        KarazhanError, match=rf"git failed in the source {re.escape(str(plain.resolve()))}: "
-    ):
-        git_scan(plain)
+    scan = git_scan(plain)
+
+    assert (scan.files, scan.revision) == ((), None)
+    assert scan.skipped == (SkippedFile("", "unreadable", "no longer the top of a git work tree"),)
+
+
+def test_a_git_scan_of_a_folder_inside_another_repository_is_skipped_not_read_as_it(
+    tmp_path: Path,
+) -> None:
+    outer = repository(tmp_path, "outer")
+    inner = outer / "inner"
+    inner.mkdir()
+    git(inner, "init", "-q")
+    commit(inner, {"a.md": "# A\n"}, "inner")
+    shutil.rmtree(inner / ".git")  # what remains is tracked by the repository around it
+    git(outer, "add", "-A")
+    git(outer, "commit", "-q", "-m", "outer")
+
+    scan = git_scan(inner)
+
+    assert (scan.files, scan.revision, scan.revision_dirty) == ((), None, None)
+    assert scan.skipped == (SkippedFile("", "unreadable", "no longer the top of a git work tree"),)

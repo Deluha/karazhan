@@ -16,6 +16,7 @@ SYMLINK_OUTSIDE = "symlink_outside"
 UNREADABLE = "unreadable"
 TOO_LARGE = "too_large"
 BINARY = "binary"
+NOT_A_TOP = "no longer the top of a git work tree"
 NOT_UTF8 = "the file name is not valid UTF-8"  # SQLite cannot store such a path
 GIT_LINK_MODE = b"120000"  # a tracked symbolic link, in the index
 GIT_SUBMODULE_MODE = b"160000"  # a tracked commit of another repository: a directory on disk
@@ -257,6 +258,11 @@ def _tracked_file(
     return _file(root, path) if stat.S_ISREG(mode) else None
 
 
+def _is_top(toplevel: bytes, root: Path) -> bool:
+    """Whether the output of ``git rev-parse --show-toplevel`` names ``root`` itself."""
+    return Path(os.fsdecode(toplevel).rstrip("\n")).resolve() == root.resolve()
+
+
 class GitSource:
     """The tracked files of a git work tree that is already cloned on disk."""
 
@@ -273,8 +279,7 @@ class GitSource:
             found = _git(root, "rev-parse", "--show-toplevel")
         except OSError:  # git is not installed, or cannot run here
             return False
-        top = os.fsdecode(found.stdout).rstrip("\n")
-        return found.returncode == 0 and Path(top).resolve() == root.resolve()
+        return found.returncode == 0 and _is_top(found.stdout, root)
 
     def scan(self, rules: IgnoreRules) -> Scan:
         """List what git tracks, read from the working tree, at the checked-out commit.
@@ -283,13 +288,19 @@ class GitSource:
         own list is the tracked set. A tracked link counts as ignored. A tracked file that is not a
         regular file in the working tree now is left out, and one that is reached through a link
         out of the work tree is skipped, as ``symlink_outside``. A folder that cannot be opened is
-        skipped whole, as a directory source does.
+        skipped whole, as a directory source does, and so is one that is no longer the top of a
+        work tree: git would read an enclosing repository.
         """
         root = self._root
         try:
             os.scandir(root).close()  # git cannot start in a folder that is gone, or cannot be read
         except OSError as error:
             return _scan(None, None, [], 0, [SkippedFile("", UNREADABLE, reason(error))])
+        toplevel = _git_output(root, "rev-parse", "--show-toplevel", allow_failure=True)
+        if toplevel is None or not _is_top(toplevel, root):
+            # Git would read an enclosing repository, or none: nothing here is known, so nothing is
+            # removed and no commit is stamped.
+            return _scan(None, None, [], 0, [SkippedFile("", UNREADABLE, NOT_A_TOP)])
         head = _git_output(root, "rev-parse", "--verify", "--quiet", "HEAD", allow_failure=True)
         revision = head.decode("ascii").strip() if head else None
         dirty = None
