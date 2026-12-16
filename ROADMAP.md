@@ -433,6 +433,8 @@ Confirmed at sign-off (owner, 2026-12-16):
   the two git failure lines, `skipped[].path` as `""` for a whole source, the skip details `the file name
   is not valid UTF-8`, the operating system's reason for a folder that cannot be searched and `no longer
   the top of a git work tree`, and the Python parser's two warnings.
+- At the pull request's review (owner, 2026-12-16): *Grep before coding* in the skill's `recipes.md` says to flag a
+  conflicting pattern and stop only for an ask-first item, matching `AGENTS.md` principle 1.
 
 ### Phase 5 — Maiden of Virtue: hygiene
 
