@@ -266,12 +266,17 @@ class ExportResult:
 
 @dataclass(frozen=True)
 class MigrateResult:
-    """What ``migrate`` did; ``backup`` is None when the tower was already current."""
+    """What ``migrate`` did.
+
+    ``backup`` is None when the schema was already current; ``journal_switch`` is the journal mode
+    the tower was in and the one it was switched to, None when the mode did not change.
+    """
 
     tower: Path
     from_version: int
     to_version: int
     backup: Path | None
+    journal_switch: tuple[str, str] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -280,6 +285,11 @@ class MigrateResult:
             "from_version": self.from_version,
             "to_version": self.to_version,
             "backup": None if self.backup is None else str(self.backup),
+            "journal_switch": (
+                None
+                if self.journal_switch is None
+                else {"from": self.journal_switch[0], "to": self.journal_switch[1]}
+            ),
         }
 
 
@@ -288,6 +298,14 @@ def _orphans_check(connection: _moroes.Connection) -> DoctorCheck:
     if orphans:
         return DoctorCheck("orphans", "fail", f"foreign_key_check: {orphans} rows with no parent")
     return DoctorCheck("orphans", "ok", "foreign_key_check: none")
+
+
+def _journal_check(layout: Layout, config: Config, journal: str) -> DoctorCheck:
+    wanted = _moroes.wanted_journal_mode(layout, config.journal_mode)
+    if journal == wanted:
+        return DoctorCheck("journal", "ok", journal)
+    detail = f'{journal}, but the configuration asks for {wanted}; run "karazhan migrate" to switch'
+    return DoctorCheck("journal", "warn", detail)
 
 
 def _permissions_check(layout: Layout) -> DoctorCheck:
@@ -422,7 +440,7 @@ class Tower:
                 _orphans_check(connection)
                 if not problems
                 else DoctorCheck("orphans", "skip", "not checked after a failed integrity check"),
-                DoctorCheck("journal", "ok", journal),
+                _journal_check(self._layout, self._config, journal),
                 _permissions_check(self._layout),
                 _location_check(self._layout, journal),
             )
@@ -440,12 +458,23 @@ class Tower:
             return ExportResult(target, target.stat().st_size)
 
     def migrate(self) -> MigrateResult:
-        """Bring the tower to this Karazhan's schema, after a backup; a current tower is left be."""
+        """Bring the tower up to this Karazhan: its schema, after a backup, and its journal mode.
+
+        The journal mode is the configured one, applied even when the schema is current: this is
+        the command that makes a tower match its configuration. A tower that already matches is
+        left be, with no lock taken and nothing written.
+        """
         database = self._layout.database
         with self._working("migrate", migrating=True) as connection:
             version = _moroes.schema_version(connection)
-            if version == _moroes.current_version():
+            before = _moroes.current_journal_mode(connection)
+            wanted = _moroes.wanted_journal_mode(self._layout, self._config.journal_mode)
+            if version == _moroes.current_version() and before == wanted:
                 return MigrateResult(database, version, version, None)
             with _moroes.write_session(self._layout, connection, self._config.journal_mode):
                 moved = _moroes.migrate_tower(connection, self._layout)
-            return MigrateResult(database, moved.from_version, moved.to_version, moved.backup)
+            after = _moroes.current_journal_mode(connection)
+            switch = (before, after) if after != before else None
+            return MigrateResult(
+                database, moved.from_version, moved.to_version, moved.backup, switch
+            )

@@ -339,6 +339,16 @@ def network_filesystem(path: Path) -> str | None:
     return kind
 
 
+def wanted_journal_mode(layout: "Layout", configured: str) -> str:
+    """The journal mode the configuration asks for in this place: ``wal`` or ``delete``.
+
+    ``auto`` is ``wal``, unless the tower is on a network file system.
+    """
+    if configured == "auto":
+        return "delete" if network_filesystem(layout.directory) else "wal"
+    return configured
+
+
 def apply_journal_mode(connection: sqlite3.Connection, layout: "Layout", configured: str) -> None:
     """Set the journal mode: write-ahead logging, or a rollback journal where it is unsafe.
 
@@ -347,9 +357,7 @@ def apply_journal_mode(connection: sqlite3.Connection, layout: "Layout", configu
     itself: when another process has it open, ``auto`` keeps the mode it has and warns, and an
     explicit mode fails with a busy error.
     """
-    use_wal = configured == "wal" or (
-        configured == "auto" and network_filesystem(layout.directory) is None
-    )
+    use_wal = wanted_journal_mode(layout, configured) == "wal"
     mode = "wal" if use_wal else "delete"
     try:
         actual = connection.execute(f"PRAGMA journal_mode = {mode}").fetchone()[0]

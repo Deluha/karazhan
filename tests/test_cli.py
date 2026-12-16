@@ -34,8 +34,9 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def tower(home: Path) -> Layout:
-    """A tower in the current directory, made of a rollback journal so a test can lock it."""
+def tower(home: Path, monkeypatch: pytest.MonkeyPatch) -> Layout:
+    """A tower in the current directory in rollback-journal mode, as configured."""
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
     return fresh_tower(home)
 
 
@@ -359,6 +360,7 @@ def test_migrate_of_a_current_tower_changes_nothing(tower: Layout) -> None:
 def test_migrate_backs_the_fixture_tower_up_then_migrates_it(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
     layout = old_tower(home, monkeypatch)
 
     result = run("migrate")
@@ -373,6 +375,7 @@ def test_migrate_backs_the_fixture_tower_up_then_migrates_it(
 
 
 def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
     layout = old_tower(home, monkeypatch)
 
     result = run("migrate", "--json")
@@ -384,6 +387,7 @@ def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPat
         "from_version": 1,
         "to_version": 2,
         "backup": str(backup),
+        "journal_switch": None,
     }
     assert result.stderr == ""
 
@@ -615,3 +619,56 @@ def test_a_failing_migration_is_one_line_naming_it_the_schema_and_the_backup(
         result.stderr
     )
     assert "Traceback" not in result.stderr
+
+
+# The configured journal mode reaches a tower that already exists.
+
+
+def set_journal_mode(layout: Layout, mode: str) -> None:
+    layout.config.write_text(f'[store]\njournal_mode = "{mode}"\n', encoding="utf-8")
+
+
+def test_doctor_warns_when_the_configured_journal_mode_is_not_the_towers_and_migrate_fixes_it(
+    home: Path,
+) -> None:
+    layout = fresh_tower(home, "wal")
+    set_journal_mode(layout, "delete")
+
+    warned = run("doctor")
+    migrated = run("migrate")
+    after = run("doctor")
+
+    assert warned.exit_code == 0
+    assert (
+        'warn  journal       wal, but the configuration asks for delete; run "karazhan migrate" to'
+        " switch" in warned.stdout
+    )
+    assert (migrated.exit_code, migrated.stdout) == (0, "tower is already at schema 1\n")
+    assert migrated.stderr == "karazhan: journal mode switched from wal to delete\n"
+    assert "ok    journal       delete\n" in after.stdout
+    assert run("migrate").stderr == ""
+
+
+def test_migrate_json_names_the_journal_switch_and_prints_no_note(home: Path) -> None:
+    layout = fresh_tower(home, "wal")
+    set_journal_mode(layout, "delete")
+
+    result = run("migrate", "--json")
+
+    assert json.loads(result.stdout)["journal_switch"] == {"from": "wal", "to": "delete"}
+    assert result.stderr == ""
+    assert json.loads(run("migrate", "--json").stdout)["journal_switch"] is None
+
+
+def test_migrate_reports_a_schema_step_and_a_journal_switch_together(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(home, monkeypatch, "wal")
+    set_journal_mode(layout, "delete")
+
+    result = run("migrate")
+
+    assert result.exit_code == 0
+    lines = result.stderr.splitlines()
+    assert lines[0].startswith("karazhan: backup at ")
+    assert lines[1:] == ["karazhan: journal mode switched from wal to delete"]

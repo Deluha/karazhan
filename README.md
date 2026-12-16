@@ -73,8 +73,15 @@ consistent snapshot, even while another command writes.
 A tower uses write-ahead logging, in which reading never waits for a writer. Where the location does not
 support it, `auto` falls back to a rollback journal (`journal_mode = "delete"`), in which a reader and a
 writer can make each other wait. Karazhan detects a network drive on a best-effort basis, on Linux and
-Windows but not on macOS, and `doctor` warns about one; where it cannot tell, or tells wrongly, set
-`journal_mode = "delete"` in `config.toml` by hand.
+Windows but not on macOS; where it cannot tell, or tells wrongly, set `journal_mode = "delete"` in
+`config.toml` by hand.
+
+The journal mode is applied when `init` creates the tower and by `karazhan migrate`, the command that
+brings a tower up to this Karazhan and its configuration: it also switches the mode to the configured one
+when the schema is already current, and says so on standard error. After you change `journal_mode` or move
+a tower, `doctor` warns that the tower's mode differs from the configured one and names `karazhan migrate`.
+A switch needs the tower to itself: while another process has it open, `auto` keeps the current mode and
+warns, and an explicit `wal` or `delete` fails.
 
 ### Configuration
 

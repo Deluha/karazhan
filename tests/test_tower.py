@@ -606,6 +606,7 @@ def test_a_tower_that_is_current_is_not_migrated(tmp_path: Path) -> None:
         "from_version": 1,
         "to_version": 1,
         "backup": None,
+        "journal_switch": None,
     }
     assert not (tmp_path / ".karazhan" / "backups").exists()
 
@@ -706,3 +707,60 @@ def test_the_creation_result_is_the_init_document(tmp_path: Path) -> None:
         result = CreateResult(tower.path)
 
     assert result.to_dict() == {"schema_version": 1, "tower": str(tower.path)}
+
+
+def test_a_changed_journal_mode_reaches_an_existing_tower_through_migrate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
+    with Tower.create(tmp_path) as created:
+        created.path.parent.joinpath("config.toml").write_text(
+            '[store]\njournal_mode = "delete"\n', encoding="utf-8"
+        )
+
+    with Tower.open(tmp_path) as tower:
+        warned = tower.doctor()
+        migrated = tower.migrate()
+        after = tower.doctor()
+        again = tower.migrate()
+
+    assert warned.checks[4].status == "warn"
+    assert warned.checks[4].detail == (
+        'wal, but the configuration asks for delete; run "karazhan migrate" to switch'
+    )
+    assert warned.ok
+    assert (migrated.from_version, migrated.to_version, migrated.backup) == (1, 1, None)
+    assert migrated.journal_switch == ("wal", "delete")
+    assert migrated.to_dict()["journal_switch"] == {"from": "wal", "to": "delete"}
+    assert (after.checks[4].status, after.checks[4].detail) == ("ok", "delete")
+    assert again.journal_switch is None
+
+
+def test_auto_resolves_to_a_rollback_journal_on_a_network_file_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Tower.create(tmp_path) as tower:  # a local disk: write-ahead logging
+        monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: "nfs")
+
+        warned = tower.doctor()
+        migrated = tower.migrate()
+
+    assert warned.checks[4].detail.startswith("wal, but the configuration asks for delete")
+    assert migrated.journal_switch == ("wal", "delete")
+
+
+def test_a_migrate_that_changes_nothing_writes_nothing(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
+        raw.commit()
+    layout.config.write_text('[store]\njournal_mode = "wal"\n', encoding="utf-8")
+
+    with Tower.open(tmp_path) as tower:
+        result = tower.migrate()
+
+    assert result.journal_switch is None
+    with closing(sqlite3.connect(layout.database)) as raw:
+        assert raw.execute("SELECT value FROM meta WHERE key = 'last_written_by'").fetchone() == (
+            "karazhan 0.0.1",
+        )

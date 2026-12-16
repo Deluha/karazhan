@@ -155,7 +155,7 @@ def export(tower_path: Path | None, as_json: bool, destination: Path) -> None:
 
 @main.command(cls=_Command)
 def migrate(tower_path: Path | None, as_json: bool) -> None:
-    """Bring an older tower to this version's schema, after a backup."""
+    """Bring a tower up to this version: its schema, after a backup, and its journal mode."""
     with Tower.open(tower_path) as tower:
         result: MigrateResult = tower.migrate()
     if result.backup is None:
@@ -166,5 +166,9 @@ def migrate(tower_path: Path | None, as_json: bool) -> None:
             f" to {result.to_version}"
         )
     _show(result.to_dict(), as_json, text)
-    if result.backup is not None and not as_json:
-        click.echo(f"karazhan: backup at {result.backup}", err=True)
+    if not as_json:
+        if result.backup is not None:
+            click.echo(f"karazhan: backup at {result.backup}", err=True)
+        if result.journal_switch is not None:
+            before, after = result.journal_switch
+            click.echo(f"karazhan: journal mode switched from {before} to {after}", err=True)
