@@ -36,7 +36,8 @@ GITIGNORE = """\
 CONFIG_TEMPLATE = """\
 # Karazhan tower configuration. An environment variable or a flag overrides a key set here.
 [store]
-# "auto" uses write-ahead logging, and a rollback journal where the location does not support it.
+# "auto" starts in write-ahead logging and moves to a rollback journal on a network drive, not back.
+# Set "wal" or "delete" by hand; "karazhan migrate" applies a change.
 journal_mode = "auto"
 """
 

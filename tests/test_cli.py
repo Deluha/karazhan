@@ -730,5 +730,18 @@ def test_a_damaged_lock_file_is_one_line_naming_it_and_the_remedy(
     assert result.stdout == ""
     assert len(result.stderr.splitlines()) == 1
     assert result.stderr.startswith(f"karazhan: {layout.write_lock} is damaged (")
-    assert result.stderr.endswith("remove .karazhan/write.lock and try again\n")
+    assert result.stderr.endswith("remove it and try again\n")
     assert "Traceback" not in result.stderr
+
+
+def test_doctor_names_a_missing_meta_table_and_still_prints_the_other_checks(tower: Layout) -> None:
+    with closing(sqlite3.connect(tower.database)) as raw:
+        raw.execute("DROP TABLE meta")
+
+    result = run("doctor")
+
+    assert result.exit_code == 1
+    assert "fail  meta          no meta table\n" in result.stdout
+    assert "ok    integrity     integrity_check: ok\n" in result.stdout
+    assert "ok    journal       delete\n" in result.stdout
+    assert result.stderr == ""

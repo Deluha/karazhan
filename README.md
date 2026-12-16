@@ -71,21 +71,21 @@ A command that writes (`init`, `migrate`) holds a lock on `.karazhan/write.lock`
 waits five seconds and then fails with a message. `export` only reads: it takes no lock and copies one
 consistent snapshot, even while another command writes.
 
-A tower uses write-ahead logging, in which reading never waits for a writer. Where the location does not
-support it, `auto` falls back to a rollback journal (`journal_mode = "delete"`), in which a reader and a
-writer can make each other wait. Karazhan detects a network drive on a best-effort basis, on Linux and
-Windows but not on macOS; where it cannot tell, or tells wrongly, set `journal_mode = "delete"` in
-`config.toml` by hand.
+A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in
+write-ahead logging (or in a rollback journal where SQLite refuses it) and moves it to a rollback journal
+(`journal_mode = "delete"`) on a detected network drive; in a rollback journal a reader and a writer can
+make each other wait. It does not move a tower back: set `journal_mode = "wal"` and run
+`karazhan migrate` for that. Karazhan detects a network drive on a best-effort basis, on Linux and Windows
+but not on macOS; where it cannot tell, or tells wrongly, set `journal_mode = "delete"` in `config.toml`
+by hand.
 
 The journal mode is applied when `init` creates the tower and by `karazhan migrate`, the command that
-brings a tower up to this Karazhan and its configuration: it also switches the mode to the configured one
-when the schema is already current, and says so on standard error. After you change `journal_mode` or move
-a tower, `doctor` warns that the tower's mode differs from the configured one and names `karazhan migrate`.
+brings a tower up to this Karazhan and its configuration: it also switches the mode when the schema is
+already current, and says so on standard error. After you change `journal_mode` or move a tower, `doctor`
+warns when the tower's mode does not satisfy the configuration and names `karazhan migrate`.
 Switching out of write-ahead logging needs every other process to have closed the tower, and switching
 into it needs that none is reading at that moment; otherwise `auto` keeps the current mode and warns, and
-an explicit `wal` or `delete` fails. `auto` moves a tower out of write-ahead logging (on a network drive)
-but never into it, as SQLite may have refused it where the tower lives: to move a tower into write-ahead
-logging, set `journal_mode = "wal"` and run `karazhan migrate`.
+an explicit `wal` or `delete` fails.
 
 ### Configuration
 
@@ -96,8 +96,9 @@ error.
 |---|---|---|---|
 | `[store] journal_mode` | `auto`, `wal`, `delete` | `KARAZHAN_JOURNAL_MODE` | `auto` |
 
-`auto` uses write-ahead logging, and a rollback journal (`delete`) where the location does not support it
-or looks like a network drive; `wal` and `delete` set the mode by hand.
+`auto` starts a tower in write-ahead logging and moves it to a rollback journal on a detected network
+drive; it does not move it back, so set `journal_mode = "wal"` and run `karazhan migrate` for that. `wal`
+and `delete` set the mode by hand.
 
 ### Exit codes
 

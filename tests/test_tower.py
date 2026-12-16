@@ -14,7 +14,6 @@ import pytest
 
 import karazhan
 from karazhan import (
-    CreateResult,
     DoctorCheck,
     DoctorReport,
     ExportResult,
@@ -31,6 +30,7 @@ from karazhan._errors import ConfigError, TowerExistsError
 from karazhan._tower import (
     CONFIG_TEMPLATE,
     GITIGNORE,
+    CreateResult,
     Layout,
     create_layout,
     find_layout,
@@ -266,7 +266,6 @@ def checks_of(report: DoctorReport) -> dict[str, str]:
 
 def test_the_public_names_are_the_ones_the_facade_lists() -> None:
     assert set(karazhan.__all__) == {
-        "CreateResult",
         "DoctorCheck",
         "DoctorReport",
         "ExportResult",
@@ -897,3 +896,24 @@ def test_an_explicit_wal_moves_a_rollback_tower_into_write_ahead_logging(
     assert warned.status == "warn"
     assert result.journal_switch == ("delete", "wal")
     assert (settled.status, settled.detail) == ("ok", "wal")
+
+
+def test_a_missing_meta_table_fails_one_check_and_the_others_still_report(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        damage_meta(tower, "DROP TABLE meta")
+
+        report = tower.doctor()
+
+    assert (check_named(report, "meta").status, check_named(report, "meta").detail) == (
+        "fail",
+        "no meta table",
+    )
+    assert [check.name for check in report.checks][:4] == [
+        "sqlite",
+        "schema",
+        "integrity",
+        "orphans",
+    ]
+    assert check_named(report, "integrity").status == "ok"
+    assert len(report.checks) == 8
+    assert not report.ok

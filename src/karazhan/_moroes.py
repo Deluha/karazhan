@@ -294,8 +294,7 @@ def _write_lock(layout: "Layout") -> Iterator[None]:
             raise
         except sqlite3.DatabaseError as error:  # not a database: something else wrote to the file
             raise KarazhanError(
-                f"{layout.write_lock} is damaged ({error});"
-                " remove .karazhan/write.lock and try again"
+                f"{layout.write_lock} is damaged ({error}); remove it and try again"
             ) from error
         yield
 
@@ -548,7 +547,12 @@ def read_fingerprint(connection: sqlite3.Connection, layout: "Layout") -> dict[s
 
 def meta_problems(connection: sqlite3.Connection) -> list[str]:
     """What is wrong with the ``meta`` rows every tower has; empty when nothing is."""
-    rows = read_meta(connection)
+    try:
+        rows = read_meta(connection)
+    except sqlite3.OperationalError as error:
+        if "no such table" not in str(error):
+            raise
+        return ["no meta table"]
     problems = [f"no {key!r} row" for key in REQUIRED_META if key not in rows]
     if "fingerprint" in rows:
         try:

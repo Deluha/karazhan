@@ -9,7 +9,6 @@ from karazhan._errors import (
     TowerNotFoundError,
 )
 from karazhan._tower import (
-    CreateResult,
     DoctorCheck,
     DoctorReport,
     ExportResult,
@@ -21,7 +20,6 @@ from karazhan._tower import (
 __version__: str = _distribution_version("karazhan")
 
 __all__ = [
-    "CreateResult",
     "DoctorCheck",
     "DoctorReport",
     "ExportResult",
