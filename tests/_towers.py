@@ -1,10 +1,12 @@
 """Towers for the tests: the committed fixtures, and a schema one version ahead of them."""
 
+import errno
 import os
 import shutil
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,6 +22,22 @@ FIXTURES = Path(__file__).parent / "fixtures" / "towers"
 SCHEMA = _moroes.current_version()
 NEXT_SCHEMA = SCHEMA + 1
 LATEST_FIXTURE = FIXTURES / f"schema-{SCHEMA:04d}.db"
+
+
+def refuse_stat(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make ``os.stat`` fail with EACCES for any path that ends in ``name``, even for root.
+
+    A folder this user cannot enter makes ``stat`` fail so, for any path through it; the test
+    needs no permission bit, so it runs as root and on Windows too.
+    """
+    real = os.stat
+
+    def stat(path: Any, *arguments: Any, **keywords: Any) -> os.stat_result:
+        if Path(os.fsdecode(path)).name == name:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path, *arguments, **keywords)
+
+    monkeypatch.setattr(os, "stat", stat)
 
 
 def next_migration(name: str, sql: str) -> Migration:

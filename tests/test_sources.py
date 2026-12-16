@@ -24,7 +24,7 @@ from karazhan._sources import (
 )
 from karazhan._tower import sources_to_dict
 from tests._git import commit, git
-from tests._towers import RUNNING_AS_ROOT
+from tests._towers import RUNNING_AS_ROOT, refuse_stat
 
 
 @pytest.fixture
@@ -399,6 +399,30 @@ def test_a_directory_that_cannot_be_listed_is_skipped_not_fatal(tmp_path: Path) 
     assert paths_of(scan.files) == ["ok.md"]
     [skipped] = scan.skipped
     assert (skipped.path, skipped.reason) == ("locked", "unreadable")
+
+
+def test_a_folder_that_cannot_be_examined_for_a_virtual_environment_mark_does_not_abort_the_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, {"locked/a.md": "", "ok.md": ""})
+    refuse_stat(monkeypatch, "pyvenv.cfg")  # Path.is_file raised on this on Python 3.11 to 3.13
+
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert (paths_of(scan.files), scan.skipped) == (["locked/a.md", "ok.md"], ())
+
+
+def test_a_link_to_a_file_that_cannot_be_examined_is_skipped_as_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, {"locked/a.md": "", "ok.md": ""})
+    link(tmp_path / "via.md", tmp_path / "locked" / "a.md")
+    refuse_stat(monkeypatch, "via.md")  # as when "locked" has no search bit for this user
+
+    scan = DirectorySource(tmp_path.resolve(), {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["locked/a.md", "ok.md"]
+    assert scan.skipped == (SkippedFile("via.md", "unreadable", "Permission denied"),)
 
 
 def test_a_file_link_inside_the_source_is_followed_and_one_that_leaves_it_is_skipped(

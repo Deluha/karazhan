@@ -215,12 +215,18 @@ class TreeMatcher:
             self._layers[directory] = above + tuple(file for file in found if file)
         return self._layers[directory]
 
+    def _is_virtual_environment(self, path: str) -> bool:
+        try:
+            return (self._root / path / VIRTUAL_ENVIRONMENT_MARK).is_file()
+        except OSError:  # a folder this user cannot enter: Path.is_file raises on some versions
+            return False
+
     def _decide(self, path: str, is_directory: bool) -> bool:
         directory, _, name = path.rpartition("/")
         if is_directory:
             if self._directories.verdict(name, True):
                 return True
-            if (self._root / path / VIRTUAL_ENVIRONMENT_MARK).is_file():
+            if self._is_virtual_environment(path):
                 return True
         elif self._files.verdict(name, False):
             return True

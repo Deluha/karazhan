@@ -107,6 +107,20 @@ def _file(root: Path, path: str) -> SourceFile | SkippedFile:
     return SourceFile(path, info.st_size, info.st_mtime_ns, root)
 
 
+def _is_file(entry: os.DirEntry[str]) -> bool:
+    """Whether a listed entry is a regular file or a link to one; a broken link is neither.
+
+    Raises ``OSError`` for a link whose target cannot be examined, say one into a folder this user
+    cannot enter. ``DirEntry.is_file`` would do the same, but through no call a test can reach.
+    """
+    if not entry.is_symlink():
+        return entry.is_file(follow_symlinks=False)
+    try:
+        return stat.S_ISREG(os.stat(entry.path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 class DirectorySource:
     """Every file below a folder that the ignore rules leave in."""
 
@@ -146,9 +160,14 @@ class DirectorySource:
                         ignored += 1
                     else:
                         pending.append(path)
-                elif (
-                    entry.is_file()
-                ):  # a regular file, or a link to one; a link to a directory is not
+                else:
+                    try:
+                        regular = _is_file(entry)
+                    except OSError as error:
+                        skipped.append(SkippedFile(path, UNREADABLE, reason(error)))
+                        continue
+                    if not regular:
+                        continue
                     if matcher.excludes(path, False):
                         ignored += 1
                         continue

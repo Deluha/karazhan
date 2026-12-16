@@ -32,7 +32,7 @@ from karazhan._parsers.markdown import MarkdownParser
 from karazhan._sources import SourceFile
 from karazhan._tower import Layout
 from tests._git import commit, git
-from tests._towers import RUNNING_AS_ROOT, SCHEMA, old_tower, writing
+from tests._towers import RUNNING_AS_ROOT, SCHEMA, old_tower, refuse_stat, writing
 
 SECTIONS = "## Alpha\n\nalpha text\n\n## Beta\n\nbeta text\n\n## Gamma\n\ngamma text\n"
 LONG_AGO = 1_000_000_000 * 10**9  # a modification time far from any sync: its stat is trusted
@@ -1299,6 +1299,23 @@ def test_an_unreadable_file_is_one_clean_line_and_the_exit_is_0(
 
     one_line(result, "karazhan: skipped docs/locked.md: Permission denied")
     assert result.stdout.splitlines()[1].split()[:7] == ["docs", "1", "0", "0", "0", "0", "1"]
+
+
+def test_a_link_that_cannot_be_examined_is_one_clean_line_and_the_exit_is_0(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_source(home, "docs", {"a.md": "# A\n", "locked/b.md": "# B\n"})
+    try:
+        (root / "via.md").symlink_to(root / "locked" / "b.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot create symbolic links")
+    refuse_stat(monkeypatch, "via.md")
+    refuse_stat(monkeypatch, "pyvenv.cfg")  # the check of "locked" for a virtual environment
+
+    result = run("sync")
+
+    one_line(result, "karazhan: skipped docs/via.md: Permission denied")
+    assert result.stdout.splitlines()[1].split()[:7] == ["docs", "2", "0", "0", "0", "0", "1"]
 
 
 def test_a_binary_file_is_one_clean_line_and_the_exit_is_0(home: Path) -> None:
