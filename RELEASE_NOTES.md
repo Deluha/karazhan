@@ -66,10 +66,13 @@ while the version is 0.x, a minor release may break a public item, and the entry
   in document order, and leaves out the site's `<header>`, `<footer>`, `<nav>` and `<aside>` between
   them, with any article inside them; one with neither reads the body. An article's own header and
   footer are kept. A `<nav>`, `<aside>`, `<header>` or `<footer>` that is never closed is read as
-  content, with the elements of its name after it, since the rest of the page is inside it; a `<head>`
-  never closed ends at the first tag that cannot be in a head. A page with no text left, because its
-  `<main>` or `<article>` is empty, is read from its body; one whose text is all in its furniture is read
-  with the furniture kept.
+  content, with the elements of its name after it, since the rest of the page is inside it; the page is
+  still read from the `<main>`, `<article>` or body its first reading chose, so the articles inside it
+  are not taken for the page. A `<head>` never closed ends at the first tag that cannot be in a head,
+  not counting those inside its `<noscript>` or `<template>`. A page with no text left, because its
+  `<main>` or `<article>` is empty, is read from its body; failing that, with its header and footer
+  kept; and one whose text is all in its furniture is read with all of it kept, its `<nav>` and
+  `<aside>` last.
 - The built-in exclusions (dependency and build directories, `.env`, key and certificate files) match
   without regard to case, so `.ENV`, `ID_RSA`, `SERVER.PEM` and `Node_Modules/` are left out on every
   platform; the rules of a `.gitignore` or `.karazhanignore` file stay case-sensitive.

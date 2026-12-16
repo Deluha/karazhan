@@ -1,5 +1,6 @@
 """Hypothesis generators of documents in each parser syntax, shared by two test files."""
 
+import re
 import string
 
 from hypothesis import strategies as st
@@ -80,6 +81,72 @@ MINIFIED_HTML_ELEMENTS = st.one_of(
     ),
     SENTENCE.map(lambda s: f"<pre>{s}</pre>"),
     st.tuples(WORD, WORD).map(lambda t: f"<table><tr><td>{t[0]}</td><td>{t[1]}</td></tr></table>"),
+)
+# Pages that may be torn: end tags left out or wrong, furniture never closed, a head left open.
+MALFORMED_TAGS = [
+    "div", "p", "main", "article", "section", "nav", "aside", "header", "footer", "h1", "h2",
+    "ul", "li", "pre", "table", "tr", "td", "script", "title", "span", "noscript", "template",
+    "style",
+]  # fmt: skip
+# Each word is numbered, so a word lost from a page is told from another one that remains.
+WORDS_IN_HTML = re.compile(r"w\d+")
+_HTML_WORD = st.integers(0, 10**6).map(lambda n: f"w{n}")
+_HTML_LEAF = st.one_of(
+    _HTML_WORD,
+    st.tuples(_HTML_WORD, _HTML_WORD).map(" &amp; ".join),
+    st.just("\n"),
+    st.just("<br>"),
+)
+# None closes an element rightly; "" leaves it open; a tag name closes another element instead.
+_HTML_CLOSING = st.one_of(*[st.none()] * 6, *[st.just("")] * 3, st.sampled_from(MALFORMED_TAGS))
+# The page's furniture is torn more often than the rest, as a reader of it must meet.
+_FURNITURE_TAGS = ["nav", "aside", "header", "footer", "article", "main"]
+
+
+def _torn(tag: str, inner: list[str], closing: str | None) -> str:
+    end = f"</{tag if closing is None else closing}>" if closing != "" else ""
+    return f"<{tag}>{''.join(inner)}{end}"
+
+
+def _torn_element(children: st.SearchStrategy[str]) -> st.SearchStrategy[str]:
+    return st.tuples(
+        st.sampled_from(MALFORMED_TAGS + _FURNITURE_TAGS * 2),
+        st.lists(children, max_size=3),
+        _HTML_CLOSING,
+    ).map(lambda t: _torn(*t))
+
+
+# A run of pieces where the furniture is opened and often never closed, so what follows lies in it.
+_HTML_PIECE = st.one_of(
+    _HTML_WORD.map(lambda w: f"<p>{w}</p>"),
+    _HTML_WORD.map(lambda w: f"<h1>{w}</h1>"),
+    st.tuples(st.sampled_from(["article", "main", "div"]), _HTML_WORD).map(
+        lambda t: f"<{t[0]}><p>{t[1]}</p></{t[0]}>"
+    ),
+    st.tuples(st.sampled_from(_FURNITURE_TAGS[:4]), _HTML_WORD).map(
+        lambda t: f"<{t[0]}>{t[1]}</{t[0]}>"
+    ),
+    st.sampled_from([*_FURNITURE_TAGS[:4], "article"]).map(lambda t: f"<{t}>"),
+)
+_HTML_RUN = st.lists(_HTML_PIECE, max_size=8).map("".join)
+
+MALFORMED_HTML = st.tuples(
+    st.sampled_from(
+        [
+            "",
+            "<head><title>T</title></head>",
+            "<head><meta charset=utf-8><title>T</title>",
+            "<head><title>T</title><noscript><img src=x></noscript></head>",
+        ]
+    ),
+    st.one_of(st.recursive(_HTML_LEAF, _torn_element, max_leaves=12), _HTML_RUN),
+    st.sampled_from(["body", "html", "bare"]),
+).map(
+    lambda t: {
+        "body": f"<html>{t[0]}<body>{t[1]}</body></html>",
+        "html": f"<html>{t[0]}{t[1]}</html>",
+        "bare": t[0] + t[1],
+    }[t[2]]
 )
 PYTHON_ELEMENTS = st.one_of(
     SENTENCE.map(lambda s: "# " + s),

@@ -16,9 +16,11 @@ _PAGE_FURNITURE = frozenset({"header", "footer"})
 _FURNITURE = _DROPPED | _PAGE_FURNITURE
 # The furniture that may be read as content when it is never closed; a script or a template that
 # is never closed holds no page, and its text is never prose.
-_CHROME = frozenset({"nav", "aside"}) | _PAGE_FURNITURE
+_CHROME = _FURNITURE - _RAW
 # The only start tags a head holds; any other one ends it, as in the HTML tree builder.
 _HEAD_TAGS = frozenset({"meta", "link", "title", "style", "script", "base", "noscript", "template"})
+# These hold markup of their own inside a head, which does not end it.
+_HEAD_HOLDERS = frozenset({"noscript", "template"})
 _HEADINGS = {f"h{level}": level for level in range(1, 7)}
 # The tags of these end the text before them, and the next text starts a new paragraph.
 _BLOCKS = frozenset(
@@ -29,6 +31,7 @@ _BLOCKS = frozenset(
 )  # fmt: skip
 # The first of these the page has is read: its one ``main``, else every top-level ``article``.
 _ROOTS = ("main", "article", "body")
+_BODY = ("body",)
 
 
 def _collapse(text: str) -> str:
@@ -49,6 +52,7 @@ class _Furniture:
         self.tag: str | None = None
         self.ordinal = 0
         self._depth = 0
+        self._holders = 0  # the noscript and template elements open inside a head
         self._kept = kept
         self._counts: Counter[str] = Counter()
 
@@ -60,13 +64,12 @@ class _Furniture:
     def holds(self, tag: str, *, starting: bool, furniture: bool) -> bool:
         """True when the event lies inside the element, or opens it (``furniture`` says it may)."""
         ordinal = 0
-        if starting:
-            if self.tag == "head" and tag not in _HEAD_TAGS:
-                self.tag = None  # a head that is never closed ends at the first tag not of a head
-            if tag in _CHROME:
-                ordinal = self._counts[tag]
-                self._counts[tag] += 1
-                furniture = furniture and ordinal < self._kept.get(tag, ordinal + 1)
+        if self.tag == "head":
+            self._in_head(tag, starting=starting)
+        if starting and tag in _CHROME:
+            ordinal = self._counts[tag]
+            self._counts[tag] += 1
+            furniture = furniture and ordinal < self._kept.get(tag, ordinal + 1)
         if self.tag is not None:
             if tag == self.tag:
                 self._depth += 1 if starting else -1
@@ -77,8 +80,16 @@ class _Furniture:
             self.tag = tag
             self.ordinal = ordinal
             self._depth = 1
+            self._holders = 0
             return True
         return False
+
+    def _in_head(self, tag: str, *, starting: bool) -> None:
+        """Follow a head's own markup: a head never closed ends at the first tag not of a head."""
+        if tag in _HEAD_HOLDERS:
+            self._holders = max(self._holders + (1 if starting else -1), 0)
+        elif starting and not self._holders and tag not in _HEAD_TAGS:
+            self.tag = None
 
 
 class _Tags(HTMLParser):
@@ -335,18 +346,31 @@ class HtmlParser:
     def parse(self, text: str, path: str) -> ParsedDocument:
         # A well-formed page never ends inside its chrome. One that does (an ``<aside>`` or a
         # ``<nav>`` never closed) holds the rest of the page in it, so the page is read again with
-        # that element, and the ones of its name after it, as content; each read adds one name.
+        # that element, and the ones of its name after it, as content; each read adds one name. A
+        # first read that has text keeps its root in every re-read, so the teasers of a kept
+        # element do not replace the page; an empty one lets the re-reads choose.
         kept: dict[str, int] = {}
-        extractor = _read(text, _FURNITURE, kept)
+        root = _root_of(text, _FURNITURE, kept, _ROOTS)
+        extractor = _read(text, _FURNITURE, kept, root)
+        choose = not extractor.blocks
         while (still_open := extractor.open_chrome) and still_open[0] not in kept:
             kept[still_open[0]] = still_open[1]
-            extractor = _read(text, _FURNITURE, kept)
+            if choose:
+                root = _root_of(text, _FURNITURE, kept, _ROOTS)
+            extractor = _read(text, _FURNITURE, kept, root)
         # A page that has text is never empty: its body is read without its root (an empty
-        # ``<main>`` hides the rest), then with its furniture kept, as chosen and by the body.
-        for furniture, body_only in ((_FURNITURE, True), (_RAW, False), (_RAW, True)):
+        # ``<main>`` hides the rest), then with its header and footer kept, then with all its
+        # furniture kept, each as chosen and then by the body; the menus come last.
+        for furniture, roots in (
+            (_FURNITURE, _BODY),
+            (_DROPPED, _ROOTS),
+            (_DROPPED, _BODY),
+            (_RAW, _ROOTS),
+            (_RAW, _BODY),
+        ):
             if extractor.blocks:
                 break
-            extractor = _read(text, furniture, kept, body_only=body_only)
+            extractor = _read(text, furniture, kept, _root_of(text, furniture, kept, roots))
         blocks = tuple(extractor.blocks)
         title = extractor.title or next(
             (b.text for b in blocks if b.kind == "heading" and b.level == 1), stem(path)
@@ -354,17 +378,21 @@ class HtmlParser:
         return ParsedDocument(title, blocks)
 
 
-def _read(
-    text: str, furniture: frozenset[str], kept: Mapping[str, int], *, body_only: bool = False
-) -> _Extractor:
-    """Read the page once, leaving out ``furniture``; the root is the body when ``body_only``."""
+def _root_of(
+    text: str, furniture: frozenset[str], kept: Mapping[str, int], roots: tuple[str, ...]
+) -> str | None:
+    """The first of ``roots`` the page has outside ``furniture``, if any."""
     tags = _Tags(furniture, kept)
     tags.feed(text)
     tags.close()
-    roots = ("body",) if body_only else _ROOTS
-    extractor = _Extractor(
-        text, next((tag for tag in roots if tag in tags.seen), None), furniture, kept
-    )
+    return next((tag for tag in roots if tag in tags.seen), None)
+
+
+def _read(
+    text: str, furniture: frozenset[str], kept: Mapping[str, int], root: str | None
+) -> _Extractor:
+    """Read the page once without ``furniture``, from ``root`` (all of it when None)."""
+    extractor = _Extractor(text, root, furniture, kept)
     extractor.feed(text)
     extractor.finish()
     return extractor
