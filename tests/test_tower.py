@@ -1,0 +1,919 @@
+"""The tower: its layout, discovery and configuration, and the Python API."""
+
+import dataclasses
+import json
+import re
+import sqlite3  # noqa: TID251 - plants rows and a second connection the store would not make
+import stat
+import sys
+import tomllib
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+import karazhan
+from karazhan import (
+    DoctorCheck,
+    DoctorReport,
+    ExportResult,
+    KarazhanError,
+    MigrateResult,
+    Status,
+    Tower,
+    TowerBusyError,
+    TowerNeedsMigrationError,
+    TowerNotFoundError,
+    _moroes,
+)
+from karazhan._errors import ConfigError, TowerExistsError
+from karazhan._tower import (
+    CONFIG_TEMPLATE,
+    GITIGNORE,
+    CreateResult,
+    Layout,
+    create_layout,
+    find_layout,
+    load_config,
+)
+from tests._towers import FIXTURES, add_next_migration, fresh_tower, old_tower, writing
+
+
+def make_tower(root: Path) -> Layout:
+    """A directory that find_layout accepts as a tower; the store is not under test here."""
+    layout = Layout(root.resolve())
+    layout.directory.mkdir(parents=True)
+    layout.database.touch()
+    return layout
+
+
+def test_a_tower_is_laid_out_in_the_given_directory(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+
+    assert layout.root == tmp_path.resolve()
+    assert layout.directory == tmp_path.resolve() / ".karazhan"
+    assert layout.database == layout.directory / "tower.db"
+    assert layout.gitignore.read_text(encoding="utf-8") == GITIGNORE
+    assert layout.config.read_text(encoding="utf-8") == CONFIG_TEMPLATE
+
+
+def test_the_gitignore_keeps_the_tower_out_of_a_repository(tmp_path: Path) -> None:
+    lines = create_layout(tmp_path, {}).gitignore.read_text(encoding="utf-8").splitlines()
+
+    assert lines[0].startswith("#")
+    assert lines[1:] == ["*"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files inherit the folder's ACLs")
+def test_the_directory_is_readable_by_its_owner_only(tmp_path: Path) -> None:
+    directory = create_layout(tmp_path, {}).directory
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files inherit the folder's ACLs")
+def test_an_existing_directory_is_made_private_too(tmp_path: Path) -> None:
+    (tmp_path / ".karazhan").mkdir(mode=0o755)
+    (tmp_path / ".karazhan").chmod(0o755)
+
+    create_layout(tmp_path, {})
+
+    assert stat.S_IMODE((tmp_path / ".karazhan").stat().st_mode) == 0o700
+
+
+def test_a_directory_that_does_not_exist_yet_is_created(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path / "new" / "notes", {})
+
+    assert layout.config.is_file()
+
+
+def test_the_default_directory_is_the_current_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert create_layout(None, {}).root == tmp_path.resolve()
+
+
+def test_the_environment_names_the_directory_when_no_path_is_given(tmp_path: Path) -> None:
+    named, other = tmp_path / "named", tmp_path / "other"
+    named.mkdir()
+    other.mkdir()
+
+    assert create_layout(None, {"KARAZHAN_TOWER": str(named)}).root == named.resolve()
+    assert create_layout(other, {"KARAZHAN_TOWER": str(named)}).root == other.resolve()
+
+
+def test_a_second_tower_is_refused(tmp_path: Path) -> None:
+    make_tower(tmp_path)
+
+    with pytest.raises(TowerExistsError, match=r"a tower already exists in .*\.karazhan"):
+        create_layout(tmp_path, {})
+
+
+def test_a_file_written_before_init_is_kept(tmp_path: Path) -> None:
+    (tmp_path / ".karazhan").mkdir()
+    (tmp_path / ".karazhan" / "config.toml").write_text('[store]\njournal_mode = "wal"\n')
+
+    layout = create_layout(tmp_path, {})
+
+    assert load_config(layout, {}).journal_mode == "wal"
+
+
+def test_the_nearest_tower_above_the_current_directory_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_tower(tmp_path)
+    nested = tmp_path / "notes" / "2026"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+
+    assert find_layout(None, {}).root == tmp_path.resolve()
+
+
+def test_the_nearest_of_two_towers_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    make_tower(tmp_path)
+    inner = make_tower(tmp_path / "project")
+    monkeypatch.chdir(inner.root)
+
+    assert find_layout(None, {}).root == inner.root
+
+
+def test_a_directory_without_a_database_is_not_a_tower(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".karazhan").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(TowerNotFoundError, match=r'in .* or its parents; run "karazhan init"'):
+        find_layout(None, {})
+
+
+def test_the_flag_beats_the_environment_beats_the_walk_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    above = make_tower(tmp_path / "above")
+    flagged = make_tower(tmp_path / "flagged")
+    environment = make_tower(tmp_path / "environment")
+    monkeypatch.chdir(above.root)
+
+    assert find_layout(flagged.root, {"KARAZHAN_TOWER": str(environment.root)}) == flagged
+    assert find_layout(None, {"KARAZHAN_TOWER": str(environment.root)}) == environment
+    assert find_layout(None, {"KARAZHAN_TOWER": ""}) == above
+
+
+def test_a_named_directory_is_not_searched_upwards(tmp_path: Path) -> None:
+    make_tower(tmp_path)
+    (tmp_path / "below").mkdir()
+
+    with pytest.raises(TowerNotFoundError, match=r"tower not found in .*below; run"):
+        find_layout(tmp_path / "below", {})
+
+
+def test_the_template_is_the_default_configuration(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+
+    assert tomllib.loads(CONFIG_TEMPLATE) == {"store": {"journal_mode": "auto"}}
+    assert load_config(layout, {}).journal_mode == "auto"
+
+
+def test_without_a_file_the_default_applies(tmp_path: Path) -> None:
+    assert load_config(Layout(tmp_path), {}).journal_mode == "auto"
+
+
+def test_the_file_beats_the_default_and_the_environment_beats_the_file(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text('[store]\njournal_mode = "delete"\n', encoding="utf-8")
+
+    assert load_config(layout, {}).journal_mode == "delete"
+    assert load_config(layout, {"KARAZHAN_JOURNAL_MODE": "wal"}).journal_mode == "wal"
+    assert load_config(layout, {"KARAZHAN_JOURNAL_MODE": ""}).journal_mode == "delete"
+
+
+def test_an_empty_file_or_table_means_the_default(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+
+    for text in ("", "[store]\n"):
+        layout.config.write_text(text, encoding="utf-8")
+        assert load_config(layout, {}).journal_mode == "auto"
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("[store]\nsize = 3\n", "store.size"),
+        ('[index]\nmode = "x"\n', "index"),
+        ('journal_mode = "wal"\n', "journal_mode"),
+    ],
+)
+def test_an_unknown_key_is_an_error(tmp_path: Path, text: str, key: str) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=f"unknown configuration key '{key}' in .*config.toml"):
+        load_config(layout, {})
+
+
+def test_a_bad_file_is_an_error_even_when_the_environment_overrides_it(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text("[store\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="not valid TOML"):
+        load_config(layout, {"KARAZHAN_JOURNAL_MODE": "wal"})
+
+
+def test_a_store_that_is_not_a_table_is_an_error(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text("store = 3\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="'store' must be a table"):
+        load_config(layout, {})
+
+
+def test_a_file_that_cannot_be_read_is_an_error(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_bytes(b"\xff\xfe")
+
+    with pytest.raises(ConfigError, match=r"cannot read .*config.toml"):
+        load_config(layout, {})
+
+
+@pytest.mark.parametrize("value", ["fast", "WAL", ""])
+def test_an_unknown_journal_mode_in_the_file_is_an_error(tmp_path: Path, value: str) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text(f'[store]\njournal_mode = "{value}"\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=r"journal_mode in .* is .*; use one of"):
+        load_config(layout, {})
+
+
+def test_an_unknown_journal_mode_in_the_environment_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="KARAZHAN_JOURNAL_MODE is 'fast'; use one of"):
+        load_config(Layout(tmp_path), {"KARAZHAN_JOURNAL_MODE": "fast"})
+
+
+# The Python API: the Tower class and its results.
+
+
+def check_named(report: DoctorReport, name: str) -> DoctorCheck:
+    [check] = [check for check in report.checks if check.name == name]
+    return check
+
+
+def checks_of(report: DoctorReport) -> dict[str, str]:
+    return {check.name: check.status for check in report.checks}
+
+
+def test_the_public_names_are_the_ones_the_facade_lists() -> None:
+    assert set(karazhan.__all__) == {
+        "DoctorCheck",
+        "DoctorReport",
+        "ExportResult",
+        "KarazhanError",
+        "MigrateResult",
+        "Status",
+        "Tower",
+        "TowerBusyError",
+        "TowerNeedsMigrationError",
+        "TowerNotFoundError",
+        "__version__",
+    }
+    assert all(hasattr(karazhan, name) for name in karazhan.__all__)
+    assert issubclass(TowerNeedsMigrationError, KarazhanError)
+
+
+def test_a_tower_is_created_then_opened_from_a_directory_below_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Tower.create(tmp_path) as created:
+        assert created.path == tmp_path.resolve() / ".karazhan" / "tower.db"
+    (tmp_path / "notes").mkdir()
+    monkeypatch.chdir(tmp_path / "notes")
+
+    with Tower.open() as opened:
+        assert opened.path == created.path
+
+
+def test_a_tower_is_created_in_the_current_directory_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    with Tower.create() as tower:
+        assert tower.path.parent.parent == tmp_path.resolve()
+
+
+def test_the_environment_names_the_tower_when_no_path_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Tower.create(tmp_path / "named").close()
+    monkeypatch.setenv("KARAZHAN_TOWER", str(tmp_path / "named"))
+
+    with Tower.open() as tower:
+        assert tower.path.parent.parent == (tmp_path / "named").resolve()
+
+
+def test_a_second_tower_and_a_missing_one_are_errors(tmp_path: Path) -> None:
+    Tower.create(tmp_path).close()
+
+    with pytest.raises(TowerExistsError):
+        Tower.create(tmp_path)
+    with pytest.raises(TowerNotFoundError):
+        Tower.open(tmp_path / "elsewhere")
+
+
+def test_an_environment_journal_mode_is_used_by_a_new_tower(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+
+    with (
+        Tower.create(tmp_path),
+        closing(sqlite3.connect(tmp_path / ".karazhan" / "tower.db")) as raw,
+    ):
+        assert raw.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+
+
+def test_the_status_of_a_new_tower(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        status = tower.status()
+
+    assert isinstance(status, Status)
+    assert status.tower == tower.path
+    assert (status.tower_schema_version, status.sources, status.documents) == (1, 0, 0)
+    assert status.passages == status.stale_documents == 0
+    assert status.size_bytes >= tower.path.stat().st_size > 0
+    assert status.fingerprint == {
+        "parsers": {},
+        "chunker": None,
+        "tokenizer": None,
+        "redaction": None,
+        "embedding": None,
+    }
+    assert status.to_dict() == {
+        "schema_version": 1,
+        "tower": str(tower.path),
+        "tower_schema_version": 1,
+        "size_bytes": status.size_bytes,
+        "sources": 0,
+        "documents": 0,
+        "passages": 0,
+        "fingerprint": status.fingerprint,
+        "stale_documents": 0,
+    }
+    json.dumps(status.to_dict())
+
+
+def test_the_size_counts_the_log_of_a_tower_in_use(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower, closing(sqlite3.connect(tower.path)) as raw:
+        raw.execute("PRAGMA wal_autocheckpoint = 0")
+        raw.execute("UPDATE meta SET value = 'x' WHERE key = 'created_by'")
+        raw.commit()
+        log = tower.path.with_name("tower.db-wal")
+
+        assert tower.status().size_bytes == tower.path.stat().st_size + log.stat().st_size
+
+
+def test_a_result_cannot_be_changed(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        status = tower.status()
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        status.sources = 3  # type: ignore[misc]
+
+
+def test_a_doctor_report_of_a_sound_tower(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
+    with Tower.create(tmp_path) as tower:
+        report = tower.doctor()
+
+    assert [check.name for check in report.checks] == [
+        "sqlite",
+        "schema",
+        "integrity",
+        "orphans",
+        "meta",
+        "journal",
+        "permissions",
+        "location",
+    ]
+    assert report.ok
+    assert checks_of(report) == {
+        "sqlite": "ok",
+        "schema": "ok",
+        "integrity": "ok",
+        "orphans": "ok",
+        "meta": "ok",
+        "journal": "ok",
+        "permissions": "skip" if sys.platform == "win32" else "ok",
+        "location": "skip" if sys.platform == "darwin" else "ok",
+    }
+    assert "with FTS5 (minimum 3.37.2)" in check_named(report, "sqlite").detail
+    document = report.to_dict()
+    assert document["schema_version"] == 1
+    assert document["ok"] is True
+    assert document["checks"] == [
+        {"name": c.name, "status": c.status, "detail": c.detail} for c in report.checks
+    ]
+    assert "ENABLE_FTS5" in document["sqlite_compile_options"]  # type: ignore[operator]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files inherit the folder's ACLs")
+def test_a_tower_others_can_read_is_a_warning_not_a_failure(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        tower.path.chmod(0o644)
+
+        report = tower.doctor()
+
+    assert checks_of(report)["permissions"] == "warn"
+    assert check_named(report, "permissions").detail == f"{tower.path} has mode 0o644"
+    assert report.ok
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files inherit the folder's ACLs")
+def test_a_tower_directory_others_can_search_is_a_warning_too(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        tower.path.parent.chmod(0o755)
+
+        report = tower.doctor()
+
+    assert checks_of(report)["permissions"] == "warn"
+    assert check_named(report, "permissions").detail == f"{tower.path.parent} has mode 0o755"
+    assert report.ok
+
+
+def test_permissions_are_not_checked_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Tower.create(tmp_path) as tower:
+        monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        check = check_named(tower.doctor(), "permissions")
+
+    assert (check.name, check.status, check.detail) == (
+        "permissions",
+        "skip",
+        "not checked on Windows",
+    )
+
+
+@pytest.mark.parametrize(("journal", "wal"), [("wal", "on, which"), ("delete", "off")])
+def test_a_network_file_system_is_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal: str, wal: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: "nfs")
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", journal)
+    with Tower.create(tmp_path) as tower:
+        report = tower.doctor()
+
+    location = check_named(report, "location")
+    assert location.status == "warn"
+    assert f"is a network file system (nfs); write-ahead logging is {wal}" in location.detail
+    assert report.ok
+
+
+def test_the_location_is_not_checked_on_macos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Tower.create(tmp_path) as tower:
+        monkeypatch.setattr(sys, "platform", "darwin")
+
+        check = check_named(tower.doctor(), "location")
+
+    assert (check.status, check.detail) == ("skip", "not checked on macOS")
+
+
+def test_a_row_without_a_parent_fails_the_doctor(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower, closing(sqlite3.connect(tower.path)) as raw:
+        raw.execute(
+            "INSERT INTO documents VALUES (2, 99, 'y.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
+        )
+        raw.commit()
+
+        report = tower.doctor()
+
+    assert checks_of(report)["orphans"] == "fail"
+    assert check_named(report, "orphans").detail == "foreign_key_check: 1 rows with no parent"
+    assert not report.ok
+    assert report.to_dict()["ok"] is False
+
+
+def test_a_damaged_tower_fails_the_integrity_check_and_skips_the_orphan_scan(
+    tmp_path: Path,
+) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
+    data = bytearray(layout.database.read_bytes())
+    data[7 * 1024 : 7 * 1024 + 16] = b"\xff" * 16  # the passages table's page
+    layout.database.write_bytes(bytes(data))
+
+    with Tower.open(tmp_path) as tower:
+        report = tower.doctor()
+
+    assert checks_of(report)["integrity"] == "fail"
+    assert check_named(report, "integrity").detail.startswith("integrity_check: ")
+    assert checks_of(report)["orphans"] == "skip"
+    assert not report.ok
+
+
+def test_an_export_is_a_tower_and_the_source_keeps_going(tmp_path: Path) -> None:
+    destination = tmp_path / "copy" / "notes.db"
+    destination.parent.mkdir()
+    with Tower.create(tmp_path / "source") as tower:
+        result = tower.export(destination)
+
+        assert tower.status().tower_schema_version == 1
+
+    assert isinstance(result, ExportResult)
+    assert result.path == destination
+    assert result.size_bytes == destination.stat().st_size > 0
+    assert result.to_dict() == {
+        "schema_version": 1,
+        "path": str(destination),
+        "size_bytes": result.size_bytes,
+    }
+    other = create_layout(tmp_path / "other", {})
+    destination.replace(other.database)
+    with Tower.open(tmp_path / "other") as copy:
+        assert copy.status().tower_schema_version == 1
+
+
+def test_an_export_does_not_overwrite(tmp_path: Path) -> None:
+    taken = tmp_path / "taken.db"
+    taken.write_text("precious")
+
+    with Tower.create(tmp_path / "source") as tower, pytest.raises(KarazhanError, match="exists"):
+        tower.export(taken)
+
+    assert taken.read_text() == "precious"
+
+
+def test_a_second_writer_is_told_to_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
+    add_next_migration(monkeypatch)
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with Tower.open(tmp_path) as tower:
+        with (
+            writing(layout, "auto"),
+            pytest.raises(TowerBusyError, match="another process is using this tower"),
+        ):
+            tower.migrate()
+
+        assert tower.migrate().to_version == 2
+
+
+def test_an_export_does_not_wait_for_a_writer(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+    destination = tmp_path / "x.db"
+
+    with Tower.open(tmp_path) as tower, writing(layout, "wal") as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("UPDATE meta SET value = 'uncommitted' WHERE key = 'created_by'")
+
+        assert tower.export(destination).size_bytes > 0
+        writer.execute("ROLLBACK")
+
+    assert destination.is_file()
+
+
+def test_an_export_changes_nothing_in_the_tower(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
+        raw.commit()
+    before = layout.database.read_bytes()
+
+    with Tower.open(tmp_path) as tower:
+        tower.export(tmp_path / "x.db")
+
+    assert layout.database.read_bytes() == before
+
+
+def test_a_closed_tower_raises_a_clear_error(tmp_path: Path) -> None:
+    tower = Tower.create(tmp_path)
+    tower.close()
+    tower.close()
+
+    for call in (tower.status, tower.doctor, tower.migrate, lambda: tower.export(tmp_path / "x")):
+        with pytest.raises(KarazhanError, match="is closed"):
+            call()
+
+
+def test_a_tower_that_is_current_is_not_migrated(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        result = tower.migrate()
+
+    assert isinstance(result, MigrateResult)
+    assert (result.from_version, result.to_version, result.backup) == (1, 1, None)
+    assert result.to_dict() == {
+        "schema_version": 1,
+        "tower": str(tower.path),
+        "from_version": 1,
+        "to_version": 1,
+        "backup": None,
+        "journal_switch": None,
+    }
+    assert not (tmp_path / ".karazhan" / "backups").exists()
+
+
+def test_an_older_tower_opens_and_only_migrates_until_it_is_migrated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
+    add_next_migration(monkeypatch)
+
+    with Tower.open(tmp_path) as tower:
+        for call in (tower.status, tower.doctor, lambda: tower.export(tmp_path / "x.db")):
+            with pytest.raises(TowerNeedsMigrationError, match='"karazhan migrate"'):
+                call()
+        result = tower.migrate()
+        assert tower.status().tower_schema_version == 2
+
+    assert (result.from_version, result.to_version) == (1, 2)
+    assert result.backup is not None
+    assert result.backup.is_file()
+    assert result.to_dict()["backup"] == str(result.backup)
+
+
+# Switching the journal mode of a tower that is open elsewhere.
+
+
+def mode_of(layout: Layout) -> str:
+    with closing(sqlite3.connect(layout.database)) as raw:
+        return str(raw.execute("PRAGMA journal_mode").fetchone()[0])
+
+
+def test_an_explicit_delete_mode_switches_a_wal_tower_on_the_towers_own_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(tmp_path, monkeypatch, "wal")
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+
+    with Tower.open(tmp_path) as tower:
+        assert tower.migrate().to_version == 2
+
+    assert mode_of(layout) == "delete"
+
+
+def test_an_explicit_mode_that_another_process_prevents_is_a_busy_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(tmp_path, monkeypatch, "wal")
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with closing(sqlite3.connect(layout.database)) as other, Tower.open(tmp_path) as tower:
+        other.execute("SELECT count(*) FROM meta").fetchall()  # another process, reading
+
+        with pytest.raises(TowerBusyError, match="cannot switch the tower to journal_mode delete"):
+            tower.migrate()
+        assert tower.path.exists()
+
+    assert mode_of(layout) == "wal"
+    assert not layout.backups.exists()
+
+
+def test_auto_keeps_the_mode_and_warns_when_another_process_prevents_a_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    layout = old_tower(tmp_path, monkeypatch, "wal")
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: "nfs")
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with closing(sqlite3.connect(layout.database)) as other, Tower.open(tmp_path) as tower:
+        other.execute("SELECT count(*) FROM meta").fetchall()
+        result = tower.migrate()
+
+    assert result.to_version == 2
+    assert mode_of(layout) == "wal"
+    assert [record.getMessage() for record in caplog.records] == [
+        "the tower stays in wal mode: another process has it open"
+    ]
+
+
+def test_a_migrated_tower_still_has_its_meta_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_tower(tmp_path, monkeypatch)
+
+    with Tower.open(tmp_path) as tower:
+        tower.migrate()
+        status = tower.status()
+
+    assert status.tower_schema_version == 2
+    with closing(sqlite3.connect(tower.path)) as raw:
+        keys = {row[0] for row in raw.execute("SELECT key FROM meta")}
+    assert keys == {"created_at", "created_by", "last_written_by", "fingerprint"}
+
+
+def test_the_creation_result_is_the_init_document(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        result = CreateResult(tower.path)
+
+    assert result.to_dict() == {"schema_version": 1, "tower": str(tower.path)}
+
+
+def test_a_changed_journal_mode_reaches_an_existing_tower_through_migrate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
+    with Tower.create(tmp_path) as created:
+        created.path.parent.joinpath("config.toml").write_text(
+            '[store]\njournal_mode = "delete"\n', encoding="utf-8"
+        )
+
+    with Tower.open(tmp_path) as tower:
+        warned = tower.doctor()
+        migrated = tower.migrate()
+        after = tower.doctor()
+        again = tower.migrate()
+
+    assert check_named(warned, "journal").status == "warn"
+    assert check_named(warned, "journal").detail == (
+        'wal, but the configuration asks for delete; run "karazhan migrate" to switch'
+    )
+    assert warned.ok
+    assert (migrated.from_version, migrated.to_version, migrated.backup) == (1, 1, None)
+    assert migrated.journal_switch == ("wal", "delete")
+    assert migrated.to_dict()["journal_switch"] == {"from": "wal", "to": "delete"}
+    assert (check_named(after, "journal").status, check_named(after, "journal").detail) == (
+        "ok",
+        "delete",
+    )
+    assert again.journal_switch is None
+
+
+def test_auto_resolves_to_a_rollback_journal_on_a_network_file_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Tower.create(tmp_path) as tower:  # a local disk: write-ahead logging
+        monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: "nfs")
+
+        warned = tower.doctor()
+        migrated = tower.migrate()
+
+    assert check_named(warned, "journal").detail.startswith(
+        "wal, but the configuration asks for delete"
+    )
+    assert migrated.journal_switch == ("wal", "delete")
+
+
+def test_a_migrate_that_changes_nothing_writes_nothing(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
+        raw.commit()
+    layout.config.write_text('[store]\njournal_mode = "wal"\n', encoding="utf-8")
+
+    with Tower.open(tmp_path) as tower:
+        result = tower.migrate()
+
+    assert result.journal_switch is None
+    with closing(sqlite3.connect(layout.database)) as raw:
+        assert raw.execute("SELECT value FROM meta WHERE key = 'last_written_by'").fetchone() == (
+            "karazhan 0.0.1",
+        )
+
+
+# Damaged meta rows.
+
+
+def damage_meta(tower: Tower, statement: str) -> None:
+    with closing(sqlite3.connect(tower.path)) as raw:
+        raw.execute(statement)
+        raw.commit()
+
+
+@pytest.mark.parametrize(
+    ("statement", "detail"),
+    [
+        ("DELETE FROM meta WHERE key = 'fingerprint'", "no 'fingerprint' row"),
+        ("DELETE FROM meta WHERE key = 'created_at'", "no 'created_at' row"),
+        (
+            "UPDATE meta SET value = 'not json' WHERE key = 'fingerprint'",
+            "the 'fingerprint' row is damaged: Expecting value",
+        ),
+        (
+            "UPDATE meta SET value = '[1]' WHERE key = 'fingerprint'",
+            "the 'fingerprint' row is damaged: it is not a JSON object",
+        ),
+    ],
+)
+def test_a_damaged_meta_row_fails_the_doctor(tmp_path: Path, statement: str, detail: str) -> None:
+    with Tower.create(tmp_path) as tower:
+        damage_meta(tower, statement)
+
+        report = tower.doctor()
+
+    assert check_named(report, "meta").status == "fail"
+    assert detail in check_named(report, "meta").detail
+    assert not report.ok
+
+
+@pytest.mark.parametrize(
+    ("statement", "message"),
+    [
+        ("DELETE FROM meta WHERE key = 'fingerprint'", "has no 'fingerprint' row in meta"),
+        (
+            "UPDATE meta SET value = 'not json' WHERE key = 'fingerprint'",
+            "has a damaged 'fingerprint' row in meta: Expecting value",
+        ),
+        (
+            "UPDATE meta SET value = '3' WHERE key = 'fingerprint'",
+            "has a damaged 'fingerprint' row in meta: it is not a JSON object",
+        ),
+    ],
+)
+def test_a_damaged_fingerprint_is_an_error_naming_the_tower_not_a_crash(
+    tmp_path: Path, statement: str, message: str
+) -> None:
+    with Tower.create(tmp_path) as tower:
+        damage_meta(tower, statement)
+
+        with pytest.raises(KarazhanError, match=re.escape(message)) as failure:
+            tower.status()
+
+    assert str(tower.path) in str(failure.value)
+
+
+def test_the_meta_check_is_skipped_after_a_failed_integrity_check(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
+    data = bytearray(layout.database.read_bytes())
+    data[7 * 1024 : 7 * 1024 + 16] = b"\xff" * 16
+    layout.database.write_bytes(bytes(data))
+
+    with Tower.open(tmp_path) as tower:
+        report = tower.doctor()
+
+    assert (check_named(report, "meta").status, check_named(report, "orphans").status) == (
+        "skip",
+        "skip",
+    )
+
+
+# Under auto a rollback journal is accepted; "wal" is how a tower is moved into write-ahead logging.
+
+
+def test_auto_accepts_a_rollback_journal_and_migrate_leaves_it_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
+    layout = fresh_tower(tmp_path, "delete")
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
+        raw.commit()
+    before = layout.database.read_bytes()
+
+    with Tower.open(tmp_path) as tower:
+        report = tower.doctor()
+        result = tower.migrate()
+
+    assert (check_named(report, "journal").status, check_named(report, "journal").detail) == (
+        "ok",
+        'delete (write-ahead logging is not in use; journal_mode = "wal" turns it on)',
+    )
+    assert result.journal_switch is None
+    assert layout.database.read_bytes() == before
+
+
+def test_an_explicit_wal_moves_a_rollback_tower_into_write_ahead_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path, "delete")
+    layout.config.write_text('[store]\njournal_mode = "wal"\n', encoding="utf-8")
+
+    with Tower.open(tmp_path) as tower:
+        warned = check_named(tower.doctor(), "journal")
+        result = tower.migrate()
+        settled = check_named(tower.doctor(), "journal")
+
+    assert warned.status == "warn"
+    assert result.journal_switch == ("delete", "wal")
+    assert (settled.status, settled.detail) == ("ok", "wal")
+
+
+def test_a_missing_meta_table_fails_one_check_and_the_others_still_report(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        damage_meta(tower, "DROP TABLE meta")
+
+        report = tower.doctor()
+
+    assert (check_named(report, "meta").status, check_named(report, "meta").detail) == (
+        "fail",
+        "no meta table",
+    )
+    assert [check.name for check in report.checks][:4] == [
+        "sqlite",
+        "schema",
+        "integrity",
+        "orphans",
+    ]
+    assert check_named(report, "integrity").status == "ok"
+    assert len(report.checks) == 8
+    assert not report.ok

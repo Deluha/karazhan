@@ -1,0 +1,47 @@
+"""Moroes' and the tower's expected failures: typed errors the Opera renders as one line."""
+
+from pathlib import Path
+
+
+def reason(error: OSError) -> str:
+    """Why a file system call failed, in the words of the operating system."""
+    return error.strerror or str(error)
+
+
+class KarazhanError(Exception):
+    """Base of every failure Karazhan expects; the command line prints its message and exits 1."""
+
+
+class TowerNotFoundError(KarazhanError):
+    """No tower was found where one was looked for."""
+
+
+class TowerExistsError(KarazhanError):
+    """A tower already exists where one was to be created."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(f"a tower already exists in {directory}")
+
+
+class TowerBusyError(KarazhanError):
+    """Another process is using the tower."""
+
+
+class UnsupportedSQLiteError(KarazhanError):
+    """The SQLite library is older than Karazhan needs, or was built without FTS5."""
+
+
+class ConfigError(KarazhanError):
+    """The configuration file or an environment variable holds something not accepted."""
+
+
+class ForeignFileError(KarazhanError):
+    """A file where a tower should be is not a Karazhan tower."""
+
+
+class TowerTooNewError(KarazhanError):
+    """The tower was written by a newer Karazhan than this one."""
+
+
+class TowerNeedsMigrationError(KarazhanError):
+    """The tower's schema is older than this Karazhan's; ``karazhan migrate`` brings it up."""

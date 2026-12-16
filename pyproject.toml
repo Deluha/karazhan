@@ -28,7 +28,7 @@ classifiers = [
     "Topic :: Text Processing :: Indexing",
     "Typing :: Typed",
 ]
-dependencies = ["click>=8.1"]
+dependencies = ["click>=8.2"]
 
 [project.urls]
 Homepage = "https://github.com/Deluha/karazhan"
@@ -91,6 +91,8 @@ ban-relative-imports = "all"
 "urllib.request".msg = "Offline by default: no network call at import, index, search or test time."
 "requests".msg = "Offline by default: no network call at import, index, search or test time."
 "httpx".msg = "Offline by default: no network call at import, index, search or test time."
+"sqlite3".msg = "Moroes is the only writer (hard rule 5): every SQLite statement lives in src/karazhan/_moroes.py."
+"_sqlite3".msg = "Moroes is the only writer (hard rule 5): every SQLite statement lives in src/karazhan/_moroes.py."
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]

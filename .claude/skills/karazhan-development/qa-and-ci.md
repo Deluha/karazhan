@@ -38,7 +38,7 @@ false`; no `pull_request_target`; a downloaded tool pinned and checksum-verified
 
 - A new dependency, run-time or development, is an ask-first item: name it, its licence, its last release
   and why the standard library or a present dependency does not do.
-- Run-time dependencies take a lower bound only (`click>=8.1`) in `pyproject.toml`; `ci-tests-lowest`
+- Run-time dependencies take a lower bound only (`click>=8.2`) in `pyproject.toml`; `ci-tests-lowest`
   proves the bound. Development tools live in dependency groups, never in a published extra.
 - `uv.lock` pins the development environment; change it with `uv lock`, never by hand, and commit it with
   the `pyproject.toml` change.

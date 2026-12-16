@@ -79,3 +79,111 @@ def test_a_module_inside_a_private_subpackage_is_private() -> None:
     assert problems("src/karazhan/api/search.py")[0].startswith(
         "src/karazhan/api/search.py: public"
     )
+
+
+ENGINE_MODULE = "src/karazhan/_moroes.py"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nsys.stdout.write('x')\n",
+        "import sys\nsys.stderr.write('x')\n",
+        "from sys import stdout\n",
+        "import sys\nstream = sys.stdout\n",
+        "import sys as system\nsystem.stdout.write('x')\n",
+        "import os, sys as s\ns.stderr.write('x')\n",
+        "import sys\nsys.__stdout__.write('x')\n",
+        "import sys\nsys.__stderr__.write('x')\n",
+        "from sys import stderr as err\n",
+    ],
+)
+def test_an_engine_module_that_touches_a_standard_stream_is_reported(source: str) -> None:
+    [problem] = conventions.problems_of(PurePosixPath(ENGINE_MODULE), source)
+
+    assert problem.startswith(f"{ENGINE_MODULE}:")
+    assert "engine-output" in problem
+    assert "hard rule 2" in problem
+
+
+def test_the_problem_names_the_line() -> None:
+    source = "import sys\n\n\ndef f() -> None:\n    sys.stdout.write('x')\n"
+
+    [problem] = conventions.problems_of(PurePosixPath(ENGINE_MODULE), source)
+
+    assert problem.startswith(f"{ENGINE_MODULE}:5: engine-output")
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("src/karazhan/_cli.py", "import sys\nsys.stdout.write('x')\n"),
+        ("tools/sqlite_info.py", "import sys\nsys.stdout.write('x')\n"),
+        ("tests/test_cli.py", "import sys\nsys.stdout.write('x')\n"),
+        (ENGINE_MODULE, "import sys\nplatform = sys.platform\nstdout = 'a name, not a stream'\n"),
+        (ENGINE_MODULE, '"""Never writes to sys.stdout."""\n'),
+        (ENGINE_MODULE, "from sys import platform\n"),
+        (ENGINE_MODULE, "def broken(:\n"),
+    ],
+)
+def test_only_the_engine_is_held_to_the_stream_ban(name: str, source: str) -> None:
+    assert conventions.problems_of(PurePosixPath(name), source) == []
+
+
+def test_the_engine_files_of_a_checkout_are_read_for_the_stream_ban(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "repo"
+    (root / "src" / "karazhan").mkdir(parents=True)
+    (root / "src" / "karazhan" / "_store.py").write_text("import sys\nsys.stdout.write('x')\n")
+    (root / "src" / "karazhan" / "_clean.py").write_text("x = 1\n")
+
+    assert conventions.main([str(root / "src" / "karazhan" / "_clean.py")], root) == 0
+    assert conventions.main([str(root / "src" / "karazhan" / "_store.py")], root) == 1
+    assert "_store.py:2: engine-output" in capsys.readouterr().out
+
+
+def test_a_path_that_does_not_exist_is_checked_by_its_name_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "repo"
+    (root / "src" / "karazhan").mkdir(parents=True)
+
+    assert conventions.main([str(root / "src" / "karazhan" / "_gone.py")], root) == 0
+    assert conventions.main([str(root / "src" / "karazhan" / "gone.py")], root) == 1
+    assert "gone.py: public-module" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'expected = f"{home.resolve()}/.karazhan"\n',
+        'expected = f"in {root}/src"\n',
+        "expected = f\"{tmp_path / 'a'}/b\"\n",
+    ],
+)
+def test_a_test_that_joins_a_value_and_a_slash_is_reported(source: str) -> None:
+    [problem] = conventions.problems_of(PurePosixPath("tests/test_x.py"), source)
+
+    assert problem.startswith("tests/test_x.py:1: path-separator")
+    assert "build the expected text from Path" in problem
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'expected = f"{SKILL}/style.md"\n',
+        'expected = f"{PREFIX_2}/x"\n',
+        'expected = f"{home} and {other}"\n',
+        'expected = f"a/{name}"\n',
+        'expected = f"{name}.md"\n',
+        'expected = "no {braces}/here"\n',
+        "def broken(:\n",
+    ],
+)
+def test_a_constant_a_leading_slash_and_a_plain_string_are_not_reported(source: str) -> None:
+    assert conventions.problems_of(PurePosixPath("tests/test_x.py"), source) == []
+
+
+def test_the_slash_rule_is_for_tests_only() -> None:
+    assert conventions.problems_of(PurePosixPath("tools/x.py"), 'f"{home}/x"\n') == []

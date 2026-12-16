@@ -1,0 +1,511 @@
+"""The tower's place on disk: its layout, how it is found and how it is configured."""
+
+import os
+import stat
+import sys
+import tomllib
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+from karazhan import _moroes
+from karazhan._errors import (
+    ConfigError,
+    KarazhanError,
+    TowerExistsError,
+    TowerNotFoundError,
+    reason,
+)
+
+PathLike = str | os.PathLike[str]
+
+DIRECTORY_NAME = ".karazhan"
+TOWER_ENV = "KARAZHAN_TOWER"
+JOURNAL_MODE_ENV = "KARAZHAN_JOURNAL_MODE"
+JOURNAL_MODES = ("auto", "wal", "delete")
+DEFAULT_JOURNAL_MODE = "auto"
+
+GITIGNORE = """\
+# A tower holds the text of the files it indexes, which can be private: never commit it.
+*
+"""
+
+CONFIG_TEMPLATE = """\
+# Karazhan tower configuration. An environment variable or a flag overrides a key set here.
+[store]
+# "auto" starts in write-ahead logging and moves to a rollback journal on a network drive, not back.
+# Set "wal" or "delete" by hand; "karazhan migrate" applies a change.
+journal_mode = "auto"
+"""
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Where the files of a tower are, from the directory that holds ``.karazhan/``."""
+
+    root: Path
+
+    @property
+    def directory(self) -> Path:
+        return self.root / DIRECTORY_NAME
+
+    @property
+    def database(self) -> Path:
+        return self.directory / "tower.db"
+
+    @property
+    def config(self) -> Path:
+        return self.directory / "config.toml"
+
+    @property
+    def write_lock(self) -> Path:
+        return self.directory / "write.lock"
+
+    @property
+    def staging(self) -> Path:
+        """Where ``init`` builds a tower before it moves it into place."""
+        return self.directory / "tower.db.new"
+
+    @property
+    def backups(self) -> Path:
+        return self.directory / "backups"
+
+    @property
+    def gitignore(self) -> Path:
+        return self.directory / ".gitignore"
+
+
+def _chosen_root(path: Path | None, environ: Mapping[str, str]) -> Path | None:
+    """The directory named by the flag, else by ``KARAZHAN_TOWER``; None when neither is given."""
+    if path is not None:
+        return path.resolve()
+    named = environ.get(TOWER_ENV)
+    return Path(named).resolve() if named else None
+
+
+def _has_tower(layout: Layout) -> bool:
+    """Whether ``tower.db`` is a file here.
+
+    Not ``Path.is_file``, which swallows a permission error on some Python versions: a directory
+    this user may not search is an error to report, not a place without a tower.
+    """
+    try:
+        return stat.S_ISREG(os.stat(layout.database).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        raise KarazhanError(f"cannot look for a tower in {layout.root}: {reason(error)}") from error
+
+
+def _current_directory() -> Path:
+    try:
+        return Path.cwd().resolve()
+    except OSError as error:  # the directory was removed under the process
+        raise KarazhanError(f"the current directory no longer exists ({reason(error)})") from error
+
+
+def find_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
+    """Find the tower: the given directory, else ``KARAZHAN_TOWER``, else the nearest above."""
+    chosen = _chosen_root(path, environ)
+    if chosen is not None:
+        layout = Layout(chosen)
+        if not _has_tower(layout):
+            raise TowerNotFoundError(f'tower not found in {chosen}; run "karazhan init" there')
+        return layout
+    start = _current_directory()
+    for directory in (start, *start.parents):
+        layout = Layout(directory)
+        if _has_tower(layout):
+            return layout
+    raise TowerNotFoundError(f'tower not found in {start} or its parents; run "karazhan init"')
+
+
+def create_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
+    """Create ``.karazhan/`` with its ignore file and configuration in the chosen directory.
+
+    The directory is the given one, else ``KARAZHAN_TOWER``, else the current one. A file already
+    there is kept, so a configuration written before ``init`` survives it.
+    """
+    layout = Layout(_chosen_root(path, environ) or _current_directory())
+    if _has_tower(layout):
+        raise TowerExistsError(layout.directory)
+    try:
+        layout.directory.mkdir(parents=True, exist_ok=True)
+        # Not mkdir(mode=...): the umask would apply, and the directory may exist already.
+        layout.directory.chmod(0o700)
+        for file, text in ((layout.gitignore, GITIGNORE), (layout.config, CONFIG_TEMPLATE)):
+            if not file.exists():
+                file.write_text(text, encoding="utf-8")
+    except OSError as error:
+        raise KarazhanError(f"cannot create {layout.directory}: {reason(error)}") from error
+    return layout
+
+
+@dataclass(frozen=True)
+class Config:
+    """The settings of a tower, after the flag, the environment, the file and the defaults."""
+
+    journal_mode: str
+
+
+def _read_file(layout: Layout) -> str | None:
+    """The ``journal_mode`` the file sets, None when it sets none; an unknown key is an error."""
+    try:
+        text = layout.config.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as error:
+        raise ConfigError(f"cannot read {layout.config}: {error}") from error
+    try:
+        document = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"{layout.config} is not valid TOML: {error}") from error
+    unknown = [key for key in document if key != "store"]
+    store = document.get("store", {})
+    if not isinstance(store, dict):
+        raise ConfigError(f"{layout.config}: 'store' must be a table")
+    unknown += [f"store.{key}" for key in store if key != "journal_mode"]
+    if unknown:
+        raise ConfigError(f"unknown configuration key {unknown[0]!r} in {layout.config}")
+    if "journal_mode" not in store:
+        return None
+    return _journal_mode(store["journal_mode"], f"journal_mode in {layout.config}")
+
+
+def _journal_mode(value: object, where: str) -> str:
+    if value not in JOURNAL_MODES:
+        choices = ", ".join(JOURNAL_MODES)
+        raise ConfigError(f"{where} is {value!r}; use one of {choices}")
+    return str(value)
+
+
+def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
+    """Read the configuration: the environment overrides the file, the file the defaults.
+
+    Phase 3 has one key and, as decided at its sign-off, no flag for it; a flag would come first.
+    """
+    # Read the file first: a bad file is an error whatever the environment says.
+    from_file = _read_file(layout)
+    from_environment = environ.get(JOURNAL_MODE_ENV)
+    if from_environment:
+        return Config(journal_mode=_journal_mode(from_environment, JOURNAL_MODE_ENV))
+    return Config(journal_mode=from_file or DEFAULT_JOURNAL_MODE)
+
+
+JSON_SCHEMA_VERSION = 1  # of the --json documents and the to_dict() of every result
+
+
+@dataclass(frozen=True)
+class CreateResult:
+    """The tower ``init`` made; ``to_dict()`` is its ``--json`` document."""
+
+    tower: Path
+
+    def to_dict(self) -> dict[str, object]:
+        return {"schema_version": JSON_SCHEMA_VERSION, "tower": str(self.tower)}
+
+
+@dataclass(frozen=True)
+class Status:
+    """What ``status`` reports; ``to_dict()`` is its ``--json`` document."""
+
+    tower: Path
+    tower_schema_version: int
+    size_bytes: int
+    sources: int
+    documents: int
+    passages: int
+    fingerprint: dict[str, object]
+    stale_documents: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "tower": str(self.tower),
+            "tower_schema_version": self.tower_schema_version,
+            "size_bytes": self.size_bytes,
+            "sources": self.sources,
+            "documents": self.documents,
+            "passages": self.passages,
+            "fingerprint": self.fingerprint,
+            "stale_documents": self.stale_documents,
+        }
+
+
+@dataclass(frozen=True)
+class DoctorCheck:
+    """One check of ``doctor``: ``ok``, ``warn``, ``fail``, or ``skip`` where it cannot be made."""
+
+    name: str
+    status: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class DoctorReport:
+    """What ``doctor`` found; a ``fail`` is a problem, a ``warn`` is not."""
+
+    checks: tuple[DoctorCheck, ...]
+    sqlite_compile_options: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return all(check.status != "fail" for check in self.checks)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "ok": self.ok,
+            "checks": [
+                {"name": check.name, "status": check.status, "detail": check.detail}
+                for check in self.checks
+            ],
+            "sqlite_compile_options": list(self.sqlite_compile_options),
+        }
+
+
+@dataclass(frozen=True)
+class ExportResult:
+    """The copy ``export`` wrote."""
+
+    path: Path
+    size_bytes: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "path": str(self.path),
+            "size_bytes": self.size_bytes,
+        }
+
+
+@dataclass(frozen=True)
+class MigrateResult:
+    """What ``migrate`` did.
+
+    ``backup`` is None when the schema was already current; ``journal_switch`` is the journal mode
+    the tower was in and the one it was switched to, None when the mode did not change.
+    """
+
+    tower: Path
+    from_version: int
+    to_version: int
+    backup: Path | None
+    journal_switch: tuple[str, str] | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "tower": str(self.tower),
+            "from_version": self.from_version,
+            "to_version": self.to_version,
+            "backup": None if self.backup is None else str(self.backup),
+            "journal_switch": (
+                None
+                if self.journal_switch is None
+                else {"from": self.journal_switch[0], "to": self.journal_switch[1]}
+            ),
+        }
+
+
+def _orphans_check(connection: _moroes.Connection) -> DoctorCheck:
+    orphans = _moroes.orphan_rows(connection)
+    if orphans:
+        return DoctorCheck("orphans", "fail", f"foreign_key_check: {orphans} rows with no parent")
+    return DoctorCheck("orphans", "ok", "foreign_key_check: none")
+
+
+def _journal_check(layout: Layout, config: Config, journal: str) -> DoctorCheck:
+    wanted = _moroes.wanted_journal_mode(layout, config.journal_mode)
+    if not _moroes.journal_mode_ok(config.journal_mode, wanted, journal):
+        detail = f'{journal}, but the configuration asks for {wanted}; run "karazhan migrate"'
+        return DoctorCheck("journal", "warn", f"{detail} to switch")
+    if journal != wanted:  # auto, and SQLite may have refused write-ahead logging here
+        detail = f'{journal} (write-ahead logging is not in use; journal_mode = "wal" turns it on)'
+        return DoctorCheck("journal", "ok", detail)
+    return DoctorCheck("journal", "ok", journal)
+
+
+def _meta_check(connection: _moroes.Connection) -> DoctorCheck:
+    problems = _moroes.meta_problems(connection)
+    if problems:
+        return DoctorCheck("meta", "fail", "; ".join(problems))
+    return DoctorCheck("meta", "ok", "created_at, created_by, last_written_by and fingerprint")
+
+
+def _permissions_check(layout: Layout) -> DoctorCheck:
+    # A variable, not sys.platform itself: mypy would call the code below unreachable on Windows.
+    platform = sys.platform
+    if platform == "win32":
+        return DoctorCheck("permissions", "skip", "not checked on Windows")
+    modes = {
+        path: stat.S_IMODE(path.stat().st_mode) for path in (layout.directory, layout.database)
+    }
+    loose = [f"{path} has mode {oct(mode)}" for path, mode in modes.items() if mode & 0o077]
+    if loose:
+        return DoctorCheck("permissions", "warn", "; ".join(loose))
+    return DoctorCheck("permissions", "ok", "readable by its owner only")
+
+
+def _location_check(layout: Layout, journal: str) -> DoctorCheck:
+    platform = sys.platform
+    if platform == "darwin":
+        return DoctorCheck("location", "skip", "not checked on macOS")
+    kind = _moroes.network_filesystem(layout.directory)
+    if kind is None:
+        return DoctorCheck("location", "ok", "no network file system detected")
+    logging = "on, which a network file system does not support" if journal == "wal" else "off"
+    detail = (
+        f"{layout.directory} is a network file system ({kind}); write-ahead logging is {logging}"
+    )
+    return DoctorCheck("location", "warn", detail)
+
+
+class Tower:
+    """A tower: one SQLite file with the library it holds. Open or create one, and close it.
+
+    A tower of an older schema opens, so that ``migrate`` can bring it up; every other method then
+    raises ``TowerNeedsMigrationError``. After ``close`` every method raises ``KarazhanError``. Use
+    it as a context manager to close it.
+    """
+
+    def __init__(self, layout: Layout, config: Config, connection: _moroes.Connection) -> None:
+        self._layout = layout
+        self._config = config
+        self._connection: _moroes.Connection | None = connection
+
+    @classmethod
+    def create(cls, path: PathLike | None = None) -> Self:
+        """Create a tower in ``path`` (default: ``KARAZHAN_TOWER``, then the current directory)."""
+        layout = create_layout(None if path is None else Path(path), os.environ)
+        config = load_config(layout, os.environ)
+        with _moroes.guard(layout, "create"):
+            _moroes.create_tower(layout, config.journal_mode)
+            return cls(layout, config, _moroes.open_tower(layout))
+
+    @classmethod
+    def open(cls, path: PathLike | None = None) -> Self:
+        """Open the tower of ``path``, of ``KARAZHAN_TOWER``, or the nearest one above here."""
+        layout = find_layout(None if path is None else Path(path), os.environ)
+        config = load_config(layout, os.environ)
+        with _moroes.guard(layout, "open"):
+            return cls(layout, config, _moroes.open_tower(layout))
+
+    @property
+    def path(self) -> Path:
+        """The tower's database file."""
+        return self._layout.database
+
+    def close(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    @contextmanager
+    def _working(self, operation: str, *, migrating: bool = False) -> Iterator[_moroes.Connection]:
+        """The open connection, for a method that needs the tower at its current schema."""
+        if self._connection is None:
+            raise KarazhanError(f"the tower {self._layout.database} is closed")
+        with _moroes.guard(self._layout, operation):
+            if not migrating:
+                _moroes.require_current(self._connection, self._layout)
+            yield self._connection
+
+    def status(self) -> Status:
+        with self._working("read") as connection:
+            sources, documents, passages = _moroes.counts(connection)
+            database = self._layout.database
+            log = database.with_name(database.name + "-wal")
+            size = database.stat().st_size + (log.stat().st_size if log.exists() else 0)
+            return Status(
+                tower=database,
+                tower_schema_version=_moroes.schema_version(connection),
+                size_bytes=size,
+                sources=sources,
+                documents=documents,
+                passages=passages,
+                fingerprint=_moroes.read_fingerprint(connection, self._layout),
+                stale_documents=_moroes.stale_documents(connection),
+            )
+
+    def doctor(self) -> DoctorReport:
+        """Check the tower, in the order of the report.
+
+        An unsupported SQLite, a foreign file and a newer schema stop every command when the tower
+        opens, so the first two checks are reached only when they pass.
+        """
+        with self._working("check") as connection:
+            version, current = _moroes.sqlite_version(), _moroes.current_version()
+            minimum = _moroes.MINIMUM_SQLITE_TEXT
+            problems = _moroes.integrity_problems(connection)
+            journal = _moroes.current_journal_mode(connection)
+            checks = (
+                DoctorCheck("sqlite", "ok", f"{version} with FTS5 (minimum {minimum})"),
+                DoctorCheck(
+                    "schema", "ok", f"version {current} of {current}, application id matches"
+                ),
+                DoctorCheck(
+                    "integrity",
+                    "fail" if problems else "ok",
+                    "integrity_check: " + ("; ".join(problems[:3]) if problems else "ok"),
+                ),
+                # A damaged file may not survive the scans below; the integrity check says it all.
+                _orphans_check(connection)
+                if not problems
+                else DoctorCheck("orphans", "skip", "not checked after a failed integrity check"),
+                _meta_check(connection)
+                if not problems
+                else DoctorCheck("meta", "skip", "not checked after a failed integrity check"),
+                _journal_check(self._layout, self._config, journal),
+                _permissions_check(self._layout),
+                _location_check(self._layout, journal),
+            )
+            return DoctorReport(checks, tuple(_moroes.compile_options(connection)))
+
+    def export(self, destination: PathLike) -> ExportResult:
+        """Write one compacted, self-contained copy of the tower; it never overwrites a file.
+
+        A read: it takes no lock and writes nothing to the tower, and ``VACUUM INTO`` copies one
+        consistent snapshot while others read or write.
+        """
+        target = Path(destination)
+        with self._working("export") as connection:
+            _moroes.export_to(connection, target)
+            return ExportResult(target, target.stat().st_size)
+
+    def migrate(self) -> MigrateResult:
+        """Bring the tower up to this Karazhan: its schema, after a backup, and its journal mode.
+
+        The journal mode is the configured one, applied even when the schema is current: this is
+        the command that makes a tower match its configuration. A tower that already matches is
+        left be, with no lock taken and nothing written.
+        """
+        database = self._layout.database
+        with self._working("migrate", migrating=True) as connection:
+            version = _moroes.schema_version(connection)
+            before = _moroes.current_journal_mode(connection)
+            wanted = _moroes.wanted_journal_mode(self._layout, self._config.journal_mode)
+            settled = _moroes.journal_mode_ok(self._config.journal_mode, wanted, before)
+            if version == _moroes.current_version() and settled:
+                return MigrateResult(database, version, version, None)
+            with _moroes.write_session(self._layout, connection, self._config.journal_mode):
+                moved = _moroes.migrate_tower(connection, self._layout)
+            after = _moroes.current_journal_mode(connection)
+            switch = (before, after) if after != before else None
+            return MigrateResult(
+                database, moved.from_version, moved.to_version, moved.backup, switch
+            )

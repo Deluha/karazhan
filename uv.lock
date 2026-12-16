@@ -380,7 +380,7 @@ test = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "click", specifier = ">=8.1" }]
+requires-dist = [{ name = "click", specifier = ">=8.2" }]
 
 [package.metadata.requires-dev]
 dev = [

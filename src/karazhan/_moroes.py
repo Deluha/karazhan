@@ -1,0 +1,628 @@
+"""Moroes: the store, the only module that opens a SQLite connection or runs a statement."""
+
+import ctypes
+import functools
+import itertools
+import json
+import logging
+import os
+import re
+import sqlite3  # noqa: TID251 - Moroes is the store
+import sys
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from importlib import resources
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import karazhan
+from karazhan._errors import (
+    ForeignFileError,
+    KarazhanError,
+    TowerBusyError,
+    TowerExistsError,
+    TowerNeedsMigrationError,
+    TowerTooNewError,
+    UnsupportedSQLiteError,
+    reason,
+)
+
+if TYPE_CHECKING:
+    # For annotations only: _tower.py imports this module, so this one cannot import it back.
+    from karazhan._tower import Layout
+
+logger = logging.getLogger(__name__)
+
+Connection = sqlite3.Connection  # for annotations elsewhere, which may not import sqlite3
+
+APPLICATION_ID = 0x4B5A484E  # "KZHN": tells a tower from any other SQLite file
+BUSY_TIMEOUT_SECONDS = 5.0
+MINIMUM_SQLITE = (3, 37, 2)  # STRICT tables
+MINIMUM_SQLITE_TEXT = ".".join(str(part) for part in MINIMUM_SQLITE)
+BUSY_MESSAGE = "another process is using this tower; try again when it finishes"
+BACKUP_TIME = "%Y%m%dT%H%M%SZ"
+ISO_TIME = "%Y-%m-%dT%H:%M:%SZ"
+# File systems where write-ahead logging is unsafe: it needs shared memory and working file locks.
+NETWORK_FILESYSTEMS = frozenset(
+    {"nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p"}
+)
+DRIVE_REMOTE = 4  # GetDriveTypeW
+# The shape of meta.fingerprint, with nothing built yet; each phase that builds a part fills it in.
+EMPTY_FINGERPRINT: dict[str, object] = {
+    "parsers": {},
+    "chunker": None,
+    "tokenizer": None,
+    "redaction": None,
+    "embedding": None,
+}
+REQUIRED_META = ("created_at", "created_by", "last_written_by", "fingerprint")
+MIGRATION_NAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
+
+
+@dataclass(frozen=True)
+class Migration:
+    """One schema step: the schema version it leads to, its file's name and its SQL."""
+
+    version: int
+    name: str
+    sql: str
+
+
+@dataclass(frozen=True)
+class Migrated:
+    """What a migration did: the versions it went between and, when it ran, its backup."""
+
+    from_version: int
+    to_version: int
+    backup: Path | None
+
+
+def migrations() -> list[Migration]:
+    """The schema steps shipped in ``_migrations/``, in order; the file number is the version."""
+    found = []
+    for entry in (resources.files("karazhan") / "_migrations").iterdir():
+        matched = MIGRATION_NAME.fullmatch(entry.name)
+        if matched:
+            text = entry.read_text(encoding="utf-8")
+            found.append(Migration(int(matched.group(1)), entry.name.removesuffix(".sql"), text))
+    found.sort(key=lambda migration: migration.version)
+    if [migration.version for migration in found] != list(range(1, len(found) + 1)):
+        raise RuntimeError("the migrations are not numbered 0001, 0002, ... without a gap")
+    return found
+
+
+def current_version() -> int:
+    """The schema version this Karazhan builds and expects."""
+    return migrations()[-1].version
+
+
+def _has_fts5() -> bool:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        try:
+            connection.execute("CREATE VIRTUAL TABLE probe USING fts5(text)")
+        except sqlite3.OperationalError:
+            return False
+    return True
+
+
+@functools.cache  # a pass is remembered for the process; a failure is checked again
+def check_sqlite() -> None:
+    """Fail with a clear message when this SQLite cannot run a tower."""
+    if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
+        raise UnsupportedSQLiteError(
+            f"SQLite {sqlite3.sqlite_version} is too old;"
+            f" Karazhan needs {MINIMUM_SQLITE_TEXT} or later"
+        )
+    if not _has_fts5():
+        raise UnsupportedSQLiteError(
+            f"this SQLite ({sqlite3.sqlite_version}) was built without FTS5, which Karazhan needs;"
+            " use a Python whose SQLite has it (python.org, a Linux distribution or Homebrew)"
+        )
+
+
+def _open(path: Path) -> sqlite3.Connection:
+    """Open a connection in autocommit mode: a transaction is only ever one this module begins."""
+    check_sqlite()
+    return sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+
+
+def connect(database: Path) -> sqlite3.Connection:
+    connection = _open(database)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def _is_busy(error: sqlite3.Error) -> bool:
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
+
+
+@contextmanager
+def guard(layout: "Layout", operation: str) -> Iterator[None]:
+    """The boundary of the store: nothing from SQLite or the file system escapes it raw.
+
+    Another process holding the tower becomes ``TowerBusyError``; any other SQLite or file system
+    error becomes a ``KarazhanError`` that names the tower and what was being done to it.
+    """
+    try:
+        yield
+    except sqlite3.Error as error:
+        if _is_busy(error):
+            raise TowerBusyError(BUSY_MESSAGE) from error
+        raise KarazhanError(f"cannot {operation} the tower {layout.database}: {error}") from error
+    except OSError as error:
+        raise KarazhanError(
+            f"cannot {operation} the tower {layout.database}: {reason(error)}"
+        ) from error
+
+
+def _create_private(path: Path) -> None:
+    """Create an empty file only its owner can read; SQLite copies its mode to -wal and -shm."""
+    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+
+
+def _utc_now(form: str) -> str:
+    return datetime.now(UTC).strftime(form)
+
+
+def schema_version(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("PRAGMA user_version").fetchone()[0])
+
+
+def _check_identity(connection: sqlite3.Connection, layout: "Layout") -> None:
+    """Refuse a database that is not a tower, or that a newer Karazhan wrote."""
+    try:
+        application_id = connection.execute("PRAGMA application_id").fetchone()[0]
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as error:
+        raise ForeignFileError(f"{layout.database} is not a Karazhan tower: {error}") from error
+    if application_id != APPLICATION_ID:
+        raise ForeignFileError(f"{layout.database} is an SQLite file, but not a Karazhan tower")
+    version = schema_version(connection)
+    if version == 0:  # init builds a tower aside and moves it in, so this one is not ours to finish
+        raise ForeignFileError(
+            f"{layout.database} is a Karazhan file with no schema, so it is damaged;"
+            ' remove it and run "karazhan init"'
+        )
+    if version > current_version():
+        raise TowerTooNewError(
+            f"the tower {layout.database} has schema {version}, newer than the schema"
+            f" {current_version()} this Karazhan knows; upgrade Karazhan"
+        )
+
+
+def open_tower(layout: "Layout") -> sqlite3.Connection:
+    """Open the tower, refusing a foreign file or a schema newer than this Karazhan's.
+
+    An older schema opens: ``require_current`` is what stops a command that needs the current one.
+    """
+    connection = connect(layout.database)
+    try:
+        _check_identity(connection, layout)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def require_current(connection: sqlite3.Connection, layout: "Layout") -> None:
+    version = schema_version(connection)
+    if version < current_version():
+        raise TowerNeedsMigrationError(
+            f"the tower {layout.database} has schema {version} and this Karazhan needs"
+            f' {current_version()}; run "karazhan migrate"'
+        )
+
+
+@contextmanager
+def _transaction(connection: sqlite3.Connection) -> Iterator[None]:
+    """One ``BEGIN IMMEDIATE`` transaction: committed at the end of the block, else rolled back."""
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        connection.execute("COMMIT")
+    except BaseException:
+        # A COMMIT that fails (a reader in the way, a full disk) leaves the transaction open, and
+        # SQLite rolls back by itself after some other errors: roll back whatever is still open.
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+
+
+def _statements(sql: str) -> Iterator[str]:
+    """The statements of a script, one by one: ``executescript`` would commit the transaction."""
+    pending = ""
+    for line in sql.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            yield pending
+            pending = ""
+    if pending.strip():
+        yield pending
+
+
+def _apply(connection: sqlite3.Connection, step: Migration, backup: Path | None = None) -> None:
+    """Run one migration in one transaction that also sets the schema version.
+
+    Foreign keys are off meanwhile, as SQLite advises for a migration that rebuilds a table: with
+    them on, dropping a parent table would delete the rows of its children. They cannot be switched
+    inside a transaction, so this is done around it, and ``foreign_key_check`` before the commit
+    makes sure the migration left no row without its parent.
+    """
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with _transaction(connection):
+            for statement in _statements(step.sql):
+                connection.execute(statement)
+            connection.execute(f"PRAGMA user_version = {step.version}")
+            orphans = connection.execute("PRAGMA foreign_key_check").fetchall()
+            if orphans:
+                raise sqlite3.IntegrityError(
+                    f"foreign_key_check found {len(orphans)} rows without a parent"
+                )
+    except sqlite3.Error as error:
+        if _is_busy(error):
+            raise
+        saved = f"; the backup is at {backup}" if backup else ""
+        raise KarazhanError(
+            f"migration {step.name} failed: {error}; the tower is left at schema"
+            f" {step.version - 1}, as the transaction was rolled back{saved}"
+        ) from error
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")
+
+
+@contextmanager
+def _write_lock(layout: "Layout") -> Iterator[None]:
+    """Hold an exclusive transaction on ``write.lock``, a small SQLite file of its own.
+
+    The operating system releases the lock when the process dies, so a crash never wedges the tower.
+    A second writer waits for the busy timeout and then gives up with a busy error, which ``guard``
+    turns into ``TowerBusyError``.
+    """
+    with suppress(FileExistsError):
+        _create_private(layout.write_lock)
+    with closing(_open(layout.write_lock)) as lock:
+        try:
+            lock.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError as error:  # not a database: something else wrote to the file
+            raise KarazhanError(
+                f"{layout.write_lock} is damaged ({error}); remove it and try again"
+            ) from error
+        yield
+
+
+def _read_mountinfo() -> str:
+    try:
+        return Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _filesystem_of(path: Path, mountinfo: str) -> str | None:
+    """The type of the file system holding ``path``, from the text of ``/proc/self/mountinfo``.
+
+    The deepest mount point that contains the path wins, and a later mount hides an earlier one.
+    """
+    best, found = -1, None
+    for line in mountinfo.splitlines():
+        before, separator, after = line.partition(" - ")
+        fields = before.split()
+        if not separator or len(fields) < 5 or not after:
+            continue
+        # The kernel writes a space, a tab or a backslash in a mount point as an octal escape.
+        mount_point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        depth = len(Path(mount_point).parts)
+        if path.is_relative_to(mount_point) and depth >= best:
+            best, found = depth, after.split()[0]
+    return found
+
+
+def _is_unc_drive(drive: str) -> bool:
+    r"""Whether a Windows drive is a share (``\\server\share``), not a local ``\\?\C:``."""
+    return drive.startswith("\\\\") and not re.match(r"\\\\[?.]\\[A-Za-z]:", drive)
+
+
+def network_filesystem(path: Path) -> str | None:
+    """The kind of network file system holding ``path``, or None.
+
+    Best effort, and None also where it cannot tell: macOS is not checked. Write-ahead logging needs
+    shared memory and working file locks, which a network file system does not promise.
+    """
+    path = path.resolve()
+    kind: str | None = None
+    if sys.platform == "linux":
+        filesystem = _filesystem_of(path, _read_mountinfo())
+        kind = filesystem if filesystem in NETWORK_FILESYSTEMS else None
+    elif sys.platform == "win32":  # pragma: no cover - runs on Windows only
+        if _is_unc_drive(path.drive):
+            kind = "network share"
+        elif ctypes.windll.kernel32.GetDriveTypeW(path.drive + "\\") == DRIVE_REMOTE:
+            kind = "network drive"
+    return kind
+
+
+def wanted_journal_mode(layout: "Layout", configured: str) -> str:
+    """The journal mode the configuration asks for in this place: ``wal`` or ``delete``.
+
+    ``auto`` is ``wal``, unless the tower is on a network file system.
+    """
+    if configured == "auto":
+        return "delete" if network_filesystem(layout.directory) else "wal"
+    return configured
+
+
+def journal_mode_ok(configured: str, wanted: str, actual: str) -> bool:
+    """Whether a tower in the ``actual`` journal mode needs no switch to meet the configuration.
+
+    Under ``auto`` a rollback journal always passes: SQLite may have refused write-ahead logging
+    here, and ``auto`` moves a tower out of write-ahead logging (on a network drive) but never
+    into it. ``journal_mode = "wal"`` is how a tower is moved into it.
+    """
+    return actual == wanted or (configured == "auto" and actual == "delete")
+
+
+def _switch_journal_mode(
+    connection: sqlite3.Connection, layout: "Layout", configured: str, mode: str
+) -> None:
+    """Switch to ``mode``, which needs the other processes out of the way.
+
+    Out of write-ahead logging, every other process must have closed the tower; into it, none may
+    be reading just then. When that is not so, ``auto`` keeps the mode it has and warns, and an
+    explicit mode fails with a busy error.
+    """
+    try:
+        actual = connection.execute(f"PRAGMA journal_mode = {mode}").fetchone()[0]
+    except sqlite3.OperationalError as error:
+        if not _is_busy(error):
+            raise
+        if configured != "auto":
+            raise TowerBusyError(
+                f"cannot switch the tower to journal_mode {mode} while another process has it"
+                " open; try again when it finishes"
+            ) from error
+        logger.warning(
+            "the tower stays in %s mode: another process has it open",
+            current_journal_mode(connection),
+        )
+        return
+    if mode == "wal" and actual != "wal" and configured == "wal":
+        raise KarazhanError(
+            f"write-ahead logging is not available in {layout.directory}; set journal_mode to"
+            ' "auto" or "delete"'
+        )
+
+
+def apply_journal_mode(connection: sqlite3.Connection, layout: "Layout", configured: str) -> None:
+    """Bring an existing tower's journal mode to the configured one, if it is not there already."""
+    wanted = wanted_journal_mode(layout, configured)
+    if not journal_mode_ok(configured, wanted, current_journal_mode(connection)):
+        _switch_journal_mode(connection, layout, configured, wanted)
+
+
+def _written_by() -> str:
+    return f"karazhan {karazhan.__version__}"
+
+
+def _set_meta(connection: sqlite3.Connection, rows: dict[str, str]) -> None:
+    with _transaction(connection):
+        connection.executemany(
+            "INSERT INTO meta (key, value) VALUES (?, ?)"
+            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            rows.items(),
+        )
+
+
+def _checkpoint(connection: sqlite3.Connection) -> None:
+    """Fold the write-ahead log into the database and empty it.
+
+    Best effort: a reader that is still reading holds part of the log, and the next write command
+    folds it instead.
+    """
+    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def create_tower(layout: "Layout", journal_mode: str) -> None:
+    """Create ``tower.db`` at the current schema, with its ``meta`` rows, all or nothing.
+
+    The tower is built in ``tower.db.new`` under the write lock and moved into place at the end, so
+    a crash leaves no ``tower.db`` at all, never a half-made one. The next ``init`` clears what a
+    crash left behind.
+    """
+    with _write_lock(layout):
+        if layout.database.exists():  # another init finished while this one waited for the lock
+            raise TowerExistsError(layout.directory)
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(f"{layout.staging}{suffix}").unlink(missing_ok=True)
+        _create_private(layout.staging)
+        with closing(connect(layout.staging)) as connection:
+            connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+            # A new tower starts in a rollback journal, so this is no existing tower's switch.
+            wanted = wanted_journal_mode(layout, journal_mode)
+            _switch_journal_mode(connection, layout, journal_mode, wanted)
+            for step in migrations():
+                _apply(connection, step)
+            _set_meta(
+                connection,
+                {
+                    "created_at": _utc_now(ISO_TIME),
+                    "created_by": _written_by(),
+                    "last_written_by": _written_by(),
+                    "fingerprint": json.dumps(EMPTY_FINGERPRINT),
+                },
+            )
+            _checkpoint(connection)
+        os.replace(layout.staging, layout.database)
+
+
+@contextmanager
+def write_session(
+    layout: "Layout", connection: sqlite3.Connection, journal_mode: str
+) -> Iterator[None]:
+    """The one writer: hold the lock for a write command's whole run, on the caller's connection.
+
+    The caller's own connection does the work, so the journal switch has no other connection of
+    this process to wait for. The caller sees to the schema: a tower of an older schema is only
+    for the migration. When the block ends without an error the tower records who wrote it, then
+    the log is checkpointed.
+    """
+    with _write_lock(layout):
+        apply_journal_mode(connection, layout, journal_mode)
+        yield
+        try:
+            _set_meta(connection, {"last_written_by": _written_by()})
+        except sqlite3.OperationalError as error:
+            if not _is_busy(error):
+                raise
+            # The work is committed: its result must not be lost for want of a stamp.
+            logger.warning("the tower was written, but who wrote it could not be recorded: busy")
+        _checkpoint(connection)
+
+
+def _backup(connection: sqlite3.Connection, layout: "Layout", version: int) -> Path:
+    """Copy the tower with SQLite's backup API, which is consistent while others read it.
+
+    Two backups in one second (a migration that failed, then retried) get different names.
+    """
+    layout.backups.mkdir(mode=0o700, exist_ok=True)
+    stem = f"tower-v{version}-{_utc_now(BACKUP_TIME)}"
+    for attempt in itertools.count(1):
+        path = layout.backups / (f"{stem}.db" if attempt == 1 else f"{stem}-{attempt}.db")
+        try:
+            _create_private(path)
+        except FileExistsError:
+            continue
+        break
+    with closing(sqlite3.connect(path)) as target:
+        connection.backup(target)
+    return path
+
+
+def migrate_tower(connection: sqlite3.Connection, layout: "Layout") -> Migrated:
+    """Bring the tower to the current schema, backing it up first; the caller holds the writer."""
+    old = schema_version(connection)
+    pending = [step for step in migrations() if step.version > old]
+    if not pending:
+        return Migrated(old, old, None)
+    backup = _backup(connection, layout, old)
+    for step in pending:
+        _apply(connection, step, backup)
+    return Migrated(old, pending[-1].version, backup)
+
+
+def sqlite_version() -> str:
+    return sqlite3.sqlite_version
+
+
+def read_meta(connection: sqlite3.Connection) -> dict[str, str]:
+    return dict(connection.execute("SELECT key, value FROM meta").fetchall())
+
+
+def _parse_fingerprint(text: str) -> dict[str, object]:
+    document = json.loads(text)
+    if not isinstance(document, dict):
+        raise ValueError("it is not a JSON object")
+    return document
+
+
+def read_fingerprint(connection: sqlite3.Connection, layout: "Layout") -> dict[str, object]:
+    """What the tower was built with, from ``meta.fingerprint``; a damaged row is an error."""
+    text = read_meta(connection).get("fingerprint")
+    if text is None:
+        raise KarazhanError(f"the tower {layout.database} has no 'fingerprint' row in meta")
+    try:
+        return _parse_fingerprint(text)
+    except ValueError as error:
+        raise KarazhanError(
+            f"the tower {layout.database} has a damaged 'fingerprint' row in meta: {error}"
+        ) from error
+
+
+def meta_problems(connection: sqlite3.Connection) -> list[str]:
+    """What is wrong with the ``meta`` rows every tower has; empty when nothing is."""
+    try:
+        rows = read_meta(connection)
+    except sqlite3.OperationalError as error:
+        if "no such table" not in str(error):
+            raise
+        return ["no meta table"]
+    problems = [f"no {key!r} row" for key in REQUIRED_META if key not in rows]
+    if "fingerprint" in rows:
+        try:
+            _parse_fingerprint(rows["fingerprint"])
+        except ValueError as error:
+            problems.append(f"the 'fingerprint' row is damaged: {error}")
+    return problems
+
+
+def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
+    """How many sources, documents and passages the tower holds."""
+    sources, documents, passages = connection.execute(
+        "SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM documents),"
+        " (SELECT count(*) FROM passages)"
+    ).fetchone()
+    return int(sources), int(documents), int(passages)
+
+
+def stale_documents(connection: sqlite3.Connection) -> int:
+    """How many documents were built by a parser or chunker other than the current code's.
+
+    No parser or chunker exists before Phase 4, so the current code knows no version and every
+    document would be stale; there are none either, so the honest count is the number of documents,
+    0. Phase 4 compares each document's versions with its registry here.
+    """
+    return int(connection.execute("SELECT count(*) FROM documents").fetchone()[0])
+
+
+def integrity_problems(connection: sqlite3.Connection) -> list[str]:
+    """What ``PRAGMA integrity_check`` found; empty when the database is sound.
+
+    A badly damaged file makes SQLite raise instead of list its problems; that is a finding too.
+    """
+    try:
+        messages = [row[0] for row in connection.execute("PRAGMA integrity_check")]
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as error:
+        return [str(error)]
+    return [] if messages == ["ok"] else messages
+
+
+def orphan_rows(connection: sqlite3.Connection) -> int:
+    """How many rows point at a row that does not exist (``PRAGMA foreign_key_check``)."""
+    return len(connection.execute("PRAGMA foreign_key_check").fetchall())
+
+
+def current_journal_mode(connection: sqlite3.Connection) -> str:
+    return str(connection.execute("PRAGMA journal_mode").fetchone()[0])
+
+
+def compile_options(connection: sqlite3.Connection) -> list[str]:
+    return [row[0] for row in connection.execute("PRAGMA compile_options")]
+
+
+def export_to(connection: sqlite3.Connection, destination: Path) -> None:
+    """Write a compacted, self-contained copy of the tower; never overwrite a file.
+
+    ``VACUUM INTO`` keeps the application id and the schema version, and writes a rollback-journal
+    file that needs no -wal beside it. It accepts an empty file, which is how the copy is private
+    from its first byte.
+    """
+    try:
+        _create_private(destination)
+    except FileExistsError as error:
+        raise KarazhanError(f"{destination} already exists; export does not overwrite") from error
+    except OSError as error:
+        raise KarazhanError(f"cannot write {destination}: {reason(error)}") from error
+    try:
+        connection.execute("VACUUM INTO ?", (str(destination),))
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise

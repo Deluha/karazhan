@@ -6,13 +6,14 @@ compiled with that option (for example ``ENABLE_FTS5``, which the full-text inde
 """
 
 import argparse
-import sqlite3
+import sqlite3  # noqa: TID251 - this script reports on the SQLite library itself
 import sys
 from collections.abc import Sequence
+from contextlib import closing
 
 
 def compile_options() -> list[str]:
-    with sqlite3.connect(":memory:") as connection:
+    with closing(sqlite3.connect(":memory:")) as connection:
         return [row[0] for row in connection.execute("PRAGMA compile_options")]
 
 

@@ -38,6 +38,6 @@ What ruff and mypy do not decide: comments, console messages, command-line flags
 | 0 | Success |
 | 1 | Failure |
 | 2 | Usage error (click's own) |
-| One more | "Tower needs migration", its number set at the Phase 3 sign-off |
+| 3 | Tower needs migration (`karazhan migrate`) |
 
-The table is public once Phase 3 publishes it; a new code is an ask-first item.
+The table is public (README, *Exit codes*); a new code is an ask-first item.

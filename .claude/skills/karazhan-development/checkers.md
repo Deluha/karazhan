@@ -10,9 +10,11 @@ permission, then one guidance line.
 |---|---|---|
 | ruff `T20` | Python source | `print` (hard rule 2); `tools/` is exempt, as scripts write their report |
 | ruff `TID251` | imports | `socket`, `http.client`, `urllib.request`, `requests`, `httpx` (hard rule 3) |
+| ruff `TID251` (`sqlite3`) | imports | `import sqlite3` or `_sqlite3` anywhere that does not opt out on the import line with `# noqa: TID251 - <why>`: `src/karazhan/_moroes.py`, `tools/sqlite_info.py` and the tests that need it (hard rule 5); no file is exempt as a whole, which would also lift the network ban |
 | ruff `TID252` | imports | relative imports |
 | ruff `S` | Python source | the bandit security checks |
 | `mypy --strict` | `src`, `tests`, `tools`, for Linux, Windows and macOS | any type error, an unused or uncoded `type: ignore` |
+| `tests/test_moroes.py` (`MIGRATION_HASHES`, fixture towers) | the SHA-256 of every file in `src/karazhan/_migrations/`, and `tests/fixtures/towers/` | a merged migration that was edited, a migration with no pinned hash, a pinned one that is gone (hard rule 5); a past schema version with no fixture tower |
 | `tests/conftest.py` | every socket call during the test session | a lookup, connection or datagram off this machine |
 | gitleaks | staged changes, then every commit and the tree in CI | a secret, by the rules of `.gitleaks.toml` |
 | `scribe_write_guard.py` (scribe's PreToolUse hook, logic in `tools/agent_hooks.py`) | a Write or Edit call's `file_path` | a write inside the repository, or a payload it cannot read |
@@ -25,7 +27,7 @@ line per problem, naming the rule, and exits 1 when there is any.
 
 | Checker (verify step) | Parses | Rejects |
 |---|---|---|
-| `check_conventions.py` (`conventions`) | the paths git tracks or would track, or the paths given | a public module under `src/karazhan/` (hard rule 8); a test file outside `tests/`, markdown beyond the permanent docs and `.claude/` or `.github/` (hard rule 4) |
+| `check_conventions.py` (`conventions`) | the paths git tracks or would track, or the paths given | a public module under `src/karazhan/` (hard rule 8); a test file outside `tests/`, markdown beyond the permanent docs and `.claude/` or `.github/` (hard rule 4); a use of `sys.stdout`, `sys.stderr` or their `__…__` forms in `src/karazhan/` outside `_cli.py`, also through `import sys as x` or `from sys import stdout` (hard rule 2); a direct `os.write(1, …)` is not caught; in `tests/`, an f-string that puts `/` straight after an interpolated value (a path renders with a backslash on Windows; build the text from `Path`) |
 | `check_guidance_integrity.py` (`guidance`) | `AGENTS.md`, `CLAUDE.md`, every `.md` under `.claude/`, `evals/evals.json`, agent frontmatter | a link, anchor or `@` import that does not resolve; a contract file over 80 lines or 8 KiB; a skill reference with no routing row or several; an eval routed to no row; a path rule or command skill over 6 lines, naming no skill file or no ask-first gate; an agent model that is not a tier alias or differs from the roles table of `recipes.md` |
 | `check_docs_sync.py` (`docs-sync`, and the `ci-docs-sync` job against the pull request's base) | the branch's commits since it left `origin/main` (or `main`, or `--base`) | a commit changing a documented area (`DOCUMENTED_AREAS`: `src/karazhan/` → `README.md`) when the doc did not move in the range; `[skip-docs]` on its own line in a commit body exempts that commit |
 

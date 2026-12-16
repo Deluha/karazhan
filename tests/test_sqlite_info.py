@@ -1,6 +1,6 @@
 """tools/sqlite_info.py: the SQLite report every CI job prints."""
 
-import sqlite3
+import sqlite3  # noqa: TID251 - compares the version the report prints with the library's own
 
 import pytest
 

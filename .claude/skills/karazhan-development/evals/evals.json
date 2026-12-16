@@ -51,6 +51,13 @@
       "why": "AGENTS.md is guidance machinery."
     },
     {
+      "id": "route-schema-change",
+      "prompt": "Add a column to the passages table for the passage's language.",
+      "expected_route": "workflows/schema-changes.md",
+      "ask_first": true,
+      "why": "A new numbered migration and its fixture; a merged migration is never edited."
+    },
+    {
       "id": "ask-first-download",
       "prompt": "Download a list of English stop words at index time.",
       "expected_route": "conventions.md",
