@@ -264,9 +264,14 @@ class GitSource:
         ``.karazhanignore`` and the built-in exclusions apply; ``.gitignore`` does not, since git's
         own list is the tracked set. A tracked link counts as ignored. A tracked file that is not a
         regular file in the working tree now is left out, and one that is reached through a link
-        out of the work tree is skipped, as ``symlink_outside``.
+        out of the work tree is skipped, as ``symlink_outside``. A folder that cannot be opened is
+        skipped whole, as a directory source does.
         """
         root = self._root
+        try:
+            os.scandir(root).close()  # git cannot start in a folder that is gone, or cannot be read
+        except OSError as error:
+            return _scan(None, None, [], 0, [SkippedFile("", UNREADABLE, reason(error))])
         head = _git_output(root, "rev-parse", "--verify", "--quiet", "HEAD", allow_failure=True)
         revision = head.decode("ascii").strip() if head else None
         dirty = None

@@ -378,6 +378,46 @@ def test_a_git_source_records_the_commit_and_whether_the_work_tree_is_dirty(
     assert (info.revision, info.revision_dirty) == (head, True)
 
 
+def repository(root: Path, name: str, files: dict[str, str]) -> Path:
+    path = root / name
+    path.mkdir()
+    git(path, "init", "-q")
+    commit(path, files, "first")
+    return path
+
+
+@pytest.mark.parametrize("kind", ["git", "directory"])
+def test_a_source_whose_folder_is_gone_is_skipped_keeps_its_documents_and_is_not_stamped(
+    tower: Tower, tmp_path: Path, kind: str
+) -> None:
+    files: dict[str, str | bytes] = {"a.md": "# A\n\nwords\n"}
+    if kind == "git":
+        root = repository(tmp_path, "gone", {"a.md": "# A\n\nwords\n"})
+        tower.add_source(root, name="gone")
+    else:
+        root = add_source(tower, tmp_path, "gone", files)
+    add_source(tower, tmp_path, "zeta", {"z.md": "# Z\n"})
+    tower.sync()
+    with closing(sqlite3.connect(tower.path)) as raw:  # an old stamp, so a new one shows
+        raw.execute("UPDATE sources SET synced_at = '2000-01-01T00:00:00Z'")
+        raw.commit()
+    before = {info.name: info for info in tower.sources()}
+    root.rename(tmp_path / "moved")
+
+    report = tower.sync()
+
+    gone, zeta = report.sources
+    assert [(f.path, f.reason, f.detail) for f in gone.skipped] == [
+        ("", "unreadable", "No such file or directory")
+    ]
+    assert (counts(gone), zeta.unchanged) == ((0, 0, 0, 0, 0), 1)
+    assert rows(tower, "SELECT path FROM documents ORDER BY path") == [("a.md",), ("z.md",)]
+    after = {info.name: info for info in tower.sources()}
+    assert after["gone"] == before["gone"]  # no new stamp, and the commit it was read at stays
+    assert after["gone"].synced_at == "2000-01-01T00:00:00Z"
+    assert tower.doctor().ok
+
+
 def test_a_file_that_is_not_utf8_is_read_as_a_fallback_and_listed_every_time(
     tower: Tower, tmp_path: Path
 ) -> None:
@@ -1316,6 +1356,19 @@ def test_a_link_that_cannot_be_examined_is_one_clean_line_and_the_exit_is_0(
 
     one_line(result, "karazhan: skipped docs/via.md: Permission denied")
     assert result.stdout.splitlines()[1].split()[:7] == ["docs", "2", "0", "0", "0", "0", "1"]
+
+
+def test_a_git_source_whose_folder_is_gone_is_one_clean_line_and_the_exit_is_0(home: Path) -> None:
+    repo = repository(home, "repo", {"README.md": "# Repo\n\nwords\n"})
+    assert run("source", "add", "repo").exit_code == 0
+    assert run("sync").exit_code == 0
+    repo.rename(home / "moved")
+
+    result = run("sync")
+
+    one_line(result, "karazhan: skipped repo: No such file or directory")
+    assert "install git" not in result.stderr
+    assert json.loads(run("status", "--json").stdout)["documents"] == 1
 
 
 def test_a_binary_file_is_one_clean_line_and_the_exit_is_0(home: Path) -> None:

@@ -294,7 +294,8 @@ def _sync_source(
         work.file(file, parser, gone)
         progress.info("syncing %s: %d/%d", source.name, done, len(candidates))
     removed = [document for queue in gone.values() for document in queue]
-    if not dry_run:
+    # A root that could not be opened was not read: nothing is known of it, so it is not stamped.
+    if not dry_run and not any(not skip.path for skip in scan.skipped):
         _moroes.finish_source(
             connection,
             source.id,
