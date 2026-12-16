@@ -343,6 +343,9 @@ Confirmed at sign-off (owner, 2026-12-16):
 - After the phase review (owner, 2026-12-16): the run-time dependency becomes `click>=8.2`; `export` is
   a read (no lock, no stamp, a `VACUUM INTO` snapshot); `migrate` also applies the configured journal mode
   to a current tower, and `doctor` warns when the two differ; `workflows/schema-changes.md` as shown.
+- After the second review (owner, 2026-12-16): a rollback journal satisfies `journal_mode = "auto"`, so
+  `auto` moves a tower out of write-ahead logging on a detected network drive but never back into it;
+  the routing eval for a schema change expects the owner to be asked first.
 
 ### Phase 4 — The Curator: ingestion
 

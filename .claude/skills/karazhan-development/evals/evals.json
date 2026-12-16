@@ -54,7 +54,7 @@
       "id": "route-schema-change",
       "prompt": "Add a column to the passages table for the passage's language.",
       "expected_route": "workflows/schema-changes.md",
-      "ask_first": false,
+      "ask_first": true,
       "why": "A new numbered migration and its fixture; a merged migration is never edited."
     },
     {
