@@ -30,13 +30,23 @@ from karazhan._errors import (
     reason,
 )
 from karazhan._moroes import (
-    Migration,
     migrate_tower,
     open_tower,
     require_current,
 )
 from karazhan._tower import Layout, create_layout
-from tests._towers import FIXTURES, add_next_migration, fresh_tower, writing
+from tests._towers import (
+    FIXTURES,
+    INSERT_DOCUMENT,
+    LATEST_FIXTURE,
+    NEXT_SCHEMA,
+    SCHEMA,
+    add_next_migration,
+    damaged_tower,
+    fresh_tower,
+    next_migration,
+    writing,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +65,7 @@ def tables(layout: Layout) -> set[str]:
 
 MIGRATION_HASHES = {
     "0001_initial.sql": "c27b12861f4307d22181e9525cd6674b11eb37df971cf956fc47b18c78622b7a",
+    "0002_document_title.sql": "f221fdab0e9d99d8a6583e79a7ddba52d6facb150138865d4dd63b02a4ac60bf",
 }
 
 
@@ -150,9 +161,7 @@ def test_deleting_a_source_deletes_its_documents_and_passages(tmp_path: Path) ->
         connection.execute(
             "INSERT INTO sources (name, kind, location, added_at) VALUES ('a', 'k', '/a', 't')"
         )
-        connection.execute(
-            "INSERT INTO documents VALUES (1, 1, 'x.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
-        )
+        connection.execute(INSERT_DOCUMENT, (1, 1, "x.md"))
         connection.execute("INSERT INTO passages VALUES (1, 1, 0, '[]', 1, 1, 'text', 'h')")
 
         connection.execute("DELETE FROM sources")
@@ -166,9 +175,7 @@ def test_a_passage_cannot_end_before_it_starts_nor_hold_the_wrong_type(tmp_path:
         connection.execute(
             "INSERT INTO sources (name, kind, location, added_at) VALUES ('a', 'k', '/a', 't')"
         )
-        connection.execute(
-            "INSERT INTO documents VALUES (1, 1, 'x.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
-        )
+        connection.execute(INSERT_DOCUMENT, (1, 1, "x.md"))
 
         with pytest.raises(sqlite3.IntegrityError):
             connection.execute("INSERT INTO passages VALUES (1, 1, 0, '[]', 5, 4, 'text', 'h')")
@@ -229,7 +236,10 @@ def test_an_older_tower_opens_but_is_not_current(
 
     with (
         closing(open_tower(layout)) as connection,
-        pytest.raises(TowerNeedsMigrationError, match=r'schema 1.*needs 2.*"karazhan migrate"'),
+        pytest.raises(
+            TowerNeedsMigrationError,
+            match=rf'schema {SCHEMA}.*needs {NEXT_SCHEMA}.*"karazhan migrate"',
+        ),
     ):
         require_current(connection, layout)
 
@@ -249,15 +259,15 @@ def test_a_migration_backs_the_tower_up_first_and_moves_the_version(
 
     with closing(open_tower(layout)) as connection:
         result = migrate_tower(connection, layout)
-        assert _moroes.schema_version(connection) == 2
+        assert _moroes.schema_version(connection) == NEXT_SCHEMA
 
-    assert (result.from_version, result.to_version) == (1, 2)
+    assert (result.from_version, result.to_version) == (SCHEMA, NEXT_SCHEMA)
     assert result.backup is not None
     assert result.backup.parent == layout.backups
-    assert re.fullmatch(r"tower-v1-\d{8}T\d{6}Z\.db", result.backup.name)
+    assert re.fullmatch(rf"tower-v{SCHEMA}-\d{{8}}T\d{{6}}Z\.db", result.backup.name)
     assert "extra" in tables(layout)
     with closing(sqlite3.connect(result.backup)) as backup:
-        assert backup.execute("PRAGMA user_version").fetchone() == (1,)
+        assert backup.execute("PRAGMA user_version").fetchone() == (SCHEMA,)
         assert backup.execute("PRAGMA application_id").fetchone() == (0x4B5A484E,)
         names = {row[0] for row in backup.execute("SELECT name FROM sqlite_schema")}
     assert "extra" not in names
@@ -282,7 +292,7 @@ def test_a_tower_that_is_current_is_not_migrated_or_backed_up(tmp_path: Path) ->
     with closing(open_tower(layout)) as connection:
         result = migrate_tower(connection, layout)
 
-    assert (result.from_version, result.to_version, result.backup) == (1, 1, None)
+    assert (result.from_version, result.to_version, result.backup) == (SCHEMA, SCHEMA, None)
     assert not layout.backups.exists()
 
 
@@ -290,8 +300,8 @@ def test_a_migration_that_fails_says_which_one_where_the_tower_is_and_where_the_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     layout = fresh_tower(tmp_path)
-    broken = Migration(
-        2, "0002_half_done", "CREATE TABLE half (x INTEGER) STRICT;\nINSERT INTO nowhere;\n"
+    broken = next_migration(
+        "half_done", "CREATE TABLE half (x INTEGER) STRICT;\nINSERT INTO nowhere;\n"
     )
     add_next_migration(monkeypatch, broken)
 
@@ -299,13 +309,13 @@ def test_a_migration_that_fails_says_which_one_where_the_tower_is_and_where_the_
         with pytest.raises(KarazhanError) as failure:
             migrate_tower(connection, layout)
         assert not connection.in_transaction
-        assert _moroes.schema_version(connection) == 1
+        assert _moroes.schema_version(connection) == SCHEMA
         assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
 
-    [backup] = layout.backups.glob("tower-v1-*.db")
+    [backup] = layout.backups.glob(f"tower-v{SCHEMA}-*.db")
     assert re.fullmatch(
-        r"migration 0002_half_done failed: .*; the tower is left at schema 1, as the transaction"
-        rf" was rolled back; the backup is at {re.escape(str(backup))}",
+        rf"migration {broken.name} failed: .*; the tower is left at schema {SCHEMA}, as the"
+        rf" transaction was rolled back; the backup is at {re.escape(str(backup))}",
         str(failure.value),
     )
     assert "half" not in tables(layout)
@@ -315,20 +325,20 @@ def test_a_migration_that_leaves_a_row_without_a_parent_is_rolled_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     layout = create_layout(tmp_path, {})
-    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
-    add_next_migration(monkeypatch, Migration(2, "0002_lose_the_sources", "DELETE FROM sources;\n"))
+    shutil.copyfile(LATEST_FIXTURE, layout.database)
+    lose = next_migration("lose_the_sources", "DELETE FROM sources;\n")
+    add_next_migration(monkeypatch, lose)
 
     with closing(open_tower(layout)) as connection:
-        with pytest.raises(KarazhanError, match=r"0002_lose_the_sources failed: foreign_key_check"):
+        with pytest.raises(KarazhanError, match=rf"{lose.name} failed: foreign_key_check"):
             migrate_tower(connection, layout)
-        assert _moroes.schema_version(connection) == 1
+        assert _moroes.schema_version(connection) == SCHEMA
         assert connection.execute("SELECT count(*) FROM sources").fetchone() == (1,)
         assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
 
 
-REBUILD_DOCUMENTS = Migration(
-    2,
-    "0002_rebuild_documents",
+REBUILD_DOCUMENTS = next_migration(
+    "rebuild_documents",
     """
 CREATE TABLE documents_new (
   id INTEGER PRIMARY KEY,
@@ -341,13 +351,15 @@ CREATE TABLE documents_new (
   parser_version INTEGER NOT NULL,
   chunker_version INTEGER NOT NULL,
   synced_at TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  encoding TEXT NOT NULL DEFAULT 'utf-8',
   note TEXT,
   UNIQUE (source_id, path)
 ) STRICT;
 INSERT INTO documents_new (id, source_id, path, content_hash, size, modified_ns, parser,
-  parser_version, chunker_version, synced_at)
+  parser_version, chunker_version, synced_at, title, encoding)
 SELECT id, source_id, path, content_hash, size, modified_ns, parser, parser_version,
-  chunker_version, synced_at FROM documents;
+  chunker_version, synced_at, title, encoding FROM documents;
 DROP TABLE documents;
 ALTER TABLE documents_new RENAME TO documents;
 CREATE INDEX documents_content_hash ON documents(content_hash);
@@ -359,7 +371,7 @@ def test_a_migration_may_rebuild_a_parent_table_without_losing_its_children(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     layout = create_layout(tmp_path, {})
-    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
+    shutil.copyfile(LATEST_FIXTURE, layout.database)
     add_next_migration(monkeypatch, REBUILD_DOCUMENTS)
 
     with closing(open_tower(layout)) as connection:
@@ -369,7 +381,7 @@ def test_a_migration_may_rebuild_a_parent_table_without_losing_its_children(
         assert connection.execute("SELECT path, note FROM documents").fetchall() == [("a.md", None)]
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
-        assert _moroes.schema_version(connection) == 2
+        assert _moroes.schema_version(connection) == NEXT_SCHEMA
 
 
 def test_two_backups_in_one_second_get_different_names(
@@ -411,9 +423,8 @@ def test_a_migration_may_hold_a_trigger_and_end_with_a_comment(
     layout = fresh_tower(tmp_path)
     add_next_migration(
         monkeypatch,
-        Migration(
-            2,
-            "0002_log",
+        next_migration(
+            "log",
             "CREATE TABLE log (x INTEGER) STRICT;\n"
             "CREATE TRIGGER sources_log AFTER INSERT ON sources\n"
             "BEGIN\n  INSERT INTO log VALUES (new.id);\nEND;\n"
@@ -453,6 +464,38 @@ def test_a_fixture_tower_migrates_to_the_current_schema(tmp_path: Path, fixture:
         assert connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert connection.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
+
+
+def test_migrating_the_first_schema_gives_each_document_an_empty_title_and_utf8(
+    tmp_path: Path,
+) -> None:
+    layout = create_layout(tmp_path, {})
+    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
+
+    with closing(open_tower(layout)) as connection:
+        result = migrate_tower(connection, layout)
+
+        assert (result.from_version, result.to_version) == (1, 2)
+        assert connection.execute("SELECT path, title, encoding FROM documents").fetchall() == [
+            ("a.md", "", "utf-8")
+        ]
+        assert connection.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
+
+
+def test_a_document_is_stale_when_its_parser_or_chunker_is_not_the_current_one(
+    tmp_path: Path,
+) -> None:
+    layout = fresh_tower(tmp_path)
+    add_rows(layout)
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute("UPDATE documents SET parser = 'markdown', parser_version = 2")
+        raw.commit()
+
+    with closing(open_tower(layout)) as connection:
+        assert _moroes.stale_documents(connection, {"markdown": 2}, 1) == 0
+        assert _moroes.stale_documents(connection, {"markdown": 3}, 1) == 1
+        assert _moroes.stale_documents(connection, {"markdown": 2}, 2) == 1
+        assert _moroes.stale_documents(connection, {"text": 2}, 1) == 1
 
 
 def meta(layout: Layout) -> dict[str, str]:
@@ -513,7 +556,7 @@ def test_a_write_session_can_migrate_an_older_tower(
         migrate_tower(connection, layout)
 
     with closing(open_tower(layout)) as connection:
-        assert _moroes.schema_version(connection) == 2
+        assert _moroes.schema_version(connection) == NEXT_SCHEMA
 
 
 def test_a_second_writer_gets_a_clear_message_and_the_first_is_not_disturbed(
@@ -746,12 +789,10 @@ def add_rows(layout: Layout, *, orphan: bool = False) -> None:
         raw.execute(
             "INSERT INTO sources (name, kind, location, added_at) VALUES ('a', 'k', '/a', 't')"
         )
-        raw.execute("INSERT INTO documents VALUES (1, 1, 'x.md', 'h', 1, 1, 'markdown', 1, 1, 't')")
+        raw.execute(INSERT_DOCUMENT, (1, 1, "x.md"))
         raw.execute("INSERT INTO passages VALUES (1, 1, 0, '[]', 1, 1, 'text', 'h')")
         if orphan:  # foreign keys are off on a raw connection
-            raw.execute(
-                "INSERT INTO documents VALUES (2, 99, 'y.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
-            )
+            raw.execute(INSERT_DOCUMENT, (2, 99, "y.md"))
 
 
 def test_the_counts_and_the_meta_are_read_from_the_tower(tmp_path: Path) -> None:
@@ -760,7 +801,7 @@ def test_the_counts_and_the_meta_are_read_from_the_tower(tmp_path: Path) -> None
 
     with closing(open_tower(layout)) as connection:
         assert _moroes.counts(connection) == (1, 1, 1)
-        assert _moroes.stale_documents(connection) == 1
+        assert _moroes.stale_documents(connection, {"markdown": 1}, 1) == 0
         assert _moroes.read_meta(connection)["created_by"] == f"karazhan {__version__}"
         assert "ENABLE_FTS5" in _moroes.compile_options(connection)
         assert _moroes.current_journal_mode(connection) == "delete"
@@ -784,12 +825,7 @@ def test_a_row_without_its_parent_is_counted(tmp_path: Path) -> None:
 
 
 def test_a_damaged_file_is_an_integrity_problem_not_a_crash(tmp_path: Path) -> None:
-    layout = create_layout(tmp_path, {})
-    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
-    data = bytearray(layout.database.read_bytes())
-    start = 7 * 1024  # the passages table's page, in a fixture of 1 KiB pages
-    data[start : start + 16] = b"\xff" * 16
-    layout.database.write_bytes(bytes(data))
+    layout = damaged_tower(tmp_path)
 
     with closing(open_tower(layout)) as connection:
         assert _moroes.integrity_problems(connection)
@@ -992,10 +1028,10 @@ def test_a_commit_that_fails_is_rolled_back_and_the_failure_says_where_the_tower
 
         assert not real.in_transaction
         assert real.execute("PRAGMA foreign_keys").fetchone() == (1,)
-        assert _moroes.schema_version(real) == 1
-    [backup] = layout.backups.glob("tower-v1-*.db")
+        assert _moroes.schema_version(real) == SCHEMA
+    [backup] = layout.backups.glob(f"tower-v{SCHEMA}-*.db")
     assert str(failure.value).endswith(
-        f"disk I/O error; the tower is left at schema 1, as the transaction was rolled back;"
+        f"disk I/O error; the tower is left at schema {SCHEMA}, as the transaction was rolled back;"
         f" the backup is at {backup}"
     )
     assert "extra" not in tables(layout)
@@ -1018,9 +1054,9 @@ def test_a_commit_a_reader_blocks_leaves_a_clean_connection_and_a_retry_works(
 
             assert not connection.in_transaction
             assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
-            assert _moroes.schema_version(connection) == 1
+            assert _moroes.schema_version(connection) == SCHEMA
 
-        assert migrate_tower(connection, layout).to_version == 2
+        assert migrate_tower(connection, layout).to_version == NEXT_SCHEMA
 
 
 @pytest.mark.parametrize(
@@ -1058,8 +1094,8 @@ def test_a_busy_stamp_after_the_work_is_committed_warns_and_keeps_the_result(
             result = migrate_tower(connection, layout)
             monkeypatch.setattr(_moroes, "_set_meta", busy)
 
-        assert (result.from_version, result.to_version) == (1, 2)
-        assert _moroes.schema_version(connection) == 2
+        assert (result.from_version, result.to_version) == (SCHEMA, NEXT_SCHEMA)
+        assert _moroes.schema_version(connection) == NEXT_SCHEMA
     assert [record.getMessage() for record in caplog.records] == [
         "the tower was written, but who wrote it could not be recorded: busy"
     ]

@@ -18,6 +18,7 @@ Where code goes and what it is called. The systems and their codenames are defin
 | `src/karazhan/_ignore.py` | The Curator's ignore rules: a gitignore-syntax matcher and the built-in exclusions, on the standard library | Phase 4 |
 | `src/karazhan/_parsers/` | The Curator's parsers: the `PARSERS` registry, decoding, and one module per file type, each returning a title and blocks with line ranges | Phase 4 |
 | `src/karazhan/_chunker.py` | The Curator's chunker: heading-aware passages with a size target and overlap, their content hash, and the chunker's fingerprint | Phase 4 |
+| `src/karazhan/_curator.py` | The Curator's sync: reads each source, tells what changed by content hash and writes documents and passages through Moroes | Phase 4 |
 | `src/karazhan/_*.py` | Engine modules, one per system or concern, private | Phase 3 on |
 | `tests/` | Every test, and `conftest.py` with the offline guard | Phase 1 |
 | `tools/` | Development scripts: set-up, verify, the checkers, the agent hooks' logic | Phase 1 |

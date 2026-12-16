@@ -37,6 +37,21 @@ while the version is 0.x, a minor release may break a public item, and the entry
   `Tower.remove_source` with `SourceInfo` and `SourceNotFoundError`. A source is a directory or an
   already cloned git work tree; `auto` picks git at the top of a work tree. Nothing is read from a source yet.
 
+- `karazhan sync [NAME ...] [--verbose]`, with `--tower` and `--json`, and `Tower.sync` with `SyncReport`,
+  `SourceSync` and `SkippedFile`: the Curator reads each source and keeps documents and passages up to
+  date. Files are told apart by size and modification time, then by content hash, so an unchanged file
+  is not parsed again; a renamed file is re-pointed with its passages, a deleted one is removed, and a
+  passage that did not change keeps its row. Each document is written in its own transaction, so an
+  interrupted sync leaves a consistent tower and resumes. The ignore rules (`.gitignore`,
+  `.karazhanignore`, built-in exclusions) and the parsers (Markdown, plain text, reStructuredText, HTML,
+  Python docstrings and comments) apply, with a reported fallback for text that is not UTF-8. A summary of
+  added, changed, renamed, removed and skipped documents per source, and `--json` with `schema_version`.
+- Configuration: `[sync] max_file_size` and `KARAZHAN_MAX_FILE_SIZE` (default 1 MiB).
+- Schema 2 (`0002_document_title.sql`): `documents.title` and `documents.encoding`; `karazhan migrate`
+  upgrades a tower made by an earlier build, after a backup. `status` now counts the documents built by
+  an older parser or chunker as stale, and `meta.fingerprint` records the parsers' versions and the
+  chunker's settings.
+
 ### Changed
 
 - The project is named Karazhan; it was planned as Project Karazhan.

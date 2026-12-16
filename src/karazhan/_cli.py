@@ -5,6 +5,9 @@ A command parses its arguments, calls the engine and renders the result; it hold
 
 import json
 import logging
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -17,11 +20,13 @@ from karazhan import (
     MigrateResult,
     SourceInfo,
     Status,
+    SyncReport,
     Tower,
     TowerNeedsMigrationError,
     __version__,
 )
-from karazhan._sources import AUTO, SOURCES
+from karazhan._curator import progress
+from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
 from karazhan._tower import CreateResult, sources_to_dict
 
 EXIT_FAILURE = 1
@@ -75,11 +80,16 @@ def _rows(rows: list[tuple[str, str]]) -> str:
     return "\n".join(f"{label:<12}{value}" for label, value in rows)
 
 
-def _table(header: tuple[str, ...], rows: list[tuple[str, ...]]) -> str:
-    """Columns of left-aligned text, two spaces apart."""
+def _table(
+    header: tuple[str, ...], rows: list[tuple[str, ...]], right: frozenset[int] = frozenset()
+) -> str:
+    """Columns of text, two spaces apart; the columns in ``right`` are right-aligned."""
     widths = [max(len(cell) for cell in column) for column in zip(header, *rows, strict=True)]
     return "\n".join(
-        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        "  ".join(
+            cell.rjust(width) if i in right else cell.ljust(width)
+            for i, (cell, width) in enumerate(zip(row, widths, strict=True))
+        ).rstrip()
         for row in (header, *rows)
     )
 
@@ -131,6 +141,46 @@ class _Diagnostics(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         click.echo(f"karazhan: {record.getMessage()}", err=True)
+
+
+class _Progress(logging.Handler):
+    """The progress of a sync, as one line of standard error that each record rewrites."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._width = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        line = record.getMessage()
+        click.echo("\r" + line.ljust(self._width), err=True, nl=False)
+        self._width = len(line)
+
+    def clear(self) -> None:
+        if self._width:
+            click.echo("\r" + " " * self._width + "\r", err=True, nl=False)
+
+
+def _is_terminal() -> bool:
+    return sys.stderr.isatty()
+
+
+@contextmanager
+def _progress_line(show: bool) -> Iterator[None]:
+    """Show the engine's progress while the block runs, at a terminal and only when ``show``."""
+    if not (show and _is_terminal()):
+        yield
+        return
+    handler = _Progress()
+    progress.addHandler(handler)
+    progress.setLevel(logging.INFO)
+    progress.propagate = False  # it is not a diagnostic: _Diagnostics must not print it too
+    try:
+        yield
+    finally:
+        progress.removeHandler(handler)
+        progress.setLevel(logging.NOTSET)
+        progress.propagate = True
+        handler.clear()
 
 
 @click.group()
@@ -245,3 +295,84 @@ def source_remove(tower_path: Path | None, as_json: bool, name: str) -> None:
         as_json,
         f"removed source {removed.name} ({_documents(removed.documents)})",
     )
+
+
+def _revision_text(revision: str | None, dirty: bool | None) -> str:
+    if revision is None:
+        return "-"
+    return f"{revision[:7]} (dirty)" if dirty else revision[:7]
+
+
+def _sync_text(report: SyncReport, verbose: bool) -> str:
+    if not report.sources:
+        return 'no sources; add one with "karazhan source add PATH"'
+
+    def counts(*numbers: int) -> tuple[str, ...]:
+        return tuple(str(number) for number in numbers)
+
+    rows = [
+        (
+            s.name,
+            *counts(
+                s.added, s.changed, s.renamed, s.removed, s.unchanged, len(s.skipped), s.passages
+            ),
+            _revision_text(s.revision, s.revision_dirty),
+        )
+        for s in report.sources
+    ]
+    rows.append(
+        (
+            "total",
+            *counts(
+                report.added,
+                report.changed,
+                report.renamed,
+                report.removed,
+                report.unchanged,
+                report.skipped,
+                report.passages,
+            ),
+            "",
+        )
+    )
+    header = (
+        "source",
+        "added",
+        "changed",
+        "renamed",
+        "removed",
+        "unchanged",
+        "skipped",
+        "passages",
+        "revision",
+    )
+    text = _table(header, rows, right=frozenset(range(1, 8)))
+    if verbose:
+        text += "\n\n" + "\n".join(
+            f"{s.name}: {s.ignored} ignored, {s.unsupported} unsupported,"
+            f" {sum(file.reason == SYMLINK_OUTSIDE for file in s.skipped)} symbolic links,"
+            f" {len(s.fallback_encoding)} fallback encodings,"
+            f" {s.oversized_passages} oversized passages"
+            for s in report.sources
+        )
+    return text
+
+
+@main.command(cls=_Command)
+@click.argument("names", nargs=-1, metavar="[NAME]...")
+@click.option(
+    "--verbose",
+    is_flag=True,
+    help="Also count the ignored files, unsupported types, symbolic links, fallback encodings and"
+    " oversized passages of each source.",
+)
+def sync(tower_path: Path | None, as_json: bool, names: tuple[str, ...], verbose: bool) -> None:
+    """Bring the index up to date with the sources: all of them, or the NAMEs given."""
+    with _progress_line(not as_json), Tower.open(tower_path) as tower:
+        report = tower.sync(names or None)
+    _show(report.to_dict(), as_json, _sync_text(report, verbose))
+    if not as_json:
+        for source_report in report.sources:
+            for file in source_report.skipped:
+                where = f"{source_report.name}/{file.path}" if file.path else source_report.name
+                click.echo(f"karazhan: skipped {where}: {file.detail}", err=True)

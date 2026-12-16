@@ -2,6 +2,7 @@
 
 from importlib.metadata import version as _distribution_version
 
+from karazhan._curator import SourceSync
 from karazhan._errors import (
     KarazhanError,
     SourceNotFoundError,
@@ -9,6 +10,7 @@ from karazhan._errors import (
     TowerNeedsMigrationError,
     TowerNotFoundError,
 )
+from karazhan._sources import SkippedFile
 from karazhan._tower import (
     DoctorCheck,
     DoctorReport,
@@ -16,6 +18,7 @@ from karazhan._tower import (
     MigrateResult,
     SourceInfo,
     Status,
+    SyncReport,
     Tower,
 )
 
@@ -27,9 +30,12 @@ __all__ = [
     "ExportResult",
     "KarazhanError",
     "MigrateResult",
+    "SkippedFile",
     "SourceInfo",
     "SourceNotFoundError",
+    "SourceSync",
     "Status",
+    "SyncReport",
     "Tower",
     "TowerBusyError",
     "TowerNeedsMigrationError",

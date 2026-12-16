@@ -4,10 +4,10 @@ A local-first knowledge library: it indexes the documents you already have into 
 questions with ranked, cited passages, from a command line, a Python API and an MCP server, so that AI coding
 agents can consult your library instead of guessing.
 
-**Status: pre-alpha.** The engineering base and the store are in place; ingestion and search arrive phase
-by phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today
-you can create a tower, look at it, check it, copy it, migrate it and register the folders it will index;
-nothing indexes yet.
+**Status: pre-alpha.** The engineering base, the store and ingestion are in place; search arrives phase by
+phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can
+create a tower, look at it, check it, copy it, migrate it, register the folders it will index and sync
+them into passages; nothing searches yet.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -45,6 +45,7 @@ karazhan migrate           # bring a tower up to this version and its configurat
 karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
 karazhan source list       # the sources, with their document counts and when each was last synced
 karazhan source remove docs  # forget a source and its indexed text; the files are not touched
+karazhan sync              # read the sources and bring the index up to date
 ```
 
 Every command takes `--tower DIR` (the directory that holds `.karazhan/`) and `--json` (one JSON document
@@ -69,6 +70,67 @@ installed); `--kind auto`, the default, picks `git` at the top of a work tree an
 question; it never touches a file on disk. From Python: `Tower.add_source`, `Tower.sources` and
 `Tower.remove_source`, which return `SourceInfo`; an unknown name raises `SourceNotFoundError`.
 
+### Syncing
+
+`karazhan sync [NAME ...] [--verbose]` reads every source, or the ones named, in name order,
+and brings the tower up to date. A source is scanned for files; each file is skipped, ignored, read as a
+document, or counted as unsupported, as below.
+
+- **Change detection.** A file whose size and modification time match what the tower stored, and that
+  its current parser and chunker built, is not read. Otherwise it is read and hashed (SHA-256): the same
+  hash means the document is unchanged and is not parsed again. A file modified within two seconds of the
+  last sync is always read, as the clock may not tell a second edit apart. A document is parsed again when
+  its parser or the chunker has a new version, which `status` reports as stale.
+- **Renames and deletions.** A new path whose content equals that of a path that left the source is the
+  same document, re-pointed with its passages kept; documents whose path is gone are removed. A file
+  that is skipped is never taken for gone: a document already indexed stays.
+- **Passages.** A document is cut into passages along its headings (about 200 words, 300 at most; a
+  fenced code block, table or list item is never cut), each with its heading path and 1-based line range.
+  A passage whose heading path and text are unchanged keeps its row when the document changes, so
+  anything that points at it keeps working.
+- **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
+  leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
+  lock as the other commands that write.
+- **File types.** Markdown (`.md`, `.markdown`), plain text (`.txt`, `.text`), reStructuredText (`.rst`),
+  HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). Any other
+  suffix is counted as unsupported and not indexed. Text is UTF-8 (a byte-order mark is dropped), or
+  UTF-16 when it starts with that mark; failing both it is read as cp1252, then latin-1, and the file
+  is listed as a fallback encoding.
+- **What is left out.** A source honours `.gitignore` at every level of a directory (a git source uses
+  git's tracked files instead) and a `.karazhanignore` file in the same syntax, at every level of both.
+  Some things are never indexed, whatever an ignore file says: the directories `.git`, `.hg`, `.svn`,
+  `.karazhan`, `node_modules`, `bower_components`, `vendor`, `__pycache__`, `.venv`, `venv` (and any
+  directory with a `pyvenv.cfg`), `.tox`, `.nox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `build`,
+  `dist`, `_build`, `target`, `site-packages`, `*.egg-info`, `.next`, `.nuxt`, `htmlcov`, `.idea` and
+  `.vscode`, and the files `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.crt`, `*.cer`,
+  `*.der`, `*.jks`, `*.keystore`, `*.kdbx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.netrc` and
+  `.pgpass`. A directory link is never followed, and a file link only when it points inside the source;
+  a git source skips tracked links.
+
+The summary has one row per source and a total:
+
+```text
+source    added  changed  renamed  removed  unchanged  skipped  passages  revision
+docs         41        2        1        0        118        2      1204  -
+karazhan     63        0        0        3        210        0      2311  6651d2e (dirty)
+total       104        2        1        3        328        2      3515
+```
+
+`revision` is the commit a git source was read at, with `(dirty)` when tracked files differ from it, and
+`-` for a directory. `--verbose` adds, below the table, each source's counts of ignored files,
+unsupported files, symbolic links skipped, fallback encodings and oversized passages (a fence, table
+or list item over the size cap, which stays one passage). Each skipped file is one line on standard error,
+`karazhan: skipped docs/dump.md: <why>`, and the exit code stays 0. At a terminal a line on standard error
+shows the progress; piped, or with `--json`, there is none. With no sources `sync` says
+`no sources; add one with "karazhan source add PATH"`.
+
+`--json` prints one document: `schema_version`, `dry_run`, `sources` (per source: `name`, `kind`,
+`revision`, `revision_dirty`, `added`, `changed`, `renamed`, `removed`, `unchanged`, `skipped`, a list of
+`path`, `reason` and `detail`; `ignored`, `unsupported`, `fallback_encoding`, a list of paths;
+`oversized_passages` and `passages`) and `totals`. From Python: `Tower.sync(names=None)`
+returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s; an unknown name raises
+`SourceNotFoundError` before anything is written.
+
 ### Where a tower lives
 
 `karazhan init` makes `.karazhan/` in the directory `--tower DIR` names, else the one `KARAZHAN_TOWER`
@@ -82,8 +144,9 @@ with `karazhan export`, not with `cp`.
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
-A command that writes (`init`, `migrate`, `source add`, `source remove`) holds a lock on `.karazhan/write.lock`; a second one
-waits five seconds and then fails with a message. `export` only reads: it takes no lock and copies one
+A command that writes (`init`, `migrate`, `source add`, `source remove`, `sync`) holds a lock on
+`.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export` only
+reads: it takes no lock and copies one
 consistent snapshot, even while another command writes.
 
 A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in
@@ -104,12 +167,13 @@ an explicit `wal` or `delete` fails.
 
 ### Configuration
 
-`.karazhan/config.toml` has one key; an environment variable overrides the file, and an unknown key is an
-error.
+`.karazhan/config.toml` has two keys; an environment variable overrides the file, and an unknown key is
+an error. A value that is not accepted is an error that names the key and the file, or the variable.
 
 | Key | Values | Environment variable | Default |
 |---|---|---|---|
 | `[store] journal_mode` | `auto`, `wal`, `delete` | `KARAZHAN_JOURNAL_MODE` | `auto` |
+| `[sync] max_file_size` | a whole number of bytes above 0 | `KARAZHAN_MAX_FILE_SIZE` | `1048576` (1 MiB) |
 
 `auto` starts a tower in write-ahead logging and moves it to a rollback journal on a detected network
 drive; it does not move it back, so set `journal_mode = "wal"` and run `karazhan migrate` for that. `wal`

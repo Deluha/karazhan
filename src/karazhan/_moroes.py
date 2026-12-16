@@ -9,7 +9,7 @@ import os
 import re
 import sqlite3  # noqa: TID251 - Moroes is the store
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import karazhan
+from karazhan._chunker import Passage
 from karazhan._errors import (
     ForeignFileError,
     KarazhanError,
@@ -639,26 +640,269 @@ def add_source(connection: sqlite3.Connection, name: str, kind: str, location: P
         return _source_rows(connection, "WHERE s.name = ?", name)[0]
 
 
+def _no_such_source(name: str) -> SourceNotFoundError:
+    return SourceNotFoundError(
+        f'no source named {name!r}; "karazhan source list" shows the sources'
+    )
+
+
 def remove_source(connection: sqlite3.Connection, name: str) -> SourceRow:
     """Remove a source and, by cascade, its documents and passages; return what it held."""
     with _transaction(connection):
         found = _source_rows(connection, "WHERE s.name = ?", name)
         if not found:
-            raise SourceNotFoundError(
-                f'no source named {name!r}; "karazhan source list" shows the sources'
-            )
+            raise _no_such_source(name)
         connection.execute("DELETE FROM sources WHERE name = ?", (name,))
         return found[0]
 
 
-def stale_documents(connection: sqlite3.Connection) -> int:
+@dataclass(frozen=True)
+class SyncSource:
+    """A registered source as a sync needs it: where it is and which kind reads it."""
+
+    id: int
+    name: str
+    kind: str
+    location: Path
+
+
+def sync_sources(connection: sqlite3.Connection, names: Sequence[str] | None) -> list[SyncSource]:
+    """The sources to sync: all by name, or those ``names`` give, in that order, each once.
+
+    An unknown name is an error, raised before anything is written.
+    """
+    rows = connection.execute("SELECT id, name, kind, location FROM sources ORDER BY name")
+    found = {name: SyncSource(id, name, kind, Path(location)) for id, name, kind, location in rows}
+    if names is None:
+        return list(found.values())
+    for name in names:
+        if name not in found:
+            raise _no_such_source(name)
+    return [found[name] for name in dict.fromkeys(names)]
+
+
+@dataclass(frozen=True)
+class StoredDocument:
+    """What the tower holds of a document, to decide whether the file changed."""
+
+    id: int
+    path: str
+    content_hash: str
+    size: int
+    modified_ns: int
+    parser: str
+    parser_version: int
+    chunker_version: int
+    synced_at: str
+    encoding: str
+    passages: int
+
+
+@dataclass(frozen=True)
+class StoredPassage:
+    """What the tower holds of a passage, to keep its row when the passage is unchanged."""
+
+    id: int
+    ordinal: int
+    start_line: int
+    end_line: int
+    content_hash: str
+
+
+@dataclass(frozen=True)
+class DocumentRecord:
+    """What a sync writes of a document, besides its passages."""
+
+    path: str
+    content_hash: str
+    size: int
+    modified_ns: int
+    parser: str
+    parser_version: int
+    chunker_version: int
+    title: str
+    encoding: str
+
+
+def stored_documents(connection: sqlite3.Connection, source_id: int) -> dict[str, StoredDocument]:
+    """The documents of a source, by path."""
+    rows = connection.execute(
+        "SELECT d.id, d.path, d.content_hash, d.size, d.modified_ns, d.parser, d.parser_version,"
+        " d.chunker_version, d.synced_at, d.encoding,"
+        " (SELECT count(*) FROM passages p WHERE p.document_id = d.id)"
+        " FROM documents d WHERE d.source_id = ?",
+        (source_id,),
+    )
+    return {row[1]: StoredDocument(*row) for row in rows}
+
+
+def stored_passages(connection: sqlite3.Connection, document_id: int) -> list[StoredPassage]:
+    """The passages of a document, in order."""
+    rows = connection.execute(
+        "SELECT id, ordinal, start_line, end_line, content_hash FROM passages"
+        " WHERE document_id = ? ORDER BY ordinal",
+        (document_id,),
+    )
+    return [StoredPassage(*row) for row in rows]
+
+
+def _storable(text: str) -> str:
+    """``text`` as UTF-8 holds it: a lone surrogate (an escape in a docstring) becomes ``?``."""
+    return text if text.isascii() else text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _passage_row(document_id: int, passage: Passage) -> tuple[object, ...]:
+    heading_path = json.dumps(list(passage.heading_path), ensure_ascii=False)
+    return (
+        document_id,
+        passage.ordinal,
+        _storable(heading_path),
+        passage.start_line,
+        passage.end_line,
+        _storable(passage.text),
+        passage.content_hash,
+    )
+
+
+def _insert_passages(
+    connection: sqlite3.Connection, document_id: int, passages: Sequence[Passage]
+) -> None:
+    connection.executemany(
+        "INSERT INTO passages"
+        " (document_id, ordinal, heading_path, start_line, end_line, text, content_hash)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [_passage_row(document_id, passage) for passage in passages],
+    )
+
+
+def add_document(
+    connection: sqlite3.Connection,
+    source_id: int,
+    record: DocumentRecord,
+    passages: Sequence[Passage],
+) -> None:
+    """Insert a document with all its passages, in one transaction."""
+    with _transaction(connection):
+        row = connection.execute(
+            "INSERT INTO documents (source_id, path, content_hash, size, modified_ns, parser,"
+            " parser_version, chunker_version, synced_at, title, encoding)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (
+                source_id,
+                record.path,
+                record.content_hash,
+                record.size,
+                record.modified_ns,
+                record.parser,
+                record.parser_version,
+                record.chunker_version,
+                _utc_now(ISO_TIME),
+                _storable(record.title),
+                record.encoding,
+            ),
+        ).fetchone()
+        _insert_passages(connection, row[0], passages)
+
+
+def rewrite_document(
+    connection: sqlite3.Connection,
+    document_id: int,
+    record: DocumentRecord,
+    moved: Sequence[tuple[int, Passage]],
+    inserted: Sequence[Passage],
+    dropped: Sequence[int],
+) -> None:
+    """Replace what a document holds, in one transaction that keeps the rows of unchanged passages.
+
+    ``moved`` pairs a kept passage's row with its passage, whose ordinal or lines changed;
+    ``inserted`` are the new passages and ``dropped`` the rows of the passages that are gone.
+    """
+    with _transaction(connection):
+        connection.execute(
+            "UPDATE documents SET path = ?, content_hash = ?, size = ?, modified_ns = ?,"
+            " parser = ?, parser_version = ?, chunker_version = ?, synced_at = ?, title = ?,"
+            " encoding = ? WHERE id = ?",
+            (
+                record.path,
+                record.content_hash,
+                record.size,
+                record.modified_ns,
+                record.parser,
+                record.parser_version,
+                record.chunker_version,
+                _utc_now(ISO_TIME),
+                _storable(record.title),
+                record.encoding,
+                document_id,
+            ),
+        )
+        connection.executemany("DELETE FROM passages WHERE id = ?", [(row,) for row in dropped])
+        # Park the rows that move below zero first: renumbering must never meet another row's
+        # ordinal, as (document_id, ordinal) is unique.
+        connection.executemany(
+            "UPDATE passages SET ordinal = -ordinal - 1 WHERE id = ?", [(row,) for row, _ in moved]
+        )
+        connection.executemany(
+            "UPDATE passages SET ordinal = ?, start_line = ?, end_line = ? WHERE id = ?",
+            [(p.ordinal, p.start_line, p.end_line, row) for row, p in moved],
+        )
+        _insert_passages(connection, document_id, inserted)
+
+
+def restat_document(
+    connection: sqlite3.Connection, document_id: int, path: str, size: int, modified_ns: int
+) -> None:
+    """Record a new path or stat data for a document whose content is the one stored."""
+    with _transaction(connection):
+        connection.execute(
+            "UPDATE documents SET path = ?, size = ?, modified_ns = ?, synced_at = ? WHERE id = ?",
+            (path, size, modified_ns, _utc_now(ISO_TIME), document_id),
+        )
+
+
+def finish_source(
+    connection: sqlite3.Connection,
+    source_id: int,
+    removed: Sequence[int],
+    revision: str | None,
+    revision_dirty: bool | None,
+) -> None:
+    """Remove the documents that left the source and record where the source was read: one go."""
+    with _transaction(connection):
+        connection.executemany("DELETE FROM documents WHERE id = ?", [(row,) for row in removed])
+        connection.execute(
+            "UPDATE sources SET revision = ?, revision_dirty = ?, synced_at = ? WHERE id = ?",
+            (
+                revision,
+                None if revision_dirty is None else int(revision_dirty),
+                _utc_now(ISO_TIME),
+                source_id,
+            ),
+        )
+
+
+def write_fingerprint(connection: sqlite3.Connection, fingerprint: dict[str, object]) -> None:
+    """Record what the tower is built with, in ``meta.fingerprint``."""
+    _set_meta(connection, {"fingerprint": json.dumps(fingerprint)})
+
+
+def stale_documents(
+    connection: sqlite3.Connection, parser_versions: Mapping[str, int], chunker_version: int
+) -> int:
     """How many documents were built by a parser or chunker other than the current code's.
 
-    No parser or chunker exists before Phase 4, so the current code knows no version and every
-    document would be stale; there are none either, so the honest count is the number of documents,
-    0. Phase 4 compares each document's versions with its registry here.
+    ``parser_versions`` maps each registered parser to its current version: a document of a parser
+    that is not there, or of another version, is stale, as is one chunked by another chunker.
     """
-    return int(connection.execute("SELECT count(*) FROM documents").fetchone()[0])
+    groups = connection.execute(
+        "SELECT parser, parser_version, chunker_version, count(*) FROM documents"
+        " GROUP BY parser, parser_version, chunker_version"
+    )
+    return sum(
+        count
+        for parser, parser_version, chunked_with, count in groups
+        if parser_versions.get(parser) != parser_version or chunked_with != chunker_version
+    )
 
 
 def integrity_problems(connection: sqlite3.Connection) -> list[str]:

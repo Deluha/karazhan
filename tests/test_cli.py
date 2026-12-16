@@ -18,7 +18,16 @@ from karazhan._cli import _size, main
 from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
 from tests._git import commit, git
-from tests._towers import RUNNING_AS_ROOT, add_next_migration, fresh_tower, old_tower, writing
+from tests._towers import (
+    INSERT_DOCUMENT,
+    NEXT_SCHEMA,
+    RUNNING_AS_ROOT,
+    SCHEMA,
+    add_next_migration,
+    fresh_tower,
+    old_tower,
+    writing,
+)
 
 COMMANDS = ["init", "status", "doctor", "export", "migrate"]
 SOURCE_COMMANDS = [["source", "add"], ["source", "list"], ["source", "remove"]]
@@ -129,7 +138,7 @@ def test_status_of_an_empty_tower(tower: Layout) -> None:
     assert result.stderr == ""
     assert result.stdout == (
         f"tower       {tower.database}\n"
-        "schema      1 (current)\n"
+        f"schema      {SCHEMA} (current)\n"
         f"size        {size}\n"
         "sources     0\n"
         "documents   0\n"
@@ -144,7 +153,8 @@ def test_status_names_what_was_built_and_what_is_stale(tower: Layout) -> None:
         raw.execute(
             "INSERT INTO sources (name, kind, location, added_at) VALUES ('a', 'k', '/a', 't')"
         )
-        raw.execute("INSERT INTO documents VALUES (1, 1, 'x.md', 'h', 1, 1, 'markdown', 1, 1, 't')")
+        raw.execute(INSERT_DOCUMENT, (1, 1, "x.md"))
+        raw.execute("UPDATE documents SET parser_version = 0")  # built by an older markdown parser
         fingerprint = json.dumps({"parsers": {"markdown": 1}, "chunker": None})
         raw.execute("UPDATE meta SET value = ? WHERE key = 'fingerprint'", (fingerprint,))
 
@@ -159,7 +169,7 @@ def test_status_json_names_the_tower_schema_apart_from_its_own(tower: Layout) ->
     document = json.loads(run("status", "--json").stdout)
 
     assert document["schema_version"] == 1
-    assert document["tower_schema_version"] == 1
+    assert document["tower_schema_version"] == SCHEMA
     assert document["tower"] == str(tower.database)
     assert document["size_bytes"] >= tower.database.stat().st_size
     assert document["stale_documents"] == 0
@@ -231,7 +241,7 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
     assert result.exit_code == 0
     assert result.stderr == ""
     lines = result.stdout.splitlines()
-    assert lines[1] == "ok    schema        version 1 of 1, application id matches"
+    assert lines[1] == f"ok    schema        version {SCHEMA} of {SCHEMA}, application id matches"
     assert lines[2] == "ok    integrity     integrity_check: ok"
     assert lines[3] == "ok    orphans       foreign_key_check: none"
     assert lines[4] == "ok    meta          created_at, created_by, last_written_by and fingerprint"
@@ -267,9 +277,7 @@ def test_doctor_warns_about_a_tower_others_can_read_and_still_exits_0(tower: Lay
 
 def test_doctor_fails_on_a_row_without_a_parent(tower: Layout) -> None:
     with closing(sqlite3.connect(tower.database)) as raw:
-        raw.execute(
-            "INSERT INTO documents VALUES (2, 99, 'y.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
-        )
+        raw.execute(INSERT_DOCUMENT, (2, 99, "y.md"))
         raw.commit()
 
     result = run("doctor")
@@ -303,7 +311,7 @@ def test_the_export_is_a_tower_that_opens(
     shutil.copyfile(home / "notes.db", elsewhere.database)
 
     with Tower.open(elsewhere.root) as copy:
-        assert copy.status().tower_schema_version == 1
+        assert copy.status().tower_schema_version == SCHEMA
         assert copy.doctor().ok
 
 
@@ -364,7 +372,7 @@ def test_migrate_of_a_current_tower_changes_nothing(tower: Layout) -> None:
 
     assert (result.exit_code, result.stdout, result.stderr) == (
         0,
-        "tower is already at schema 1\n",
+        f"tower is already at schema {SCHEMA}\n",
         "",
     )
     assert not tower.backups.exists()
@@ -378,13 +386,15 @@ def test_migrate_backs_the_fixture_tower_up_then_migrates_it(
 
     result = run("migrate")
 
-    [backup] = layout.backups.glob("tower-v1-*.db")
+    [backup] = layout.backups.glob(f"tower-v{SCHEMA}-*.db")
     assert result.exit_code == 0
-    assert result.stdout == f"migrated tower {layout.database} from schema 1 to 2\n"
+    assert result.stdout == (
+        f"migrated tower {layout.database} from schema {SCHEMA} to {NEXT_SCHEMA}\n"
+    )
     assert result.stderr == f"karazhan: backup at {backup}\n"
     with closing(sqlite3.connect(backup)) as copy:
         assert copy.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
-    assert json.loads(run("status", "--json").stdout)["tower_schema_version"] == 2
+    assert json.loads(run("status", "--json").stdout)["tower_schema_version"] == NEXT_SCHEMA
 
 
 def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -393,12 +403,12 @@ def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPat
 
     result = run("migrate", "--json")
 
-    [backup] = layout.backups.glob("tower-v1-*.db")
+    [backup] = layout.backups.glob(f"tower-v{SCHEMA}-*.db")
     assert json.loads(result.stdout) == {
         "schema_version": 1,
         "tower": str(layout.database),
-        "from_version": 1,
-        "to_version": 2,
+        "from_version": SCHEMA,
+        "to_version": NEXT_SCHEMA,
         "backup": str(backup),
         "journal_switch": None,
     }
@@ -416,7 +426,8 @@ def test_every_command_but_migrate_exits_3_on_an_older_tower(
     assert result.exit_code == 3
     assert result.stdout == ""
     assert result.stderr == (
-        f"karazhan: the tower {layout.database} has schema 1 and this Karazhan needs 2;"
+        f"karazhan: the tower {layout.database} has schema {SCHEMA} and this Karazhan needs"
+        f" {NEXT_SCHEMA};"
         ' run "karazhan migrate"\n'
     )
     assert not (home / "notes.db").exists()
@@ -435,9 +446,8 @@ def test_a_tower_of_a_newer_schema_is_a_failure_not_a_migration(tower: Layout) -
     for command in (["status"], ["migrate"]):
         result = run(*command)
         assert result.exit_code == 1
-        assert "has schema 99, newer than the schema 1 this Karazhan knows; upgrade Karazhan" in (
-            result.stderr
-        )
+        assert f"has schema 99, newer than the schema {SCHEMA} this Karazhan knows" in result.stderr
+        assert "upgrade Karazhan" in result.stderr
 
 
 def test_a_file_that_is_not_a_tower_is_a_failure(tower: Layout) -> None:
@@ -639,17 +649,19 @@ def test_a_failing_migration_is_one_line_naming_it_the_schema_and_the_backup(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     layout = old_tower(home, monkeypatch)
-    add_next_migration(monkeypatch, Migration(3, "0003_broken", "INSERT INTO nowhere;\n"))
+    broken = Migration(NEXT_SCHEMA + 1, f"{NEXT_SCHEMA + 1:04d}_broken", "INSERT INTO nowhere;\n")
+    add_next_migration(monkeypatch, broken)
 
     result = run("migrate")
 
-    [backup] = layout.backups.glob("tower-v1-*.db")
+    [backup] = layout.backups.glob(f"tower-v{SCHEMA}-*.db")
     assert result.exit_code == 1
     assert result.stdout == ""
     assert len(result.stderr.splitlines()) == 1
-    assert result.stderr.startswith("karazhan: migration 0003_broken failed: ")
-    assert f"left at schema 2, as the transaction was rolled back; the backup is at {backup}" in (
-        result.stderr
+    assert result.stderr.startswith(f"karazhan: migration {broken.name} failed: ")
+    assert (
+        f"left at schema {NEXT_SCHEMA}, as the transaction was rolled back; the backup is at"
+        f" {backup}" in result.stderr
     )
     assert "Traceback" not in result.stderr
 
@@ -676,7 +688,7 @@ def test_doctor_warns_when_the_configured_journal_mode_is_not_the_towers_and_mig
         'warn  journal       wal, but the configuration asks for delete; run "karazhan migrate" to'
         " switch" in warned.stdout
     )
-    assert (migrated.exit_code, migrated.stdout) == (0, "tower is already at schema 1\n")
+    assert (migrated.exit_code, migrated.stdout) == (0, f"tower is already at schema {SCHEMA}\n")
     assert migrated.stderr == "karazhan: journal mode switched from wal to delete\n"
     assert "ok    journal       delete\n" in after.stdout
     assert run("migrate").stderr == ""
