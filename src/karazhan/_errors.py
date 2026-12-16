@@ -8,6 +8,15 @@ def reason(error: OSError) -> str:
     return error.strerror or str(error)
 
 
+def size_text(size_bytes: int) -> str:
+    """A size for a person: bytes, KiB or MiB."""
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024**2:
+        return f"{size_bytes / 1024:.0f} KiB"
+    return f"{size_bytes / 1024**2:.1f} MiB"
+
+
 class KarazhanError(Exception):
     """Base of every failure Karazhan expects; the command line prints its message and exits 1."""
 

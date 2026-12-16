@@ -10,7 +10,7 @@ from karazhan._parsers.python import PythonParser
 from karazhan._parsers.rst import RstParser
 from karazhan._parsers.text import TextParser
 
-__all__ = ["PARSERS", "Block", "ParsedDocument", "Parser", "decode", "parser_for"]
+__all__ = ["PARSERS", "Block", "ParsedDocument", "Parser", "decode", "looks_binary", "parser_for"]
 
 # The one registry: a parser is added here and nowhere else, and its suffixes follow from it.
 PARSERS: dict[str, type[Parser]] = {
@@ -19,12 +19,21 @@ PARSERS: dict[str, type[Parser]] = {
 }
 
 _UTF16_BOMS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+BINARY_PROBE = 8 * 1024  # a NUL byte within this many bytes of the start marks a file as binary
 
 
 def parser_for(path: str) -> type[Parser] | None:
     """The parser registered for the suffix of ``path`` (case ignored), or None."""
     suffix = PurePosixPath(path).suffix.lower()
     return next((parser for parser in PARSERS.values() if suffix in parser.suffixes), None)
+
+
+def looks_binary(data: bytes) -> bool:
+    """Whether ``data`` is a binary file: a NUL byte in its first 8 KiB.
+
+    UTF-16 text is full of NUL bytes, so a byte-order mark says it is text, which ``decode`` reads.
+    """
+    return b"\0" in data[:BINARY_PROBE] and not data.startswith(_UTF16_BOMS)
 
 
 def decode(data: bytes) -> tuple[str, str]:

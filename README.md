@@ -46,6 +46,7 @@ karazhan source add docs   # register a folder or a git work tree as a source (n
 karazhan source list       # the sources, with their document counts and when each was last synced
 karazhan source remove docs  # forget a source and its indexed text; the files are not touched
 karazhan sync              # read the sources and bring the index up to date
+karazhan sync docs --dry-run  # what a sync would do, without writing anything
 ```
 
 Every command takes `--tower DIR` (the directory that holds `.karazhan/`) and `--json` (one JSON document
@@ -72,7 +73,7 @@ question; it never touches a file on disk. From Python: `Tower.add_source`, `Tow
 
 ### Syncing
 
-`karazhan sync [NAME ...] [--verbose]` reads every source, or the ones named, in name order,
+`karazhan sync [NAME ...] [--dry-run] [--verbose]` reads every source, or the ones named, in name order,
 and brings the tower up to date. A source is scanned for files; each file is skipped, ignored, read as a
 document, or counted as unsupported, as below.
 
@@ -90,12 +91,17 @@ document, or counted as unsupported, as below.
   anything that points at it keeps working.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
-  lock as the other commands that write.
+  lock as the other commands that write, and `--dry-run` takes none and writes nothing.
 - **File types.** Markdown (`.md`, `.markdown`), plain text (`.txt`, `.text`), reStructuredText (`.rst`),
   HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). Any other
   suffix is counted as unsupported and not indexed. Text is UTF-8 (a byte-order mark is dropped), or
   UTF-16 when it starts with that mark; failing both it is read as cp1252, then latin-1, and the file
   is listed as a fallback encoding.
+- **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set
+  it; checked before the file is read), one that cannot be read (the reason is the operating system's)
+  and one with a NUL byte in its first 8 KiB (a binary file; UTF-16 text is told by its byte-order mark)
+  are skipped and reported, never fatal: the sync goes on and exits 0. A document already indexed from
+  a file that is skipped now stays in the tower.
 - **What is left out.** A source honours `.gitignore` at every level of a directory (a git source uses
   git's tracked files instead) and a `.karazhanignore` file in the same syntax, at every level of both.
   Some things are never indexed, whatever an ignore file says: the directories `.git`, `.hg`, `.svn`,
@@ -116,6 +122,10 @@ karazhan     63        0        0        3        210        0      2311  6651d2
 total       104        2        1        3        328        2      3515
 ```
 
+`--dry-run` does the same work, reads the same files and reports what would change, passage counts
+included, but writes nothing: no document, no fingerprint, no stamp, and no lock is taken (the report
+says `dry_run`, and a line on standard error says `dry run: nothing was written`).
+
 `revision` is the commit a git source was read at, with `(dirty)` when tracked files differ from it, and
 `-` for a directory. `--verbose` adds, below the table, each source's counts of ignored files,
 unsupported files, symbolic links skipped, fallback encodings and oversized passages (a fence, table
@@ -124,10 +134,11 @@ or list item over the size cap, which stays one passage). Each skipped file is o
 shows the progress; piped, or with `--json`, there is none. With no sources `sync` says
 `no sources; add one with "karazhan source add PATH"`.
 
-`--json` prints one document: `schema_version`, `dry_run`, `sources` (per source: `name`, `kind`,
-`revision`, `revision_dirty`, `added`, `changed`, `renamed`, `removed`, `unchanged`, `skipped`, a list of
-`path`, `reason` and `detail`; `ignored`, `unsupported`, `fallback_encoding`, a list of paths;
-`oversized_passages` and `passages`) and `totals`. From Python: `Tower.sync(names=None)`
+`--json` prints one document: `schema_version`, `dry_run`, `sources` and `totals`. Each source has `name`,
+`kind`, `revision`, `revision_dirty`, the counts `added`, `changed`, `renamed`, `removed` and
+`unchanged`, `skipped` (a list of `path`, `reason` and `detail`, the reason being `too_large`,
+`unreadable`, `binary` or `symlink_outside`), `ignored`, `unsupported`, `fallback_encoding` (a list of
+paths), `oversized_passages` and `passages`. From Python: `Tower.sync(names=None, *, dry_run=False)`
 returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s; an unknown name raises
 `SourceNotFoundError` before anything is written.
 
@@ -145,8 +156,8 @@ The directory is readable by its owner only (mode `0700`, the database `0600`). 
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
 A command that writes (`init`, `migrate`, `source add`, `source remove`, `sync`) holds a lock on
-`.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export` only
-reads: it takes no lock and copies one
+`.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export` and
+`sync --dry-run` only read: it takes no lock and copies one
 consistent snapshot, even while another command writes.
 
 A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in

@@ -1,5 +1,6 @@
 """The Curator's sync, through the Python API and the command line."""
 
+import errno
 import json
 import logging
 import os
@@ -28,9 +29,10 @@ from karazhan import (
 from karazhan._cli import main
 from karazhan._parsers import PARSERS
 from karazhan._parsers.markdown import MarkdownParser
+from karazhan._sources import SourceFile
 from karazhan._tower import Layout
 from tests._git import commit, git
-from tests._towers import SCHEMA, old_tower, writing
+from tests._towers import RUNNING_AS_ROOT, SCHEMA, old_tower, writing
 
 SECTIONS = "## Alpha\n\nalpha text\n\n## Beta\n\nbeta text\n\n## Gamma\n\ngamma text\n"
 LONG_AGO = 1_000_000_000 * 10**9  # a modification time far from any sync: its stat is trusted
@@ -759,6 +761,248 @@ def test_an_older_tower_needs_migration_before_a_sync(
         opened.sync()
 
 
+# Files that cannot be indexed: reported, skipped, never fatal.
+
+
+def skipped(report: SyncReport) -> list[tuple[str, str]]:
+    return [(file.path, file.reason) for file in only(report).skipped]
+
+
+def tower_with_the_limit(tower: Tower) -> Tower:
+    """The same tower, opened again so that it reads the environment's limit."""
+    return Tower.open(tower.path.parent.parent)
+
+
+def test_a_file_over_the_limit_is_skipped_before_it_is_read(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KARAZHAN_MAX_FILE_SIZE", "100")
+    add_source(tower, tmp_path, files={"big.md": "# Big\n\n" + "word " * 60, "small.md": "# S\n"})
+    with tower_with_the_limit(tower) as limited:
+        report = limited.sync()
+
+    [file] = only(report).skipped
+    assert (file.path, file.reason, file.detail) == (
+        "big.md",
+        "too_large",
+        "307 B is over the 100 B limit",
+    )
+    assert counts(only(report)) == (1, 0, 0, 0, 0)
+    assert rows(limited, "SELECT path FROM documents") == [("small.md",)]
+
+
+def test_the_default_limit_is_a_mebibyte_and_the_detail_says_both_sizes(
+    tower: Tower, tmp_path: Path
+) -> None:
+    add_source(tower, tmp_path, files={"dump.md": "x" * int(3.2 * 1024**2), "ok.md": "# Ok\n"})
+
+    report = tower.sync()
+
+    assert [(f.path, f.reason, f.detail) for f in only(report).skipped] == [
+        ("dump.md", "too_large", "3.2 MiB is over the 1.0 MiB limit")
+    ]
+
+
+def test_a_file_of_exactly_the_limit_is_read(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KARAZHAN_MAX_FILE_SIZE", "10")
+    add_source(tower, tmp_path, files={"a.txt": "0123456789", "b.txt": "0123456789a"})
+
+    with tower_with_the_limit(tower) as limited:
+        report = limited.sync()
+
+    assert (only(report).added, skipped(report)) == (1, [("b.txt", "too_large")])
+
+
+def test_a_file_that_cannot_be_read_is_skipped_with_the_reason_of_the_system(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_source(tower, tmp_path, files={"a.md": "# A\n", "b.md": "# B\n"})
+    real = SourceFile.read_bytes
+
+    def refuse(self: SourceFile) -> bytes:
+        if self.path == "a.md":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(self)
+
+    monkeypatch.setattr(SourceFile, "read_bytes", refuse)
+
+    report = tower.sync()
+
+    assert [(f.path, f.reason, f.detail) for f in only(report).skipped] == [
+        ("a.md", "unreadable", "Permission denied")
+    ]
+    assert counts(only(report)) == (1, 0, 0, 0, 0)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or RUNNING_AS_ROOT, reason="needs a permission bit that stops this user"
+)
+def test_a_file_with_no_read_permission_is_unreadable(tower: Tower, tmp_path: Path) -> None:
+    root = add_source(tower, tmp_path, files={"a.md": "# A\n", "secret.md": "# S\n"})
+    (root / "secret.md").chmod(0)
+
+    report = tower.sync()
+
+    assert skipped(report) == [("secret.md", "unreadable")]
+    assert only(report).added == 1
+
+
+def test_a_file_with_a_nul_byte_is_binary_and_one_with_a_utf16_mark_is_not(
+    tower: Tower, tmp_path: Path
+) -> None:
+    files: dict[str, str | bytes] = {
+        "image.md": b"# Looks like text\n\x00\x01\x02",
+        "late.txt": b"text " * 2000 + b"\x00",  # after the first 8 KiB: not looked at
+        "wide.txt": "hello\n".encode("utf-16"),
+        "plain.txt": "plain\n",
+    }
+    add_source(tower, tmp_path, files=files)
+
+    report = tower.sync()
+
+    assert skipped(report) == [("image.md", "binary")]
+    assert (
+        only(report).skipped[0].detail == "looks like a binary file: a NUL byte in the first 8 KiB"
+    )
+    assert rows(tower, "SELECT path FROM documents ORDER BY path") == [
+        ("late.txt",),
+        ("plain.txt",),
+        ("wide.txt",),
+    ]
+
+
+@pytest.mark.parametrize("make_skipped", ["large", "binary", "unreadable"])
+def test_an_indexed_file_that_can_no_longer_be_indexed_stays_and_is_reported(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_skipped: str
+) -> None:
+    root = add_source(tower, tmp_path, files={"a.md": SECTIONS, "b.md": "# B\n\nb\n"})
+    tower.sync()
+    before = passage_rows(tower, "a.md")
+    reason = {"large": "too_large", "binary": "binary", "unreadable": "unreadable"}[make_skipped]
+    if make_skipped == "large":
+        (root / "a.md").write_text(SECTIONS + "x" * (1024**2), encoding="utf-8")
+    elif make_skipped == "binary":
+        (root / "a.md").write_bytes(b"\x00" * 40)
+    else:
+        real = SourceFile.read_bytes
+
+        def refuse(self: SourceFile) -> bytes:
+            if self.path == "a.md":
+                raise OSError(errno.EIO, "Input/output error")
+            return real(self)
+
+        monkeypatch.setattr(SourceFile, "read_bytes", refuse)
+        os.utime(root / "a.md", ns=(LONG_AGO + 1, LONG_AGO + 1))
+
+    report = tower.sync()
+
+    assert skipped(report) == [("a.md", reason)]
+    assert (only(report).removed, only(report).changed) == (0, 0)
+    assert passage_rows(tower, "a.md") == before
+    assert only(report).passages == len(passage_rows(tower))
+
+
+def test_a_skip_does_not_stop_the_sync_of_the_files_after_it(tower: Tower, tmp_path: Path) -> None:
+    add_source(
+        tower,
+        tmp_path,
+        files={"a.md": b"\x00", "b.md": "# B\n", "c.md": "x" * (1024**2 + 1), "d.md": "# D\n"},
+    )
+
+    report = tower.sync()
+
+    assert counts(only(report)) == (2, 0, 0, 0, 0)
+    assert skipped(report) == [("a.md", "binary"), ("c.md", "too_large")]
+    assert report.skipped == 2
+
+
+def test_a_file_that_was_skipped_is_indexed_when_it_stops_being_skipped(
+    tower: Tower, tmp_path: Path
+) -> None:
+    root = add_source(tower, tmp_path, files={"a.md": b"\x00\x01"})
+    assert only(tower.sync()).skipped != ()
+
+    (root / "a.md").write_text("# A\n\nnow text\n", encoding="utf-8")
+
+    assert counts(only(tower.sync())) == (1, 0, 0, 0, 0)
+
+
+# A dry run reports what a sync would do and writes nothing.
+
+
+def database_state(tower: Tower) -> tuple[bytes, list[tuple[object, ...]]]:
+    return tower.path.read_bytes(), rows(tower, "SELECT key, value FROM meta ORDER BY key")
+
+
+def change_the_source(root: Path) -> None:
+    """One of each: a changed, a renamed, a removed, an added and a skipped file."""
+    write(root, {"a.md": SECTIONS.replace("beta text", "beta words"), "new.md": "# New\n\nnew\n"})
+    (root / "b.md").rename(root / "moved.md")
+    (root / "c.md").unlink()
+    write(root, {"binary.md": b"\x00"})
+
+
+def test_a_dry_run_changes_no_byte_of_the_tower(tower: Tower, tmp_path: Path) -> None:
+    files: dict[str, str | bytes] = {"a.md": SECTIONS, "b.md": "# B\n\nb\n", "c.md": "# C\n\nc\n"}
+    root = add_source(tower, tmp_path, files=files)
+    tower.sync()
+    change_the_source(root)
+    before = database_state(tower)
+
+    report = tower.sync(dry_run=True)
+
+    assert report.dry_run
+    assert counts(only(report)) == (1, 1, 1, 1, 0)
+    assert database_state(tower) == before
+    assert [(i.synced_at is None) for i in tower.sources()] == [False]
+
+
+def test_a_dry_run_of_a_tower_never_synced_leaves_the_fingerprint_empty(
+    tower: Tower, tmp_path: Path
+) -> None:
+    add_source(tower, tmp_path)
+    before = database_state(tower)
+
+    report = tower.sync(dry_run=True)
+
+    assert only(report).added == 1
+    assert database_state(tower) == before
+    assert tower.status().fingerprint["chunker"] is None
+    assert rows(tower, "SELECT count(*) FROM documents") == [(0,)]
+
+
+def test_a_dry_run_reports_what_the_sync_after_it_does(tower: Tower, tmp_path: Path) -> None:
+    files: dict[str, str | bytes] = {"a.md": SECTIONS, "b.md": "# B\n\nb\n", "c.md": "# C\n\nc\n"}
+    root = add_source(tower, tmp_path, files=files)
+    tower.sync()
+    change_the_source(root)
+
+    planned = tower.sync(dry_run=True).to_dict()
+    done = tower.sync().to_dict()
+
+    assert planned.pop("dry_run") is True
+    assert done.pop("dry_run") is False
+    assert planned == done
+    assert only(tower.sync()).passages == done["totals"]["passages"]  # type: ignore[index]
+
+
+def test_a_dry_run_takes_no_lock(tower: Tower, tmp_path: Path) -> None:
+    add_source(tower, tmp_path)
+    layout = Layout(tower.path.parent.parent)
+
+    with writing(layout):
+        report = tower.sync(dry_run=True)
+
+    assert only(report).added == 1
+
+
+def test_a_dry_run_still_names_an_unknown_source(tower: Tower) -> None:
+    with pytest.raises(SourceNotFoundError):
+        tower.sync(["nope"], dry_run=True)
+
+
 # The command line.
 
 
@@ -971,7 +1215,7 @@ def test_the_sync_command_takes_the_options_every_command_takes() -> None:
     result = run("sync", "--help")
 
     assert result.exit_code == 0
-    for option in ("--tower DIR", "--json", "--verbose"):
+    for option in ("--tower DIR", "--json", "--dry-run", "--verbose"):
         assert option in result.output
 
 
@@ -981,3 +1225,142 @@ def test_a_fallback_encoding_is_listed_in_json(home: Path) -> None:
     document = json.loads(run("sync", "--json").stdout)
 
     assert document["sources"][0]["fallback_encoding"] == ["old.txt"]
+
+
+def one_line(result: Result, line: str) -> None:
+    """The command skipped a file: exit 0 and the one stderr line, with nothing else in it."""
+    assert result.exit_code == 0
+    assert result.stderr == line + "\n"
+    assert "Traceback" not in result.stderr
+    assert result.exception is None
+
+
+def test_a_file_over_the_limit_is_one_clean_line_and_the_exit_is_0(home: Path) -> None:
+    make_source(home, "docs", {"dump.md": "x" * int(3.2 * 1024**2), "ok.md": "# Ok\n"})
+
+    result = run("sync")
+
+    one_line(result, "karazhan: skipped docs/dump.md: 3.2 MiB is over the 1.0 MiB limit")
+    assert result.stdout.splitlines()[1].split()[:7] == ["docs", "1", "0", "0", "0", "0", "1"]
+
+
+def test_the_limit_comes_from_the_environment_or_the_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_source(home, "docs", {"a.md": "# A\n\nsome words in here\n"})
+    monkeypatch.setenv("KARAZHAN_MAX_FILE_SIZE", "10")
+
+    from_the_environment = run("sync")
+
+    monkeypatch.delenv("KARAZHAN_MAX_FILE_SIZE")
+    (home / ".karazhan" / "config.toml").write_text("[sync]\nmax_file_size = 10\n")
+    from_the_file = run("sync")
+
+    for result in (from_the_environment, from_the_file):
+        one_line(result, "karazhan: skipped docs/a.md: 24 B is over the 10 B limit")
+
+
+def test_a_bad_limit_is_one_line_naming_where_it_came_from(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_source(home, "docs", {"a.md": "# A\n"})
+    monkeypatch.setenv("KARAZHAN_MAX_FILE_SIZE", "lots")
+
+    environment = run("sync")
+    monkeypatch.delenv("KARAZHAN_MAX_FILE_SIZE")
+    (home / ".karazhan" / "config.toml").write_text("[sync]\nmax_file_size = 0\n")
+    file = run("sync")
+
+    assert environment.exit_code == file.exit_code == 1
+    assert environment.stderr == (
+        "karazhan: KARAZHAN_MAX_FILE_SIZE is 'lots'; use a whole number of bytes above 0\n"
+    )
+    assert file.stderr == (
+        f"karazhan: max_file_size in {home.resolve() / '.karazhan' / 'config.toml'} is 0;"
+        " use a whole number of bytes above 0\n"
+    )
+    assert environment.stdout == file.stdout == ""
+
+
+def test_an_unreadable_file_is_one_clean_line_and_the_exit_is_0(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_source(home, "docs", {"a.md": "# A\n", "locked.md": "# Locked\n"})
+    real = SourceFile.read_bytes
+
+    def refuse(self: SourceFile) -> bytes:
+        if self.path == "locked.md":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(self)
+
+    monkeypatch.setattr(SourceFile, "read_bytes", refuse)
+
+    result = run("sync")
+
+    one_line(result, "karazhan: skipped docs/locked.md: Permission denied")
+    assert result.stdout.splitlines()[1].split()[:7] == ["docs", "1", "0", "0", "0", "0", "1"]
+
+
+def test_a_binary_file_is_one_clean_line_and_the_exit_is_0(home: Path) -> None:
+    make_source(home, "docs", {"a.md": "# A\n", "dump.txt": b"abc\x00def"})
+
+    result = run("sync")
+
+    one_line(
+        result,
+        "karazhan: skipped docs/dump.txt: looks like a binary file: a NUL byte in the first 8 KiB",
+    )
+
+
+def test_the_skips_of_a_source_are_listed_in_json_and_leave_standard_error_empty(
+    home: Path,
+) -> None:
+    make_source(home, "docs", {"dump.txt": b"abc\x00def"})
+
+    result = run("sync", "--json")
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    [source] = json.loads(result.stdout)["sources"]
+    assert source["skipped"] == [
+        {
+            "path": "dump.txt",
+            "reason": "binary",
+            "detail": "looks like a binary file: a NUL byte in the first 8 KiB",
+        }
+    ]
+
+
+def test_a_dry_run_says_so_on_standard_error_and_writes_nothing(home: Path) -> None:
+    make_source(home, "docs", {"a.md": SECTIONS})
+    database = home / ".karazhan" / "tower.db"
+    before = database.read_bytes()
+
+    result = run("sync", "--dry-run")
+
+    assert result.exit_code == 0
+    assert result.stderr == "karazhan: dry run: nothing was written\n"
+    assert result.stdout.splitlines()[1].split()[:8] == ["docs", "1", "0", "0", "0", "0", "0", "3"]
+    assert database.read_bytes() == before
+    assert json.loads(run("status", "--json").stdout)["documents"] == 0
+
+
+def test_a_dry_run_in_json_has_the_flag_and_no_note(home: Path) -> None:
+    make_source(home, "docs", {"a.md": SECTIONS})
+
+    result = run("sync", "--dry-run", "--json")
+
+    assert result.stderr == ""
+    document = json.loads(result.stdout)
+    assert (document["dry_run"], document["totals"]["added"]) == (True, 1)
+
+
+def test_a_dry_run_lists_the_skips_before_it_says_nothing_was_written(home: Path) -> None:
+    make_source(home, "docs", {"dump.txt": b"abc\x00def"})
+
+    result = run("sync", "--dry-run")
+
+    assert result.stderr.splitlines() == [
+        "karazhan: skipped docs/dump.txt: looks like a binary file: a NUL byte in the first 8 KiB",
+        "karazhan: dry run: nothing was written",
+    ]

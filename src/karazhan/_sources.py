@@ -14,6 +14,8 @@ from karazhan._ignore import IgnoreRules
 AUTO = "auto"  # not a source: it asks the registry which one fits a folder
 SYMLINK_OUTSIDE = "symlink_outside"
 UNREADABLE = "unreadable"
+TOO_LARGE = "too_large"
+BINARY = "binary"
 GIT_LINK_MODE = b"120000"  # a tracked symbolic link, in the index
 GIT_SUBMODULE_MODE = b"160000"  # a tracked commit of another repository: a directory on disk
 
@@ -33,7 +35,11 @@ class SourceFile:
 
 @dataclass(frozen=True)
 class SkippedFile:
-    """A file a scan could not offer: ``reason`` is ``symlink_outside`` or ``unreadable``."""
+    """A file a source or a sync left out, and why.
+
+    ``reason`` is ``symlink_outside`` or ``unreadable`` from a scan, and ``too_large``,
+    ``unreadable`` or ``binary`` from the sync that reads the file; ``detail`` says it in words.
+    """
 
     path: str
     reason: str

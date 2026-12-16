@@ -404,7 +404,7 @@ class SourceInfo:
 class SyncReport:
     """What ``sync`` did, source by source; ``to_dict()`` is its ``--json`` document.
 
-    The totals add up the sources; ``skipped`` counts files.
+    The totals add up the sources; ``skipped`` counts files. A dry run reports what a sync would do.
     """
 
     dry_run: bool
@@ -719,17 +719,24 @@ class Tower:
         ):
             return _source_info(_moroes.remove_source(connection, name))
 
-    def sync(self, names: Sequence[str] | None = None) -> SyncReport:
+    def sync(self, names: Sequence[str] | None = None, *, dry_run: bool = False) -> SyncReport:
         """Bring the index up to date with the sources: all of them, or the ones ``names`` give.
 
         Each document is written in a transaction of its own, so an interrupted sync leaves a
         consistent tower and the next one resumes. A file that cannot be indexed is skipped and
         reported, never fatal. An unknown name raises ``SourceNotFoundError`` before anything is
-        written.
+        written. With ``dry_run`` the report says what would happen and the tower is not written
+        to: no lock is taken.
         """
-        with (
-            self._working("sync") as connection,
-            _moroes.write_session(self._layout, connection, self._config.journal_mode),
-        ):
-            found = _curator.sync(connection, self._layout, names)
-        return SyncReport(False, tuple(found))
+        limit = self._config.max_file_size
+        with self._working("sync") as connection:
+            if dry_run:
+                found = _curator.sync(
+                    connection, self._layout, names, dry_run=True, max_file_size=limit
+                )
+            else:
+                with _moroes.write_session(self._layout, connection, self._config.journal_mode):
+                    found = _curator.sync(
+                        connection, self._layout, names, dry_run=False, max_file_size=limit
+                    )
+            return SyncReport(dry_run, tuple(found))

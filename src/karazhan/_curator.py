@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING
 
 from karazhan import _moroes
 from karazhan._chunker import CHUNKER_VERSION, Passage, chunk, chunker_fingerprint
-from karazhan._errors import reason
+from karazhan._errors import reason, size_text
 from karazhan._ignore import IgnoreRules
 from karazhan._moroes import DocumentRecord, StoredDocument, StoredPassage
-from karazhan._parsers import PARSERS, Parser, decode, parser_for
-from karazhan._sources import SOURCES, UNREADABLE, SkippedFile, SourceFile
+from karazhan._parsers import PARSERS, Parser, decode, looks_binary, parser_for
+from karazhan._sources import BINARY, SOURCES, TOO_LARGE, UNREADABLE, SkippedFile, SourceFile
 
 if TYPE_CHECKING:
     from karazhan._tower import Layout
@@ -36,7 +36,8 @@ class SourceSync:
     ``skipped`` are the files a scan or a read left out; ``ignored`` counts those the ignore rules
     removed and ``unsupported`` those no parser handles. ``fallback_encoding`` lists the documents
     read as cp1252 or latin-1, and ``oversized_passages`` counts the passages this sync made that no
-    rule could cut under the size cap. ``passages`` is what the source holds after the sync.
+    rule could cut under the size cap. ``passages`` is what the source holds after the sync (as it
+    would hold, in a dry run).
     """
 
     name: str
@@ -129,11 +130,23 @@ def _trusted(document: StoredDocument, file: SourceFile, parser: type[Parser]) -
     )
 
 
-def _read(file: SourceFile) -> bytes | SkippedFile:
+def _read(file: SourceFile, limit: int) -> bytes | SkippedFile:
+    """The bytes of a file, or why it is left out: too large (not read), unreadable or binary.
+
+    A skip is never fatal to the sync: it is reported, and a document already indexed stays.
+    """
+    if file.size > limit:
+        detail = f"{size_text(file.size)} is over the {size_text(limit)} limit"
+        return SkippedFile(file.path, TOO_LARGE, detail)
     try:
-        return file.read_bytes()
+        data = file.read_bytes()
     except OSError as error:
         return SkippedFile(file.path, UNREADABLE, reason(error))
+    if looks_binary(data):
+        return SkippedFile(
+            file.path, BINARY, "looks like a binary file: a NUL byte in the first 8 KiB"
+        )
+    return data
 
 
 def _plan(
@@ -172,10 +185,12 @@ def _covered(path: str, skipped: Sequence[SkippedFile]) -> bool:
 
 @dataclass
 class _Sync:
-    """The sync of one source: its connection and what it has found so far."""
+    """The sync of one source: its connection, whether it writes, and what it has found so far."""
 
     connection: _moroes.Connection
     source: _moroes.SyncSource
+    dry_run: bool
+    limit: int  # the largest file, in bytes, that is read
     stored: dict[str, StoredDocument]
     tally: _Tally = field(default_factory=_Tally)
     passages: int = 0  # the source's passages as they stand, as the sync goes
@@ -188,7 +203,7 @@ class _Sync:
             self.tally.unchanged += 1
             self._note_encoding(file.path, document.encoding)
             return
-        data = _read(file)
+        data = _read(file, self.limit)
         if isinstance(data, SkippedFile):
             self.tally.skipped.append(data)
             if document:
@@ -200,9 +215,10 @@ class _Sync:
             # The same content under a path that left the source: the document moved.
             document, renamed = gone[content_hash].popleft(), True
         if document and document.content_hash == content_hash and _is_current(document, parser):
-            _moroes.restat_document(
-                self.connection, document.id, file.path, file.size, file.modified_ns
-            )
+            if not self.dry_run:
+                _moroes.restat_document(
+                    self.connection, document.id, file.path, file.size, file.modified_ns
+                )
             self.tally.renamed += renamed
             self.tally.unchanged += not renamed
             self._note_encoding(file.path, document.encoding)
@@ -235,14 +251,16 @@ class _Sync:
         self._note_encoding(file.path, encoding)
         self.tally.oversized += sum(passage.oversized for passage in passages)
         if document is None:
-            _moroes.add_document(self.connection, self.source.id, record, passages)
+            if not self.dry_run:
+                _moroes.add_document(self.connection, self.source.id, record, passages)
             self.tally.added += 1
             self.passages += len(passages)
             return
         moved, inserted, dropped = _plan(
             _moroes.stored_passages(self.connection, document.id), passages
         )
-        _moroes.rewrite_document(self.connection, document.id, record, moved, inserted, dropped)
+        if not self.dry_run:
+            _moroes.rewrite_document(self.connection, document.id, record, moved, inserted, dropped)
         self.tally.renamed += renamed
         self.tally.changed += not renamed
         self.passages += len(passages) - document.passages
@@ -252,10 +270,12 @@ class _Sync:
             self.tally.fallback.append(path)
 
 
-def _sync_source(connection: _moroes.Connection, source: _moroes.SyncSource) -> SourceSync:
+def _sync_source(
+    connection: _moroes.Connection, source: _moroes.SyncSource, *, dry_run: bool, limit: int
+) -> SourceSync:
     scan = SOURCES[source.kind](source.location, {}).scan(IgnoreRules())
     stored = _moroes.stored_documents(connection, source.id)
-    work = _Sync(connection, source, stored)
+    work = _Sync(connection, source, dry_run, limit, stored)
     work.passages = sum(document.passages for document in stored.values())
     candidates: list[tuple[SourceFile, type[Parser]]] = []
     for file in scan.files:
@@ -274,13 +294,14 @@ def _sync_source(connection: _moroes.Connection, source: _moroes.SyncSource) -> 
         work.file(file, parser, gone)
         progress.info("syncing %s: %d/%d", source.name, done, len(candidates))
     removed = [document for queue in gone.values() for document in queue]
-    _moroes.finish_source(
-        connection,
-        source.id,
-        [document.id for document in removed],
-        scan.revision,
-        scan.revision_dirty,
-    )
+    if not dry_run:
+        _moroes.finish_source(
+            connection,
+            source.id,
+            [document.id for document in removed],
+            scan.revision,
+            scan.revision_dirty,
+        )
     tally = work.tally
     return SourceSync(
         name=source.name,
@@ -302,16 +323,23 @@ def _sync_source(connection: _moroes.Connection, source: _moroes.SyncSource) -> 
 
 
 def sync(
-    connection: _moroes.Connection, layout: "Layout", names: Sequence[str] | None
+    connection: _moroes.Connection,
+    layout: "Layout",
+    names: Sequence[str] | None,
+    *,
+    dry_run: bool,
+    max_file_size: int,
 ) -> list[SourceSync]:
-    """Bring the documents of the sources up to date; the caller holds the writer.
+    """Bring the documents of the sources up to date; the caller holds the writer unless a dry run.
 
     Each document is written in a transaction of its own, so a sync that stops halfway leaves a
-    consistent tower and the next one carries on.
+    consistent tower and the next one carries on. A dry run reads the same and writes nothing.
     """
     sources = _moroes.sync_sources(connection, names)
-    if sources:
+    if sources and not dry_run:
         previous = _moroes.read_fingerprint(connection, layout)
         if (current := current_fingerprint(previous)) != previous:
             _moroes.write_fingerprint(connection, current)
-    return [_sync_source(connection, source) for source in sources]
+    return [
+        _sync_source(connection, source, dry_run=dry_run, limit=max_file_size) for source in sources
+    ]

@@ -14,7 +14,8 @@ import pytest
 from click.testing import CliRunner, Result
 
 from karazhan import Tower, __version__, _moroes
-from karazhan._cli import _size, main
+from karazhan._cli import main
+from karazhan._errors import size_text
 from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
 from tests._git import commit, git
@@ -296,7 +297,7 @@ def test_export_prints_the_path_and_reports_the_size_on_standard_error(home: Pat
     assert result.stdout == "notes.db\n"
     assert (
         result.stderr
-        == f"karazhan: exported {_size((home / 'notes.db').stat().st_size)}, compacted\n"
+        == f"karazhan: exported {size_text((home / 'notes.db').stat().st_size)}, compacted\n"
     )
     if sys.platform != "win32":
         assert stat.S_IMODE((home / "notes.db").stat().st_mode) == 0o600
@@ -472,7 +473,7 @@ def test_a_file_that_is_not_a_tower_is_a_failure(tower: Layout) -> None:
     ],
 )
 def test_sizes_read_in_kib_and_mib(size: int, text: str) -> None:
-    assert _size(size) == text
+    assert size_text(size) == text
 
 
 def test_a_wal_tower_migrates_under_an_explicit_delete_mode(

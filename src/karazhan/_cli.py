@@ -26,6 +26,7 @@ from karazhan import (
     __version__,
 )
 from karazhan._curator import progress
+from karazhan._errors import size_text
 from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
 from karazhan._tower import CreateResult, sources_to_dict
 
@@ -66,14 +67,6 @@ def _fail(ctx: click.Context, error: KarazhanError, code: int) -> NoReturn:
 def _show(document: dict[str, object], as_json: bool, text: str) -> None:
     """Print the result: the JSON document, or the human text."""
     click.echo(json.dumps(document, indent=2) if as_json else text)
-
-
-def _size(size_bytes: int) -> str:
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    if size_bytes < 1024**2:
-        return f"{size_bytes / 1024:.0f} KiB"
-    return f"{size_bytes / 1024**2:.1f} MiB"
 
 
 def _rows(rows: list[tuple[str, str]]) -> str:
@@ -119,7 +112,7 @@ def _status_text(status: Status) -> str:
         [
             ("tower", str(status.tower)),
             ("schema", f"{status.tower_schema_version} (current)"),
-            ("size", _size(status.size_bytes)),
+            ("size", size_text(status.size_bytes)),
             ("sources", str(status.sources)),
             ("documents", str(status.documents)),
             ("passages", str(status.passages)),
@@ -227,7 +220,7 @@ def export(tower_path: Path | None, as_json: bool, destination: Path) -> None:
         result: ExportResult = tower.export(destination)
     _show(result.to_dict(), as_json, str(result.path))
     if not as_json:
-        click.echo(f"karazhan: exported {_size(result.size_bytes)}, compacted", err=True)
+        click.echo(f"karazhan: exported {size_text(result.size_bytes)}, compacted", err=True)
 
 
 @main.command(cls=_Command)
@@ -360,19 +353,24 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
 
 @main.command(cls=_Command)
 @click.argument("names", nargs=-1, metavar="[NAME]...")
+@click.option("--dry-run", is_flag=True, help="Report what would change and write nothing.")
 @click.option(
     "--verbose",
     is_flag=True,
     help="Also count the ignored files, unsupported types, symbolic links, fallback encodings and"
     " oversized passages of each source.",
 )
-def sync(tower_path: Path | None, as_json: bool, names: tuple[str, ...], verbose: bool) -> None:
+def sync(
+    tower_path: Path | None, as_json: bool, names: tuple[str, ...], dry_run: bool, verbose: bool
+) -> None:
     """Bring the index up to date with the sources: all of them, or the NAMEs given."""
     with _progress_line(not as_json), Tower.open(tower_path) as tower:
-        report = tower.sync(names or None)
+        report = tower.sync(names or None, dry_run=dry_run)
     _show(report.to_dict(), as_json, _sync_text(report, verbose))
     if not as_json:
         for source_report in report.sources:
             for file in source_report.skipped:
                 where = f"{source_report.name}/{file.path}" if file.path else source_report.name
                 click.echo(f"karazhan: skipped {where}: {file.detail}", err=True)
+        if dry_run:
+            click.echo("karazhan: dry run: nothing was written", err=True)

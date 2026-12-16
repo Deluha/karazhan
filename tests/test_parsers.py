@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from karazhan._parsers import PARSERS, Block, ParsedDocument, decode, parser_for
+from karazhan._parsers import PARSERS, Block, ParsedDocument, decode, looks_binary, parser_for
 from tests._documents import (
     HTML_ELEMENTS,
     MARKDOWN_ELEMENTS,
@@ -80,6 +80,25 @@ def test_no_suffix_belongs_to_two_parsers() -> None:
     suffixes = [suffix for parser in PARSERS.values() for suffix in parser.suffixes]
 
     assert len(suffixes) == len(set(suffixes))
+
+
+@pytest.mark.parametrize(
+    ("data", "binary"),
+    [
+        (b"plain text\n", False),
+        (b"", False),
+        (b"ab\x00cd", True),
+        (b"x" * 8192 + b"\x00", False),  # the NUL byte is past the first 8 KiB
+        (b"x" * 8191 + b"\x00", True),
+        ("hello\n".encode("utf-16"), False),  # UTF-16 is full of NUL bytes and says so
+        (codecs.BOM_UTF16_BE + b"\x00h", False),
+        (b"\xef\xbb\xbf\x00", True),  # a UTF-8 mark does not excuse a NUL byte
+    ],
+)
+def test_a_nul_byte_in_the_first_8_kib_marks_a_file_binary_unless_it_is_utf16(
+    data: bytes, binary: bool
+) -> None:
+    assert looks_binary(data) is binary
 
 
 def test_utf8_is_read_as_it_is() -> None:
