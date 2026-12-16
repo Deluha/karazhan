@@ -376,7 +376,8 @@ Confirmed at sign-off (owner, 2026-12-16):
   dirty flag (`git status --porcelain --untracked-files=no`). `--kind auto` picks git at a worktree root.
 - A parser returns a title and a flat list of blocks (kind, 1-based inclusive line range, text, heading
   path, level). Markdown, plain text and reStructuredText passages are their source lines verbatim; HTML and
-  Python passages are the extracted text; re-parsing a passage's line range reproduces its text. Parsers:
+  Python passages are the extracted text and cite their blocks' lines; for the three verbatim parsers,
+  re-parsing a passage's line range reproduces its text. Parsers:
   markdown (`.md`, `.markdown`), text (`.txt`, `.text`), rst (`.rst`), html (`.html`, `.htm`), python
   (`.py`, `.pyi`), all on the standard library. Other suffixes are counted, not indexed.
 - UTF-8 (byte-order mark removed), UTF-16 by its byte-order mark, then cp1252 and latin-1 as a reported
@@ -416,13 +417,22 @@ Confirmed at sign-off (owner, 2026-12-16):
   JSON of `source add`, `list` and `remove` (`location`, `documents`, `passages`, `added_at`, `synced_at`,
   `revision`, `revision_dirty`; `list` as `sources`), the `source` output lines, the `SyncReport` total
   properties and `SourceSync.to_dict`, the `sync` JSON's `dry_run`, per-source `name`, `kind`,
-  `revision_dirty`, `unsupported` and `passages`, the skip lines and their details (sizes as `_size`
+  `revision_dirty`, `unsupported` and `passages`, the skip lines and their details (sizes as `size_text`
   renders them, e.g. `1.0 MiB`), the `--verbose` line, `karazhan: dry run: nothing was written`, the
   no-sources message, the `max_file_size` errors, the progress line, and the skip detail `grew past the
   1.0 MiB limit since it was scanned`. Also confirmed: the module-map rows of `_sources.py`, `_ignore.py`,
   `_parsers/`, `_chunker.py` and `_curator.py`, the `registry` row of `checkers.md`,
   `workflows/adding-a-source.md` and `workflows/adding-a-parser.md` as drafted, and the two wording fixes
-  the routing evals asked for (`AGENTS.md` principle 1, the `recipes.md` row of the skill).
+  the routing evals asked for (`AGENTS.md` principle 1, the `recipes.md` row of the skill), with the
+  evals `route-new-parser` and `route-new-source-kind`.
+- After the second phase review (owner, 2026-12-16): extracted text (HTML, Python) is cut at block
+  boundaries, and a block still over the cap at word boundaries, each piece citing its block's lines, so
+  such passages may cite the same lines; with no `<main>`, every top-level `<article>` is read; the
+  built-in exclusions ignore case, the rules of ignore files do not. The messages filled in during the
+  fixes stand as a group: the `source add` errors, `no source named …`, `cannot read the ignore file …`,
+  the two git failure lines, `skipped[].path` as `""` for a whole source, the skip details `the file name
+  is not valid UTF-8`, the operating system's reason for a folder that cannot be searched and `no longer
+  the top of a git work tree`, and the Python parser's two warnings.
 
 ### Phase 5 — Maiden of Virtue: hygiene
 
