@@ -15,8 +15,9 @@ from click.testing import CliRunner, Result
 
 from karazhan import Tower, __version__, _moroes
 from karazhan._cli import _size, main
+from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
-from tests._towers import fresh_tower, old_tower, writing
+from tests._towers import add_next_migration, fresh_tower, old_tower, writing
 
 COMMANDS = ["init", "status", "doctor", "export", "migrate"]
 
@@ -595,3 +596,22 @@ def test_a_karazhan_file_with_no_schema_is_a_failure_with_a_remedy_not_a_migrati
         assert result.exit_code == 1
 
     assert 'remove it and run "karazhan init"' in run("status").stderr
+
+
+def test_a_failing_migration_is_one_line_naming_it_the_schema_and_the_backup(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(home, monkeypatch)
+    add_next_migration(monkeypatch, Migration(3, "0003_broken", "INSERT INTO nowhere;\n"))
+
+    result = run("migrate")
+
+    [backup] = layout.backups.glob("tower-v1-*.db")
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stderr.startswith("karazhan: migration 0003_broken failed: ")
+    assert f"left at schema 2, as the transaction was rolled back; the backup is at {backup}" in (
+        result.stderr
+    )
+    assert "Traceback" not in result.stderr
