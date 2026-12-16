@@ -445,6 +445,39 @@ def test_a_file_link_inside_the_source_is_followed_and_one_that_leaves_it_is_ski
     )
 
 
+def test_a_file_link_to_something_the_rules_exclude_is_ignored_not_indexed(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        {
+            ".gitignore": "drafts/\n*.tmp\n",
+            ".env": "KEY=1",
+            "node_modules/x.md": "# Dependency\n",
+            "drafts/d.md": "# Draft\n",
+            "scratch.tmp": "",
+            "real.md": "# Real\n",
+            "sub/ok.md": "# Ok\n",
+        },
+    )
+    link(tmp_path / "settings.txt", tmp_path / ".env")
+    link(tmp_path / "dep.md", tmp_path / "node_modules" / "x.md")
+    link(tmp_path / "draft.md", tmp_path / "drafts" / "d.md")
+    link(tmp_path / "scratch.txt", tmp_path / "scratch.tmp")
+    link(tmp_path / "sub" / "up.md", tmp_path / "real.md")  # a target the rules keep
+    link(tmp_path / "sub" / "same.md", Path("ok.md"))  # a relative link, kept
+
+    scan = DirectorySource(tmp_path.resolve(), {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == [
+        ".gitignore",
+        "real.md",
+        "sub/ok.md",
+        "sub/same.md",
+        "sub/up.md",
+    ]
+    # .env, node_modules/, drafts/ and scratch.tmp count once each, and so do the four links to them
+    assert (scan.ignored, scan.skipped) == (8, ())
+
+
 def test_a_directory_link_is_never_followed(tmp_path: Path) -> None:
     root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
     write(root, {"real/a.md": "", "b.md": ""})

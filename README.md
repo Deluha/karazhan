@@ -110,8 +110,8 @@ document, or counted as unsupported, as below.
   `dist`, `_build`, `target`, `site-packages`, `*.egg-info`, `.next`, `.nuxt`, `htmlcov`, `.idea` and
   `.vscode`, and the files `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.crt`, `*.cer`,
   `*.der`, `*.jks`, `*.keystore`, `*.kdbx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.netrc` and
-  `.pgpass`. A directory link is never followed, and a file link only when it points inside the source;
-  a git source skips tracked links.
+  `.pgpass`. A directory link is never followed, and a file link only when it points inside the source
+  to a file the rules keep; a git source skips tracked links.
 
 The summary has one row per source and a total:
 

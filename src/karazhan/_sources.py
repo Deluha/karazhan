@@ -138,7 +138,8 @@ class DirectorySource:
         """Walk the folder, honouring ``.gitignore`` and ``.karazhanignore``.
 
         A directory link is never followed. A file link is followed only when its target lies
-        inside the folder; one that points out is skipped, as ``symlink_outside``.
+        inside the folder and the rules leave the target in; one that points out is skipped, as
+        ``symlink_outside``, and one to an excluded target counts as ignored.
         """
         matcher = rules.matcher(self._root, gitignore=True)
         real_root = self._root.resolve()
@@ -172,9 +173,16 @@ class DirectorySource:
                         ignored += 1
                         continue
                     target = Path(entry.path).resolve()
-                    if entry.is_symlink() and not target.is_relative_to(real_root):
-                        skipped.append(SkippedFile(path, SYMLINK_OUTSIDE, f"points to {target}"))
-                        continue
+                    if entry.is_symlink():
+                        if not target.is_relative_to(real_root):
+                            skipped.append(
+                                SkippedFile(path, SYMLINK_OUTSIDE, f"points to {target}")
+                            )
+                            continue
+                        # A link must not lead to what the rules leave out: ``.env``, a dependency.
+                        if matcher.excludes(target.relative_to(real_root).as_posix(), False):
+                            ignored += 1
+                            continue
                     found = _file(self._root, path)
                     if isinstance(found, SourceFile):
                         files.append(found)
