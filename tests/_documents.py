@@ -89,12 +89,15 @@ _MALFORMED_TAGS = [
     "ul", "li", "pre", "table", "tr", "td", "script", "title", "span", "noscript", "template",
     "style",
 ]  # fmt: skip
-# Each word is numbered, so a word lost from a page is told from another one that remains.
+# Each word is numbered, so a word lost from a page is told from another one that remains. No page
+# has two words run together, so ``GLUED_WORDS`` (as in ``w1w2``) finds a merge the reader made.
 WORDS_IN_HTML = re.compile(r"w\d+")
+GLUED_WORDS = re.compile(r"\dw\d")
 _HTML_WORD = st.integers(0, 10**6).map(lambda n: f"w{n}")
+# A leaf ends in a space, so no two leaves run together in the page itself.
 _HTML_LEAF = st.one_of(
-    _HTML_WORD,
-    st.tuples(_HTML_WORD, _HTML_WORD).map(" &amp; ".join),
+    _HTML_WORD.map(lambda w: f"{w} "),
+    st.tuples(_HTML_WORD, _HTML_WORD).map(lambda t: f"{t[0]} &amp; {t[1]} "),
     st.just("\n"),
     st.just("<br>"),
 )
@@ -137,6 +140,17 @@ _HTML_LAYER = st.tuples(
     _HTML_WORD,
 ).map(lambda t: f"<{t[0]}>{t[1].format(t[2])}")
 _HTML_LAYERS = st.lists(_HTML_LAYER, min_size=2, max_size=4).map("".join)
+# Closed furniture side by side: the whole of a page, of an article or of a main.
+_HTML_NEIGHBOURS = st.tuples(
+    st.lists(
+        st.tuples(st.sampled_from(_FURNITURE_TAGS[:4]), _HTML_WORD).map(
+            lambda t: f"<{t[0]}>{t[1]}</{t[0]}>"
+        ),
+        min_size=2,
+        max_size=4,
+    ).map("".join),
+    st.sampled_from(["{}", "<article>{}</article>", "<main><header>{}</header>x</main>"]),
+).map(lambda t: t[1].format(t[0]))
 
 # The head a page may start with, closed or not; a holder (noscript, template) may be left open.
 HTML_HEADS = [
@@ -149,7 +163,12 @@ HTML_HEADS = [
 ]
 MALFORMED_HTML = st.tuples(
     st.sampled_from(HTML_HEADS),
-    st.one_of(st.recursive(_HTML_LEAF, _torn_element, max_leaves=12), HTML_RUN, _HTML_LAYERS),
+    st.one_of(
+        st.recursive(_HTML_LEAF, _torn_element, max_leaves=12),
+        HTML_RUN,
+        _HTML_LAYERS,
+        _HTML_NEIGHBOURS,
+    ),
     st.sampled_from(["body", "html", "bare"]),
 ).map(
     lambda t: {

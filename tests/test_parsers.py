@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 from karazhan._parsers import PARSERS, Block, ParsedDocument, decode, looks_binary, parser_for
 from karazhan._parsers.html import _FURNITURE, _ROOTS, _read, _root_of
 from tests._documents import (
+    GLUED_WORDS,
     HTML_ELEMENTS,
     HTML_HEADS,
     HTML_RUN,
@@ -842,7 +843,29 @@ def test_html_only_the_chrome_that_is_never_closed_is_read_and_the_closed_before
 def test_html_chrome_never_closed_in_turn_is_read_one_name_at_a_time() -> None:
     page = "<body><header>h</header><p>a</p><aside>s<nav>n<p>b</p></body>"
 
-    assert texts(parse("html", page)) == ["a", "sn", "b"]
+    assert texts(parse("html", page)) == ["a", "s", "n", "b"]
+
+
+def test_html_kept_furniture_does_not_run_into_its_neighbours() -> None:
+    page = "<header>Site title</header><footer>Copyright</footer>"
+
+    assert texts(parse("html", page)) == ["Site title", "Copyright"]
+
+
+@pytest.mark.parametrize("tag", ["header", "footer"])
+def test_html_an_articles_own_header_or_footer_does_not_run_into_its_text(tag: str) -> None:
+    page = f"<article><{tag}><span>By Ann</span></{tag}>Body text</article>"
+
+    assert texts(parse("html", page)) == ["By Ann", "Body text"]
+
+
+@pytest.mark.parametrize("chrome", ["nav", "aside", "header", "footer"])
+def test_html_chrome_that_is_never_closed_does_not_run_into_the_text_before_it(
+    chrome: str,
+) -> None:
+    page = f"<span>intro</span><{chrome}>menu"
+
+    assert texts(parse("html", page)) == ["intro", "menu"]
 
 
 def test_html_a_script_that_is_never_closed_is_not_read_as_text() -> None:
@@ -962,6 +985,13 @@ def _first_read_with_text(page: str) -> set[str]:
 @given(MALFORMED_HTML)
 def test_html_a_page_never_loses_a_word_of_the_first_read_that_has_text(page: str) -> None:
     assert _first_read_with_text(page) <= _words(parse("html", page).blocks)
+
+
+@settings(max_examples=300)
+@given(MALFORMED_HTML)
+def test_html_a_page_never_runs_two_words_together(page: str) -> None:
+    for block in parse("html", page).blocks:
+        assert not GLUED_WORDS.search(block.text)
 
 
 def test_html_nested_lists_give_each_item_its_own_block() -> None:

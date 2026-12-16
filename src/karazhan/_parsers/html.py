@@ -25,8 +25,9 @@ _HEADINGS = {f"h{level}": level for level in range(1, 7)}
 # The tags of these end the text before them, and the next text starts a new paragraph.
 _BLOCKS = frozenset(
     {
-        "html", "body", "main", "article", "section", "p", "div", "blockquote", "dl", "dt", "dd",
-        "figure", "figcaption", "details", "summary", "address", "form", "fieldset", "caption",
+        "html", "body", "main", "article", "section", "header", "footer", "nav", "aside", "p",
+        "div", "blockquote", "dl", "dt", "dd", "figure", "figcaption", "details", "summary",
+        "address", "form", "fieldset", "caption",
     }
 )  # fmt: skip
 # The first of these the page has is read: its one ``main``, else every top-level ``article``.
