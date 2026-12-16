@@ -222,11 +222,13 @@ def _transaction(connection: sqlite3.Connection) -> Iterator[None]:
     connection.execute("BEGIN IMMEDIATE")
     try:
         yield
+        connection.execute("COMMIT")
     except BaseException:
-        if connection.in_transaction:  # SQLite rolls back by itself after some errors
+        # A COMMIT that fails (a reader in the way, a full disk) leaves the transaction open, and
+        # SQLite rolls back by itself after some other errors: roll back whatever is still open.
+        if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
-    connection.execute("COMMIT")
 
 
 def _statements(sql: str) -> Iterator[str]:

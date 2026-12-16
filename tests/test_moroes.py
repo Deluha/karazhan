@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from importlib import resources
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -905,3 +906,65 @@ def test_a_karazhan_file_with_no_schema_is_damaged_not_in_need_of_migration(
         ForeignFileError, match=r'no schema.*damaged; remove it and run "karazhan init"'
     ):
         open_tower(layout)
+
+
+# A COMMIT that fails.
+
+
+class FailingCommit:
+    """A connection whose COMMIT fails, as a full disk or an I/O error would make it."""
+
+    def __init__(self, connection: _moroes.Connection) -> None:
+        self._connection = connection
+
+    def execute(self, sql: str, *arguments: object) -> sqlite3.Cursor:
+        if sql == "COMMIT":
+            raise sqlite3.OperationalError("disk I/O error")
+        return self._connection.execute(sql, *arguments)  # type: ignore[arg-type]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._connection, name)
+
+
+def test_a_commit_that_fails_is_rolled_back_and_the_failure_says_where_the_tower_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path)
+    add_next_migration(monkeypatch)
+
+    with closing(open_tower(layout)) as real:
+        connection = cast(_moroes.Connection, FailingCommit(real))
+        with pytest.raises(KarazhanError) as failure:
+            migrate_tower(connection, layout)
+
+        assert not real.in_transaction
+        assert real.execute("PRAGMA foreign_keys").fetchone() == (1,)
+        assert _moroes.schema_version(real) == 1
+    [backup] = layout.backups.glob("tower-v1-*.db")
+    assert str(failure.value).endswith(
+        f"disk I/O error; the tower is left at schema 1, as the transaction was rolled back;"
+        f" the backup is at {backup}"
+    )
+    assert "extra" not in tables(layout)
+
+
+def test_a_commit_a_reader_blocks_leaves_a_clean_connection_and_a_retry_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path)
+    add_next_migration(monkeypatch)
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with closing(open_tower(layout)) as connection:
+        with closing(sqlite3.connect(layout.database, isolation_level=None)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM meta").fetchall()  # holds a shared lock
+
+            with pytest.raises(TowerBusyError), _moroes.guard(layout, "migrate"):
+                migrate_tower(connection, layout)
+
+            assert not connection.in_transaction
+            assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
+            assert _moroes.schema_version(connection) == 1
+
+        assert migrate_tower(connection, layout).to_version == 2
