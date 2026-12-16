@@ -71,10 +71,11 @@ while the version is 0.x, a minor release may break a public item, and the entry
   the `<main>`, `<article>` or body the first reading that has text chose, so a `<main>` or an
   `<article>` inside it never replaces the text already read (when the root is an `<article>`, the
   ones inside it are read as well). A `<head>` never closed ends at the first tag that cannot be in a
-  head, not counting those inside its `<noscript>` or `<template>`, and at any `<body>`. A page with
-  no text left, because its `<main>` or `<article>` is empty, is read from its body; failing that,
-  with its header and footer kept; and one whose text is all in its furniture is read with all of it
-  kept, its `<nav>` and `<aside>` last.
+  head, not counting those inside its `<noscript>` or `<template>`; a `<body>` inside one does not
+  end it, unless every other reading of the page has no text. A page with no text left, because its
+  `<main>` or `<article>` is empty, is read from its body; failing that, with its header and footer
+  kept; and one whose text is all in its furniture is read with all of it kept, its `<nav>` and
+  `<aside>` last.
 - The built-in exclusions (dependency and build directories, `.env`, key and certificate files) match
   without regard to case, so `.ENV`, `ID_RSA`, `SERVER.PEM` and `Node_Modules/` are left out on every
   platform; the rules of a `.gitignore` or `.karazhanignore` file stay case-sensitive.

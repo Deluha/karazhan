@@ -746,34 +746,67 @@ def test_html_a_head_never_closed_holds_each_of_its_own_tags(head_tag: str) -> N
     assert texts(parse("html", page)) == ["text"]
 
 
-def test_html_a_head_never_closed_holds_its_noscript_and_template() -> None:
-    page = (
-        "<head><title>T</title><noscript>no js</noscript><template><p>t</p></template><p>text</p>"
-    )
-
-    assert texts(parse("html", page)) == ["text"]
-
-
 @pytest.mark.parametrize("holder", ["noscript", "template"])
-def test_html_the_tags_inside_a_heads_noscript_or_template_do_not_end_it(holder: str) -> None:
-    page = (
-        f"<head><title>T</title><{holder}><img src=x><p>pixel text</p></{holder}>"
-        "<script>s</script><p>text</p>"
-    )
+def test_html_a_head_never_closed_holds_its_noscript_and_template(holder: str) -> None:
+    # An <img> inside the holder must not end the head: the text after it is still the head's.
+    page = f"<head><title>T</title><{holder}><img src=x></{holder}>stray<p>text</p>"
 
     assert texts(parse("html", page)) == ["text"]
 
 
 @pytest.mark.parametrize(
-    "page",
+    ("page", "expected"),
     [
-        "<html><head><title>T</title><noscript><img src=x><body><h1>Post</h1>"
-        "<p>Real content</p></body></html>",
-        "<head><title>T</title><template><div>x</div><body><h1>Post</h1><p>Real content</p>",
+        (
+            "<html><head><title>T</title><template><body></body></template></head>"
+            "<body><h1>Post</h1><p>Real content</p></body></html>",
+            ["Post", "Real content"],
+        ),
+        (
+            "<html><head><title>T</title><template><body><p>card</p></body></template></head>"
+            "<body><h1>Post</h1><p>Real content</p></body></html>",
+            ["Post", "Real content"],
+        ),
+        (
+            "<html><head><title>T</title><noscript><body><p>Please enable JavaScript</p></body>"
+            "</noscript></head><body><h1>Post</h1><p>Real content</p></body></html>",
+            ["Post", "Real content"],
+        ),
+        (
+            "<head><title>T</title><noscript><body></body></noscript><p>Real content</p>",
+            ["Real content"],
+        ),
     ],
 )
-def test_html_a_body_ends_a_head_even_inside_its_noscript_or_template(page: str) -> None:
-    assert texts(parse("html", page)) == ["Post", "Real content"]
+def test_html_a_body_inside_a_heads_noscript_or_template_does_not_end_it(
+    page: str, expected: list[str]
+) -> None:
+    assert texts(parse("html", page)) == expected
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        (
+            "<html><head><title>T</title><noscript><img src=x><body><h1>Post</h1>"
+            "<p>Real content</p></body></html>",
+            ["Post", "Real content"],
+        ),
+        (
+            "<head><title>T</title><template><div>x</div><body><h1>Post</h1><p>Real content</p>",
+            ["Post", "Real content"],
+        ),
+        (  # read from its <main> as any page is, not from the whole body
+            "<head><title>T</title><noscript><img src=x><body><p>outside</p>"
+            "<main><p>Post</p></main>",
+            ["Post"],
+        ),
+    ],
+)
+def test_html_a_body_ends_a_head_inside_its_noscript_or_template_when_nothing_else_reads(
+    page: str, expected: list[str]
+) -> None:
+    assert texts(parse("html", page)) == expected
 
 
 @settings(max_examples=200)
@@ -857,6 +890,22 @@ def test_html_an_articles_own_header_or_footer_does_not_run_into_its_text(tag: s
     page = f"<article><{tag}><span>By Ann</span></{tag}>Body text</article>"
 
     assert texts(parse("html", page)) == ["By Ann", "Body text"]
+
+
+@pytest.mark.parametrize("tag", ["header", "footer"])
+def test_html_a_kept_header_or_footer_inside_a_heading_leaves_it_a_heading(tag: str) -> None:
+    page = f"<article><h1>A<{tag}>B</{tag}>C</h1><p>x</p></article>"
+
+    document = parse("html", page)
+
+    assert [(b.kind, b.text) for b in document.blocks] == [("heading", "A B C"), ("paragraph", "x")]
+    assert document.title == "A B C"
+
+
+def test_html_a_div_inside_a_heading_still_ends_it() -> None:
+    document = parse("html", "<body><h1>A<div>B</div></h1></body>")
+
+    assert [(b.kind, b.text) for b in document.blocks] == [("heading", "A"), ("paragraph", "B")]
 
 
 @pytest.mark.parametrize("chrome", ["nav", "aside", "header", "footer"])

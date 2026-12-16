@@ -19,7 +19,8 @@ _FURNITURE = _DROPPED | _PAGE_FURNITURE
 _CHROME = _FURNITURE - _RAW
 # The only start tags a head holds; any other one ends it, as in the HTML tree builder.
 _HEAD_TAGS = frozenset({"meta", "link", "title", "style", "script", "base"})
-# These hold markup of their own inside a head, which does not end it; only a body does.
+# These hold markup of their own inside a head, which does not end it, and neither does a body in
+# them, unless no other read of the page has text.
 _HEAD_HOLDERS = frozenset({"noscript", "template"})
 _HEADINGS = {f"h{level}": level for level in range(1, 7)}
 # The tags of these end the text before them, and the next text starts a new paragraph.
@@ -33,6 +34,14 @@ _BLOCKS = frozenset(
 # The first of these the page has is read: its one ``main``, else every top-level ``article``.
 _ROOTS = ("main", "article", "body")
 _BODY = ("body",)
+# The reads of a page that has no text yet, each with more kept than the one before.
+_STEPS = (
+    (_FURNITURE, _BODY),
+    (_DROPPED, _ROOTS),
+    (_DROPPED, _BODY),
+    (_RAW, _ROOTS),
+    (_RAW, _BODY),
+)
 
 
 def _collapse(text: str) -> str:
@@ -49,12 +58,14 @@ class _Furniture:
     every re-read of the page).
     """
 
-    def __init__(self, kept: Mapping[str, int]) -> None:
+    def __init__(self, kept: Mapping[str, int], *, body_ends_head: bool = False) -> None:
         self.tag: str | None = None
         self.ordinal = 0
         self._depth = 0
         self._holders = 0  # the noscript and template elements open inside a head
+        self.held_body = False  # a body start tag was met inside one of them
         self._kept = kept
+        self._body_ends_head = body_ends_head
         self._counts: Counter[str] = Counter()
 
     @property
@@ -89,18 +100,23 @@ class _Furniture:
         """Follow a head's own markup: a head never closed ends at the first tag not of a head."""
         if tag in _HEAD_HOLDERS:
             self._holders = max(self._holders + (1 if starting else -1), 0)
-        elif starting and (tag == "body" or (not self._holders and tag not in _HEAD_TAGS)):
-            self.tag = None
+        elif starting and tag not in _HEAD_TAGS:
+            in_holder_body = tag == "body" and self._holders > 0
+            self.held_body = self.held_body or in_holder_body
+            if not self._holders or (in_holder_body and self._body_ends_head):
+                self.tag = None
 
 
 class _Tags(HTMLParser):
     """A first pass: which tags the document has outside its furniture, to choose what is read."""
 
-    def __init__(self, furniture: frozenset[str], kept: Mapping[str, int]) -> None:
+    def __init__(
+        self, furniture: frozenset[str], kept: Mapping[str, int], *, body_ends_head: bool
+    ) -> None:
         super().__init__(convert_charrefs=True)
         self.seen: set[str] = set()
         self._tags = furniture
-        self._furniture = _Furniture(kept)
+        self._furniture = _Furniture(kept, body_ends_head=body_ends_head)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if not self._furniture.holds(tag, starting=True, furniture=tag in self._tags):
@@ -133,7 +149,13 @@ class _Extractor(HTMLParser):
     """The second pass: the blocks inside the root element, outside the dropped ones."""
 
     def __init__(
-        self, text: str, root: str | None, furniture: frozenset[str], kept: Mapping[str, int]
+        self,
+        text: str,
+        root: str | None,
+        furniture: frozenset[str],
+        kept: Mapping[str, int],
+        *,
+        body_ends_head: bool,
     ) -> None:
         super().__init__(convert_charrefs=True)
         self.blocks: list[Block] = []
@@ -147,7 +169,7 @@ class _Extractor(HTMLParser):
         # Before, in or after the root element; each top-level article is a root of its own.
         self._root_state = "before" if root else "in"
         self._root_depth = 0
-        self._drop = _Furniture(kept)
+        self._drop = _Furniture(kept, body_ends_head=body_ends_head)
         self._pre = False
         self._table_depth = 0
         self._list_item = False
@@ -165,6 +187,11 @@ class _Extractor(HTMLParser):
     def open_chrome(self) -> tuple[str, int] | None:
         """The chrome element the page ended inside, once ``finish`` has run."""
         return self._drop.open_chrome
+
+    @property
+    def held_body(self) -> bool:
+        """True when a ``<body>`` lay inside a head's ``<noscript>`` or ``<template>``."""
+        return self._drop.held_body
 
     def finish(self) -> None:
         self.close()
@@ -220,6 +247,15 @@ class _Extractor(HTMLParser):
             pending.start_line = self._line(lead.count("\n"))
         pending.end_line = max(pending.end_line, self._line(data.rstrip().count("\n")))
 
+    def _runs_on(self, tag: str) -> bool:
+        """True when the block tag leaves the item or heading in hand open, as a space.
+
+        A list item runs on through every block tag. A heading does so through the kept chrome
+        only (a ``<header>`` inside an article's ``<h1>``); a ``<div>`` or a ``<p>`` still ends it.
+        """
+        heading = self._block is not None and self._block.kind == "heading"
+        return self._list_item or (heading and tag in _CHROME)
+
     # Tables
 
     def _table_start(self, tag: str) -> None:
@@ -267,7 +303,7 @@ class _Extractor(HTMLParser):
         elif tag == "br":
             self._add(" ")
         elif tag in _BLOCKS:
-            if self._list_item:
+            if self._runs_on(tag):
                 self._add(" ")
             else:
                 self._open("paragraph", at_tag=tag == "p")
@@ -292,7 +328,7 @@ class _Extractor(HTMLParser):
                 self._list_item = False
                 self._flush()
             elif tag in _BLOCKS:
-                if self._list_item:
+                if self._runs_on(tag):
                     self._add(" ")
                 else:
                     self._flush()
@@ -360,22 +396,20 @@ class HtmlParser:
                 root = _root_of(text, _FURNITURE, kept, _ROOTS)
             extractor = _read(text, _FURNITURE, kept, root)
             choose = choose and not extractor.blocks
-        # A page with text in its body is never read as empty: each step below reads it again with
-        # more kept, until one has text. The body alone comes first (an empty ``<main>`` hides the
-        # rest), then the header and footer kept, then the menus and asides too, those last two
-        # by the root the page has and then by the body. What stays out is text that is never
-        # page text (a script, a style, a title) and a head's unclosed ``<noscript>`` or
-        # ``<template>`` with no ``<body>`` after it.
-        for furniture, roots in (
-            (_FURNITURE, _BODY),
-            (_DROPPED, _ROOTS),
-            (_DROPPED, _BODY),
-            (_RAW, _ROOTS),
-            (_RAW, _BODY),
-        ):
-            if extractor.blocks:
-                break
-            extractor = _read(text, furniture, kept, _root_of(text, furniture, kept, roots))
+        # A page with text inside its first ``<body>`` element is never read as empty: each step
+        # below reads it again with more kept, until one has text. The body alone comes first (an
+        # empty ``<main>`` hides the rest), then the header and footer kept, then the menus and
+        # asides too, those last two by the root the page has and then by the body. Last of all,
+        # the steps are tried again with a ``<body>`` that ends a head even inside its
+        # ``<noscript>`` or ``<template>``: a head's holder that is never closed holds the page
+        # in it. What stays out is text that is never page text (a script, a style, a title) and
+        # a head's unclosed ``<noscript>`` or ``<template>`` with no ``<body>`` after it.
+        for ends, steps in ((False, _STEPS), (True, ((_FURNITURE, _ROOTS), *_STEPS))):
+            for furniture, roots in steps:
+                if extractor.blocks or (ends and not extractor.held_body):
+                    break
+                root = _root_of(text, furniture, kept, roots, body_ends_head=ends)
+                extractor = _read(text, furniture, kept, root, body_ends_head=ends)
         blocks = tuple(extractor.blocks)
         title = extractor.title or next(
             (b.text for b in blocks if b.kind == "heading" and b.level == 1), stem(path)
@@ -384,20 +418,30 @@ class HtmlParser:
 
 
 def _root_of(
-    text: str, furniture: frozenset[str], kept: Mapping[str, int], roots: tuple[str, ...]
+    text: str,
+    furniture: frozenset[str],
+    kept: Mapping[str, int],
+    roots: tuple[str, ...],
+    *,
+    body_ends_head: bool = False,
 ) -> str | None:
     """The first of ``roots`` the page has outside ``furniture``, if any."""
-    tags = _Tags(furniture, kept)
+    tags = _Tags(furniture, kept, body_ends_head=body_ends_head)
     tags.feed(text)
     tags.close()
     return next((tag for tag in roots if tag in tags.seen), None)
 
 
 def _read(
-    text: str, furniture: frozenset[str], kept: Mapping[str, int], root: str | None
+    text: str,
+    furniture: frozenset[str],
+    kept: Mapping[str, int],
+    root: str | None,
+    *,
+    body_ends_head: bool = False,
 ) -> _Extractor:
     """Read the page once without ``furniture``, from ``root`` (all of it when None)."""
-    extractor = _Extractor(text, root, furniture, kept)
+    extractor = _Extractor(text, root, furniture, kept, body_ends_head=body_ends_head)
     extractor.feed(text)
     extractor.finish()
     return extractor

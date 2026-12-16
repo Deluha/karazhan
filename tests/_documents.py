@@ -149,7 +149,7 @@ _HTML_NEIGHBOURS = st.tuples(
         min_size=2,
         max_size=4,
     ).map("".join),
-    st.sampled_from(["{}", "<article>{}</article>", "<main><header>{}</header>x</main>"]),
+    st.sampled_from(["{}", "<article>{}</article>", "<main><header>{}</header>w1000001 </main>"]),
 ).map(lambda t: t[1].format(t[0]))
 
 # The head a page may start with, closed or not; a holder (noscript, template) may be left open.
@@ -160,6 +160,8 @@ HTML_HEADS = [
     "<head><title>T</title><noscript><img src=x></noscript></head>",
     "<head><title>T</title><noscript><img src=x>",
     "<head><title>T</title><template><div>x</div>",
+    "<head><title>T</title><template><body></body></template></head>",
+    "<head><title>T</title><noscript><body></body></noscript></head>",
 ]
 MALFORMED_HTML = st.tuples(
     st.sampled_from(HTML_HEADS),

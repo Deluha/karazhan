@@ -112,8 +112,9 @@ document, or counted as unsupported, as below.
   `<main>` or `<article>` is empty, is read from its body; failing that, with its header and footer
   kept; and one whose text is all in its furniture is read with all of it kept, its navigation and
   aside last. A `<head>` that is never closed ends at the first tag that cannot be in a head, not
-  counting those inside its `<noscript>` or `<template>`, and at any `<body>`. Any other suffix is
-  counted as unsupported and not indexed.
+  counting those inside its `<noscript>` or `<template>`; a `<body>` inside one does not end it, unless
+  every other reading of the page has no text. Any other suffix is counted as unsupported and not
+  indexed.
   Text is UTF-8 (a byte-order mark is dropped), or UTF-16 when it starts with that mark; failing both it
   is read as cp1252, then latin-1, and the file is listed as a fallback encoding.
 - **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set it;
