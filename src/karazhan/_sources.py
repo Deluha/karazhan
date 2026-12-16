@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import ClassVar, Protocol
 
 from karazhan._errors import KarazhanError, is_utf8, printable, reason
-from karazhan._ignore import IgnoreRules
+from karazhan._ignore import FolderNotSearchableError, IgnoreRules
 
 AUTO = "auto"  # not a source: it asks the registry which one fits a folder
 SYMLINK_OUTSIDE = "symlink_outside"
@@ -162,6 +162,11 @@ class DirectorySource:
             except OSError as error:
                 skipped.append(SkippedFile(directory, UNREADABLE, reason(error)))
                 continue
+            try:
+                matcher.read_rules(directory)
+            except FolderNotSearchableError as error:  # listed, but its entries cannot be examined
+                skipped.append(SkippedFile(directory, UNREADABLE, reason(error)))
+                continue
             for entry in listing:
                 path = f"{directory}/{entry.name}" if directory else entry.name
                 if entry.is_dir(follow_symlinks=False):
@@ -303,8 +308,12 @@ class GitSource:
         for path, mode in entries.items():
             if mode == GIT_SUBMODULE_MODE:
                 continue
-            if mode == GIT_LINK_MODE or matcher.excludes(path, False):
-                ignored += 1
+            try:
+                if mode == GIT_LINK_MODE or matcher.excludes(path, False):
+                    ignored += 1
+                    continue
+            except FolderNotSearchableError as error:  # as for the tracked file itself below
+                skipped.append(SkippedFile(path, UNREADABLE, reason(error)))
                 continue
             if bad := _bad_name(path):
                 skipped.append(bad)

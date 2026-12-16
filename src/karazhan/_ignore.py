@@ -1,5 +1,6 @@
 """The Curator's ignore rules: gitignore syntax and the built-in exclusions, in plain Python."""
 
+import errno
 import os
 import re
 import stat
@@ -116,6 +117,10 @@ def _expression(segments: list[str]) -> str | None:
     return expression
 
 
+class FolderNotSearchableError(PermissionError):
+    """A folder that can be listed but not searched: its ignore files cannot be looked for."""
+
+
 @dataclass(frozen=True)
 class Rule:
     """One pattern of an ignore file, compiled."""
@@ -198,8 +203,16 @@ class TreeMatcher:
     def _read(self, directory: str, name: str) -> IgnoreFile | None:
         path = self._root / directory / name
         try:
-            if not stat.S_ISREG(os.lstat(path).st_mode):  # a link is not followed out of the root
-                return None
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EPERM):  # no search bit: no ignore file is known
+                raise FolderNotSearchableError(error.errno, error.strerror) from error
+            raise KarazhanError(f"cannot read the ignore file {path}: {reason(error)}") from error
+        if not stat.S_ISREG(mode):  # a link is not followed out of the root
+            return None
+        try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
             return None
@@ -214,6 +227,13 @@ class TreeMatcher:
             found = (self._read(directory, name) for name in self._names)
             self._layers[directory] = above + tuple(file for file in found if file)
         return self._layers[directory]
+
+    def read_rules(self, directory: str) -> None:
+        """Read the ignore files below ``directory`` now, so ``excludes`` cannot fail on them.
+
+        Raises ``FolderNotSearchableError`` for a folder this user can list but not search.
+        """
+        self._layers_at(directory)
 
     def _is_virtual_environment(self, path: str) -> bool:
         try:

@@ -455,6 +455,19 @@ def test_a_folder_that_cannot_be_examined_for_a_virtual_environment_mark_does_no
     assert (paths_of(scan.files), scan.skipped) == (["locked/a.md", "ok.md"], ())
 
 
+def test_a_folder_that_can_be_listed_but_not_searched_is_skipped_not_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, {"locked/a.md": "", "ok.md": ""})
+    refuse_stat(monkeypatch, "locked/.gitignore", lstat=True)  # mode r--: no search bit
+    refuse_stat(monkeypatch, "locked/.karazhanignore", lstat=True)
+
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["ok.md"]
+    assert scan.skipped == (SkippedFile("locked", "unreadable", "Permission denied"),)
+
+
 def test_a_link_to_a_file_that_cannot_be_examined_is_skipped_as_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -635,6 +648,19 @@ def test_a_tracked_name_that_is_not_utf8_is_skipped(tmp_path: Path) -> None:
     assert scan.skipped == (
         SkippedFile("bad\\udcff.md", "unreadable", "the file name is not valid UTF-8"),
     )
+
+
+def test_a_tracked_file_in_a_folder_that_cannot_be_searched_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path)
+    commit(repo, {"locked/a.md": "# A\n"}, "second")
+    refuse_stat(monkeypatch, "locked/.karazhanignore", lstat=True)
+
+    scan = git_scan(repo)
+
+    assert paths_of(scan.files) == ["README.md"]
+    assert scan.skipped == (SkippedFile("locked/a.md", "unreadable", "Permission denied"),)
 
 
 def test_a_tracked_file_deleted_from_the_working_tree_is_simply_absent(tmp_path: Path) -> None:

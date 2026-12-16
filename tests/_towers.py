@@ -3,7 +3,7 @@
 import errno
 import os
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
@@ -24,20 +24,22 @@ NEXT_SCHEMA = SCHEMA + 1
 LATEST_FIXTURE = FIXTURES / f"schema-{SCHEMA:04d}.db"
 
 
-def refuse_stat(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    """Make ``os.stat`` fail with EACCES for any path that ends in ``name``, even for root.
+def refuse_stat(monkeypatch: pytest.MonkeyPatch, name: str, *, lstat: bool = False) -> None:
+    """Make ``os.stat`` (``os.lstat`` with ``lstat``) fail with EACCES on a path ending in ``name``.
 
-    A folder this user cannot enter makes ``stat`` fail so, for any path through it; the test
-    needs no permission bit, so it runs as root and on Windows too.
+    ``name`` is a file name, or the last segments of a path ("locked/.gitignore"). A folder this
+    user cannot enter makes ``stat`` fail so, for any path through it; the test needs no permission
+    bit, so it runs as root and on Windows too.
     """
-    real = os.stat
+    function = "lstat" if lstat else "stat"
+    real: Callable[..., os.stat_result] = getattr(os, function)
 
-    def stat(path: Any, *arguments: Any, **keywords: Any) -> os.stat_result:
-        if Path(os.fsdecode(path)).name == name:
+    def refuse(path: Any, *arguments: Any, **keywords: Any) -> os.stat_result:
+        if Path(os.fsdecode(path)).as_posix().endswith(f"/{name}"):
             raise PermissionError(errno.EACCES, "Permission denied")
         return real(path, *arguments, **keywords)
 
-    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, function, refuse)
 
 
 def make_undecodable(parent: Path, name: bytes, *, directory: bool = False) -> None:

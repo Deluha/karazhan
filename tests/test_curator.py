@@ -1421,6 +1421,18 @@ def test_a_link_that_cannot_be_examined_is_one_clean_line_and_the_exit_is_0(
     assert result.stdout.splitlines()[1].split()[:7] == ["docs", "2", "0", "0", "0", "0", "1"]
 
 
+def test_a_folder_that_can_be_listed_but_not_searched_is_one_clean_line_and_the_exit_is_0(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_source(home, "docs", {"a.md": "# A\n", "locked/b.md": "# B\n"})
+    refuse_stat(monkeypatch, "locked/.gitignore", lstat=True)  # mode r--, for any user
+
+    result = run("sync")
+
+    one_line(result, "karazhan: skipped docs/locked: Permission denied")
+    assert result.stdout.splitlines()[1].split()[:7] == ["docs", "1", "0", "0", "0", "0", "1"]
+
+
 def test_a_git_source_whose_folder_is_gone_is_one_clean_line_and_the_exit_is_0(home: Path) -> None:
     repo = repository(home, "repo", {"README.md": "# Repo\n\nwords\n"})
     assert run("source", "add", "repo").exit_code == 0
