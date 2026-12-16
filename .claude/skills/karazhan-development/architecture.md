@@ -15,6 +15,7 @@ Where code goes and what it is called. The systems and their codenames are defin
 | `src/karazhan/_moroes.py` | Moroes, the store: the only module that opens a connection or runs SQL; the migration runner, the write lock, the journal mode | Phase 3 |
 | `src/karazhan/_migrations/` | The numbered, forward-only SQL migrations, shipped in the wheel | Phase 3 |
 | `src/karazhan/_sources.py` | The Curator's sources: the `Source` protocol, the `SOURCES` registry, the directory and git sources | Phase 4 |
+| `src/karazhan/_ignore.py` | The Curator's ignore rules: a gitignore-syntax matcher and the built-in exclusions, on the standard library | Phase 4 |
 | `src/karazhan/_*.py` | Engine modules, one per system or concern, private | Phase 3 on |
 | `tests/` | Every test, and `conftest.py` with the offline guard | Phase 1 |
 | `tools/` | Development scripts: set-up, verify, the checkers, the agent hooks' logic | Phase 1 |

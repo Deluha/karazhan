@@ -1,17 +1,30 @@
 """Sources through the Python API: registering, listing and removing them, and the registry."""
 
+import os
 import re
 import sqlite3  # noqa: TID251 - plants documents and passages, which only a sync will write
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from karazhan import KarazhanError, SourceInfo, SourceNotFoundError, Tower
-from karazhan._sources import AUTO, SOURCES, DirectorySource, GitSource, detect_kind
+from karazhan._ignore import IgnoreRules
+from karazhan._sources import (
+    AUTO,
+    SOURCES,
+    DirectorySource,
+    GitSource,
+    Scan,
+    SkippedFile,
+    SourceFile,
+    detect_kind,
+)
 from karazhan._tower import sources_to_dict
 from tests._git import commit, git
+from tests._towers import RUNNING_AS_ROOT
 
 
 @pytest.fixture
@@ -274,3 +287,316 @@ def test_a_source_survives_closing_the_tower(
         assert [s.name for s in opened.sources()] == ["docs"]
     with pytest.raises(KarazhanError, match="is closed"):
         opened.sources()
+
+
+# Scanning: what a source offers once the ignore rules have had their say.
+
+
+def write(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def link(path: Path, target: Path, *, directory: bool = False) -> None:
+    try:
+        path.symlink_to(target, target_is_directory=directory)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot create symbolic links")
+
+
+def paths_of(scan_files: tuple[SourceFile, ...]) -> list[str]:
+    return [file.path for file in scan_files]
+
+
+def test_a_directory_scan_offers_its_files_in_path_order_with_their_size_and_time(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path, {"z.md": "# Z\n", "a.md": "# A\n", "sub/deeper/c.txt": "abc", "sub/b.md": "b"})
+
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["a.md", "sub/b.md", "sub/deeper/c.txt", "z.md"]
+    assert (scan.revision, scan.revision_dirty, scan.ignored, scan.skipped) == (None, None, 0, ())
+    deeper = scan.files[2]
+    assert (deeper.size, deeper.modified_ns) == (
+        3,
+        (tmp_path / "sub" / "deeper" / "c.txt").stat().st_mtime_ns,
+    )
+    assert deeper.read_bytes() == b"abc"
+
+
+def test_a_directory_scan_leaves_out_what_the_ignore_rules_name(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        {
+            "kept.md": "",
+            ".gitignore": "*.tmp\ndrafts/\n",
+            ".karazhanignore": "secret.md\n!restored.tmp\n",
+            "scratch.tmp": "",
+            "restored.tmp": "",
+            "secret.md": "",
+            "drafts/a.md": "",
+            "node_modules/x.js": "",
+            ".env": "KEY=1",
+            "sub/.karazhanignore": "local.md\n",
+            "sub/local.md": "",
+            "sub/kept.md": "",
+        },
+    )
+
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == [
+        ".gitignore",
+        ".karazhanignore",
+        "kept.md",
+        "restored.tmp",
+        "sub/.karazhanignore",
+        "sub/kept.md",
+    ]
+    # scratch.tmp, secret.md and .env; drafts/, node_modules/ and sub/local.md count once each
+    assert scan.ignored == 6
+
+
+def test_an_empty_directory_scans_to_nothing(tmp_path: Path) -> None:
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert (scan.files, scan.ignored, scan.skipped) == ((), 0, ())
+
+
+def test_a_scan_does_not_walk_below_an_excluded_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, {"build/a/b/c.md": "", "ok.md": ""})
+    listed: list[str] = []
+    real_scandir = os.scandir
+
+    def spy(path: Path) -> Any:
+        listed.append(Path(path).name)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", spy)
+
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert (paths_of(scan.files), scan.ignored, scan.skipped) == (["ok.md"], 1, ())
+    assert listed == [tmp_path.name]
+
+
+def test_a_directory_that_cannot_be_listed_is_skipped_not_fatal(tmp_path: Path) -> None:
+    if os.name == "nt" or RUNNING_AS_ROOT:
+        pytest.skip("needs a permission bit that stops this user")
+    write(tmp_path, {"locked/a.md": "", "ok.md": ""})
+    (tmp_path / "locked").chmod(0o000)
+
+    try:
+        scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+    finally:
+        (tmp_path / "locked").chmod(0o700)
+
+    assert paths_of(scan.files) == ["ok.md"]
+    [skipped] = scan.skipped
+    assert (skipped.path, skipped.reason) == ("locked", "unreadable")
+
+
+def test_a_file_link_inside_the_source_is_followed_and_one_that_leaves_it_is_skipped(
+    tmp_path: Path,
+) -> None:
+    root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+    write(root, {"real.md": "# Real\n"})
+    write(elsewhere, {"secret.md": "# Secret\n"})
+    link(root / "inside.md", root / "real.md")
+    link(root / "outside.md", elsewhere / "secret.md")
+
+    scan = DirectorySource(root.resolve(), {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["inside.md", "real.md"]
+    assert scan.files[0].size == len("# Real\n")
+    assert scan.skipped == (
+        SkippedFile(
+            "outside.md", "symlink_outside", f"points to {(elsewhere / 'secret.md').resolve()}"
+        ),
+    )
+
+
+def test_a_directory_link_is_never_followed(tmp_path: Path) -> None:
+    root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+    write(root, {"real/a.md": "", "b.md": ""})
+    write(elsewhere, {"secret.md": ""})
+    link(root / "outward", elsewhere, directory=True)
+    link(root / "inward", root / "real", directory=True)
+
+    scan = DirectorySource(root.resolve(), {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["b.md", "real/a.md"]
+    assert scan.skipped == ()
+
+
+def test_a_link_the_rules_exclude_is_not_reported_and_a_broken_one_is_left_out(
+    tmp_path: Path,
+) -> None:
+    root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+    write(root, {".gitignore": "ignored.md\n", "a.md": ""})
+    write(elsewhere, {"secret.md": ""})
+    link(root / "ignored.md", elsewhere / "secret.md")
+    link(root / "broken.md", root / "missing.md")
+
+    scan = DirectorySource(root.resolve(), {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == [".gitignore", "a.md"]
+    assert (scan.ignored, scan.skipped) == (1, ())
+
+
+def git_scan(root: Path) -> Scan:
+    return GitSource(root.resolve(), {}).scan(IgnoreRules())
+
+
+def test_a_git_scan_offers_the_tracked_files_at_the_commit(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    commit(repo, {"docs/b.md": "# B\n", "a.txt": "a"}, "second")
+    write(repo, {"untracked.md": "# Not tracked\n"})
+
+    scan = git_scan(repo)
+
+    assert paths_of(scan.files) == ["README.md", "a.txt", "docs/b.md"]
+    assert scan.revision == git(repo, "rev-parse", "HEAD").strip()
+    assert (scan.revision_dirty, scan.ignored, scan.skipped) == (False, 0, ())
+    assert scan.files[2].read_bytes() == b"# B\n"
+
+
+def test_a_git_scan_says_when_a_tracked_file_differs_from_the_commit(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    write(repo, {"untracked.md": "x"})
+    assert git_scan(repo).revision_dirty is False
+
+    write(repo, {"README.md": "# Changed\n"})
+
+    assert git_scan(repo).revision_dirty is True
+    assert git_scan(repo).files[0].size == len("# Changed\n")
+
+
+def test_a_repository_with_no_commit_has_no_revision_and_no_files(tmp_path: Path) -> None:
+    empty = folder(tmp_path, "empty")
+    git(empty, "init", "-q")
+    write(empty, {"a.md": "# A\n"})
+
+    scan = git_scan(empty)
+
+    assert (scan.revision, scan.revision_dirty, scan.files, scan.ignored) == (None, None, (), 0)
+
+
+def test_a_git_scan_reads_karazhanignore_and_the_built_in_rules_but_not_gitignore(
+    tmp_path: Path,
+) -> None:
+    repo = repository(tmp_path)
+    commit(
+        repo,
+        {
+            ".gitignore": "*.md\n",
+            ".karazhanignore": "private/\nsecret.txt\n",
+            "kept.md": "# Tracked despite the pattern\n",
+            "private/a.txt": "",
+            "secret.txt": "",
+            ".env": "KEY=1",
+            "vendor/lib.py": "",
+            "docs/.karazhanignore": "local.txt\n",
+            "docs/local.txt": "",
+            "docs/kept.txt": "",
+        },
+        "rules",
+    )
+    git(repo, "add", "-f", "kept.md")
+    git(repo, "commit", "-q", "-m", "forced")
+
+    scan = git_scan(repo)
+
+    assert paths_of(scan.files) == [
+        ".gitignore",
+        ".karazhanignore",
+        "README.md",
+        "docs/.karazhanignore",
+        "docs/kept.txt",
+        "kept.md",
+    ]
+    assert scan.ignored == 5
+
+
+def test_a_tracked_file_deleted_from_the_working_tree_is_simply_absent(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    commit(repo, {"gone.md": "x", "kept.md": "y"}, "two")
+    (repo / "gone.md").unlink()
+
+    scan = git_scan(repo)
+
+    assert paths_of(scan.files) == ["README.md", "kept.md"]
+    assert (scan.skipped, scan.revision_dirty) == ((), True)
+
+
+def test_a_tracked_link_is_skipped_and_counted(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    link(repo / "readme-link.md", repo / "README.md")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "link")
+
+    scan = git_scan(repo)
+
+    assert git(repo, "ls-files", "-s").count("120000") == 1
+    assert (paths_of(scan.files), scan.ignored, scan.skipped) == (["README.md"], 1, ())
+
+
+def test_a_tracked_directory_replaced_by_a_link_out_of_the_tree_is_skipped(
+    tmp_path: Path,
+) -> None:
+    repo = repository(tmp_path)
+    commit(repo, {"docs/a.md": "# A\n"}, "docs")
+    elsewhere = folder(tmp_path, "elsewhere")
+    write(elsewhere, {"a.md": "# Secret\n"})
+    (repo / "docs" / "a.md").unlink()
+    (repo / "docs").rmdir()
+    link(repo / "docs", elsewhere, directory=True)
+
+    scan = git_scan(repo)
+
+    assert paths_of(scan.files) == ["README.md"]
+    assert scan.skipped == (
+        SkippedFile("docs/a.md", "symlink_outside", "docs leads outside the source"),
+    )
+
+
+def test_a_git_scan_never_writes_to_the_repository(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    os.utime(repo / "README.md", ns=(1, 1))  # stale stat data: git status would refresh the index
+    index = (repo / ".git" / "index").read_bytes()
+
+    git_scan(repo)
+
+    assert (repo / ".git" / "index").read_bytes() == index
+
+
+def test_a_git_scan_without_git_is_one_clean_error_naming_the_source_and_the_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path)
+    monkeypatch.setenv("PATH", "")
+
+    with pytest.raises(KarazhanError) as caught:
+        git_scan(repo)
+
+    assert str(caught.value).startswith(f"cannot run git for the source {repo.resolve()}: ")
+    assert str(caught.value).endswith(
+        "install git, or remove the source and add it with --kind directory"
+    )
+    assert "\n" not in str(caught.value)
+
+
+def test_a_git_scan_of_a_folder_that_is_no_longer_a_repository_is_one_clean_error(
+    tmp_path: Path,
+) -> None:
+    plain = folder(tmp_path, "plain")
+
+    with pytest.raises(
+        KarazhanError, match=rf"git failed in the source {re.escape(str(plain.resolve()))}: "
+    ):
+        git_scan(plain)

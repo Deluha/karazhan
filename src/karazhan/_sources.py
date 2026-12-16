@@ -1,11 +1,77 @@
 """The Curator's sources: where documents come from, and the one registry that names them."""
 
 import os
+import stat
 import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Protocol
 
+from karazhan._errors import KarazhanError, reason
+from karazhan._ignore import IgnoreRules
+
 AUTO = "auto"  # not a source: it asks the registry which one fits a folder
+SYMLINK_OUTSIDE = "symlink_outside"
+UNREADABLE = "unreadable"
+GIT_LINK_MODE = b"120000"  # a tracked symbolic link, in the index
+GIT_SUBMODULE_MODE = b"160000"  # a tracked commit of another repository: a directory on disk
+
+
+@dataclass(frozen=True)
+class SourceFile:
+    """A file a source offers: its POSIX path from the source root, size and modification time."""
+
+    path: str
+    size: int
+    modified_ns: int
+    root: Path
+
+    def read_bytes(self) -> bytes:
+        return (self.root / self.path).read_bytes()
+
+
+@dataclass(frozen=True)
+class SkippedFile:
+    """A file a scan could not offer: ``reason`` is ``symlink_outside`` or ``unreadable``."""
+
+    path: str
+    reason: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class Scan:
+    """What a source offers: its files, sorted by path, and what was left out.
+
+    ``revision`` and ``revision_dirty`` are the commit a git source is at and whether tracked files
+    differ from it; both are None for a directory, and for a repository with no commit.
+    ``ignored`` counts what the ignore rules removed: files, and for a directory source a whole
+    excluded directory counts once, its contents are not walked.
+    """
+
+    revision: str | None
+    revision_dirty: bool | None
+    files: tuple[SourceFile, ...]
+    ignored: int
+    skipped: tuple[SkippedFile, ...] = ()
+
+
+def _scan(
+    revision: str | None,
+    revision_dirty: bool | None,
+    files: list[SourceFile],
+    ignored: int,
+    skipped: list[SkippedFile],
+) -> Scan:
+    """A ``Scan`` with its files and skipped files in path order, whatever order they were found."""
+    return Scan(
+        revision,
+        revision_dirty,
+        tuple(sorted(files, key=lambda file: file.path)),
+        ignored,
+        tuple(sorted(skipped, key=lambda file: file.path)),
+    )
 
 
 class Source(Protocol):
@@ -14,21 +80,130 @@ class Source(Protocol):
     kind: ClassVar[str]
     needs: ClassVar[str]  # what a folder must be for this kind, for the message when it is not
 
+    def __init__(self, root: Path, settings: Mapping[str, object]) -> None:
+        """``root`` is the resolved folder; ``settings`` the JSON stored with it (none read yet)."""
+
     @classmethod
     def detect(cls, root: Path) -> bool:
         """Whether ``root``, a directory, is this kind of source."""
         ...
 
+    def scan(self, rules: IgnoreRules) -> Scan:
+        """The files of the source that survive ``rules``; never reads their contents."""
+        ...
+
+
+def _file(root: Path, path: str) -> SourceFile | SkippedFile:
+    try:
+        info = os.stat(root / path)
+    except OSError as error:
+        return SkippedFile(path, UNREADABLE, reason(error))
+    return SourceFile(path, info.st_size, info.st_mtime_ns, root)
+
 
 class DirectorySource:
-    """Every file below a folder."""
+    """Every file below a folder that the ignore rules leave in."""
 
     kind: ClassVar[str] = "directory"
     needs: ClassVar[str] = "a directory"
 
+    def __init__(self, root: Path, settings: Mapping[str, object]) -> None:
+        self._root = root
+
     @classmethod
     def detect(cls, root: Path) -> bool:
         return root.is_dir()
+
+    def scan(self, rules: IgnoreRules) -> Scan:
+        """Walk the folder, honouring ``.gitignore`` and ``.karazhanignore``.
+
+        A directory link is never followed. A file link is followed only when its target lies
+        inside the folder; one that points out is skipped, as ``symlink_outside``.
+        """
+        matcher = rules.matcher(self._root, gitignore=True)
+        real_root = self._root.resolve()
+        files: list[SourceFile] = []
+        skipped: list[SkippedFile] = []
+        ignored, pending = 0, [""]
+        while pending:
+            directory = pending.pop()
+            try:
+                with os.scandir(self._root / directory) as entries:
+                    listing = list(entries)
+            except OSError as error:
+                skipped.append(SkippedFile(directory, UNREADABLE, reason(error)))
+                continue
+            for entry in listing:
+                path = f"{directory}/{entry.name}" if directory else entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    if matcher.excludes(path, True):
+                        ignored += 1
+                    else:
+                        pending.append(path)
+                elif (
+                    entry.is_file()
+                ):  # a regular file, or a link to one; a link to a directory is not
+                    if matcher.excludes(path, False):
+                        ignored += 1
+                        continue
+                    target = Path(entry.path).resolve()
+                    if entry.is_symlink() and not target.is_relative_to(real_root):
+                        skipped.append(SkippedFile(path, SYMLINK_OUTSIDE, f"points to {target}"))
+                        continue
+                    found = _file(self._root, path)
+                    if isinstance(found, SourceFile):
+                        files.append(found)
+                    else:
+                        skipped.append(found)
+        return _scan(None, None, files, ignored, skipped)
+
+
+def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
+    """Run git in ``root`` with a fixed argument list and no shell.
+
+    ``--no-optional-locks`` keeps ``git status`` from refreshing the index: a source is only read.
+    """
+    return subprocess.run(  # noqa: S603
+        ["git", "--no-optional-locks", "-c", "core.quotepath=off", *arguments],  # noqa: S607
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+
+
+def _git_output(root: Path, *arguments: str, allow_failure: bool = False) -> bytes | None:
+    """Standard output of a git command; None for a failure the caller accepts, else an error."""
+    try:
+        done = _git(root, *arguments)
+    except OSError as error:
+        raise KarazhanError(
+            f"cannot run git for the source {root}: {reason(error)};"
+            " install git, or remove the source and add it with --kind directory"
+        ) from error
+    if done.returncode == 0:
+        return done.stdout
+    if allow_failure:
+        return None
+    lines = os.fsdecode(done.stderr).strip().splitlines()
+    raise KarazhanError(f"git failed in the source {root}: {lines[-1] if lines else 'no message'}")
+
+
+def _tracked_file(
+    root: Path, real_root: Path, path: str, inside: dict[str, bool]
+) -> SourceFile | SkippedFile | None:
+    """A tracked file read from the working tree; None when no regular file is there now."""
+    directory = path.rpartition("/")[0]
+    if directory not in inside:  # one check per directory: a link may lead out through it
+        inside[directory] = (root / directory).resolve().is_relative_to(real_root)
+    if not inside[directory]:
+        return SkippedFile(path, SYMLINK_OUTSIDE, f"{directory} leads outside the source")
+    try:
+        mode = os.lstat(root / path).st_mode
+    except (FileNotFoundError, NotADirectoryError):  # deleted from the working tree
+        return None
+    except OSError as error:
+        return SkippedFile(path, UNREADABLE, reason(error))
+    return _file(root, path) if stat.S_ISREG(mode) else None
 
 
 class GitSource:
@@ -37,20 +212,55 @@ class GitSource:
     kind: ClassVar[str] = "git"
     needs: ClassVar[str] = "the top level of a git work tree (git must be installed)"
 
+    def __init__(self, root: Path, settings: Mapping[str, object]) -> None:
+        self._root = root
+
     @classmethod
     def detect(cls, root: Path) -> bool:
         """Whether ``root`` is the top of a work tree; false when git is missing or fails."""
         try:
-            found = subprocess.run(
-                ["git", "-c", "core.quotepath=off", "rev-parse", "--show-toplevel"],  # noqa: S607
-                cwd=root,
-                capture_output=True,
-                check=False,
-            )
+            found = _git(root, "rev-parse", "--show-toplevel")
         except OSError:  # git is not installed, or cannot run here
             return False
         top = os.fsdecode(found.stdout).rstrip("\n")
         return found.returncode == 0 and Path(top).resolve() == root.resolve()
+
+    def scan(self, rules: IgnoreRules) -> Scan:
+        """List what git tracks, read from the working tree, at the checked-out commit.
+
+        ``.karazhanignore`` and the built-in exclusions apply; ``.gitignore`` does not, since git's
+        own list is the tracked set. A tracked link counts as ignored. A tracked file that is not a
+        regular file in the working tree now is left out, and one that is reached through a link
+        out of the work tree is skipped, as ``symlink_outside``.
+        """
+        root = self._root
+        head = _git_output(root, "rev-parse", "--verify", "--quiet", "HEAD", allow_failure=True)
+        revision = head.decode("ascii").strip() if head else None
+        dirty = None
+        if revision is not None:
+            dirty = bool(_git_output(root, "status", "--porcelain", "--untracked-files=no"))
+        listing = _git_output(root, "ls-files", "--stage", "-z") or b""
+        entries = {}  # a path in conflict is listed once per stage
+        for entry in filter(None, listing.split(b"\0")):
+            meta, _, name = entry.partition(b"\t")
+            entries[os.fsdecode(name)] = meta.split(b" ", 1)[0]
+        matcher, real_root = rules.matcher(root, gitignore=False), root.resolve()
+        files: list[SourceFile] = []
+        skipped: list[SkippedFile] = []
+        ignored = 0
+        inside: dict[str, bool] = {}
+        for path, mode in entries.items():
+            if mode == GIT_SUBMODULE_MODE:
+                continue
+            if mode == GIT_LINK_MODE or matcher.excludes(path, False):
+                ignored += 1
+                continue
+            found = _tracked_file(root, real_root, path, inside)
+            if isinstance(found, SourceFile):
+                files.append(found)
+            elif found is not None:
+                skipped.append(found)
+        return _scan(revision, dirty, files, ignored, skipped)
 
 
 # Registration order is detection order: git is tried first, the directory is the fallback.
