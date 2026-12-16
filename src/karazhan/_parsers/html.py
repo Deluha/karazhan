@@ -10,6 +10,7 @@ _DROPPED = frozenset({"script", "style", "nav", "aside", "noscript", "template",
 # A page's header and footer are furniture, but those inside the ``main`` or ``article`` that is
 # read belong to its content: an article's own header holds its title.
 _PAGE_FURNITURE = frozenset({"header", "footer"})
+_FURNITURE = _DROPPED | _PAGE_FURNITURE
 _HEADINGS = {f"h{level}": level for level in range(1, 7)}
 # The tags of these end the text before them, and the next text starts a new paragraph.
 _BLOCKS = frozenset(
@@ -27,14 +28,24 @@ def _collapse(text: str) -> str:
 
 
 class _Tags(HTMLParser):
-    """A first pass: which tags the document has, to choose the element whose content is read."""
+    """A first pass: which tags the document has outside its furniture, to choose what is read."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.seen: set[str] = set()
+        self._furniture = 0  # the open elements whose content is left out
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.seen.add(tag)
+        if tag == "body":
+            self._furniture = 0  # a head that is never closed ends where the body starts
+        if not self._furniture:
+            self.seen.add(tag)
+        if tag in _FURNITURE:
+            self._furniture += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _FURNITURE:
+            self._furniture = max(0, self._furniture - 1)
 
 
 class _Pending:
@@ -157,7 +168,8 @@ class _Extractor(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "title" and not self._title_done:
             self._in_title = True
-        if self._follow_root(tag, starting=True) or self._dropped(tag, starting=True):
+        # Furniture is told first: an article inside an ``aside`` or a ``nav`` is not a root.
+        if self._dropped(tag, starting=True) or self._follow_root(tag, starting=True):
             return
         if self._pre:
             return
@@ -250,7 +262,11 @@ class _Extractor(HTMLParser):
                 if self._drop_depth == 0:
                     self._drop = None
             return True
-        if starting and tag in self._dropped_tags:
+        # Outside the root a header and a footer are the page's, even when an article's are kept.
+        furniture = tag in self._dropped_tags or (
+            tag in _PAGE_FURNITURE and self._root_state != "in"
+        )
+        if starting and furniture:
             if not (self._pre or self._table_depth):
                 self._flush()
             self._drop = tag

@@ -143,11 +143,12 @@ def _is_moved(entry: os.DirEntry[str], real_root: Path, path: str) -> bool:
 def _is_junction(entry: os.DirEntry[str], real_root: Path, path: str) -> bool:
     """Whether a directory entry is a Windows junction, a directory link that is not a symlink.
 
-    Python 3.12 can tell; 3.11 cannot, so there a directory that leads elsewhere is one.
+    Python 3.12 can tell; 3.11 cannot, so on Windows a directory that leads elsewhere is one.
+    Junctions exist nowhere else, and a symbolic link has been refused before this is asked.
     """
     if sys.version_info >= (3, 12):
         return entry.is_junction()
-    return _is_moved(entry, real_root, path)
+    return os.name == "nt" and _is_moved(entry, real_root, path)
 
 
 class DirectorySource:

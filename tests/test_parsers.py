@@ -556,6 +556,31 @@ def test_html_drops_the_page_chrome_between_articles() -> None:
     assert texts(parse("html", page)) == ["one", "two"]
 
 
+@pytest.mark.parametrize("furniture", ["aside", "nav", "header", "footer"])
+def test_html_an_article_inside_the_page_furniture_is_not_read(furniture: str) -> None:
+    page = (
+        f"<body><article><p>one</p></article><{furniture}><article>teaser</article></{furniture}>"
+        "<article><p>two</p></article></body>"
+    )
+
+    assert texts(parse("html", page)) == ["one", "two"]
+
+
+def test_html_a_page_whose_only_article_is_in_an_aside_is_read_from_its_body() -> None:
+    page = "<body><p>real</p><aside><article>teaser</article></aside></body>"
+
+    assert texts(parse("html", page)) == ["real"]
+
+
+def test_html_an_article_inside_an_aside_inside_an_article_leaves_the_outer_one_closing() -> None:
+    page = (
+        "<body><article><aside><article>x</article></aside><p>y</p></article>"
+        "<p>outside</p><article><p>z</p></article></body>"
+    )
+
+    assert texts(parse("html", page)) == ["y", "z"]
+
+
 def test_html_an_article_in_another_article_is_read_once() -> None:
     page = (
         "<body><article><p>outer</p><article><p>inner</p></article><p>tail</p></article>"

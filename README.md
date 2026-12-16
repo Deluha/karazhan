@@ -102,8 +102,8 @@ document, or counted as unsupported, as below.
 - **File types.** Markdown (`.md`, `.markdown`), plain text (`.txt`, `.text`), reStructuredText (`.rst`),
   HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). Of an HTML
   page, with a `<main>` only `<main>` is read, else every top-level `<article>` (one inside another is
-  read with it), else the body; a page's navigation, header and footer outside the article, and its
-  scripts, are left out. Any other suffix is counted as unsupported and not indexed. Text is UTF-8 (a
+  read with it), else the body; a page's navigation, aside, header and footer outside the article (with any article inside them),
+  and its scripts, are left out. Any other suffix is counted as unsupported and not indexed. Text is UTF-8 (a
   byte-order mark is dropped), or UTF-16 when it starts with that mark; failing both it is read as
   cp1252, then latin-1, and the file is listed as a fallback encoding.
 - **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set

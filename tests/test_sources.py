@@ -5,9 +5,11 @@ import re
 import shutil
 import sqlite3  # noqa: TID251 - plants documents and passages, which only a sync will write
 import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -587,6 +589,35 @@ def test_a_directory_that_leads_elsewhere_is_told_from_one_that_does_not(tmp_pat
         moved = {entry.name: _is_moved(entry, root.resolve(), entry.name) for entry in entries}
 
     assert moved == {"real": False, "outward": True, "inward": True}
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 12), reason="3.12 asks the entry, whatever the system")
+@pytest.mark.parametrize(("name", "expected"), [("posix", False), ("nt", True)])
+def test_a_directory_that_leads_elsewhere_is_taken_for_a_junction_on_windows_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, expected: bool
+) -> None:
+    write(tmp_path, {"real/a.md": ""})
+    monkeypatch.setattr(_sources, "_is_moved", lambda entry, root, path: True)
+    monkeypatch.setattr(_sources, "os", SimpleNamespace(name=name, path=os.path))
+
+    with os.scandir(tmp_path) as entries:
+        [entry] = entries
+        assert _sources._is_junction(entry, tmp_path, "real") is expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions exist on Windows only")
+def test_a_real_junction_out_of_the_source_is_not_followed(tmp_path: Path) -> None:
+    import _winapi
+
+    root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+    write(root, {"a.md": ""})
+    write(elsewhere, {"secret.md": ""})
+    _winapi.CreateJunction(str(elsewhere), str(root / "junction"))  # type: ignore[attr-defined,unused-ignore]
+
+    scan = DirectorySource(root.resolve(), {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["a.md"]
+    assert (scan.skipped, scan.ignored) == ((), 0)
 
 
 def test_a_link_the_rules_exclude_is_not_reported_and_a_broken_one_is_left_out(
