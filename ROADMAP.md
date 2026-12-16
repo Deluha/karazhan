@@ -418,9 +418,11 @@ Confirmed at sign-off (owner, 2026-12-16):
   properties and `SourceSync.to_dict`, the `sync` JSON's `dry_run`, per-source `name`, `kind`,
   `revision_dirty`, `unsupported` and `passages`, the skip lines and their details (sizes as `_size`
   renders them, e.g. `1.0 MiB`), the `--verbose` line, `karazhan: dry run: nothing was written`, the
-  no-sources message, the `max_file_size` errors and the progress line. Also confirmed: the module-map rows
-  of `_sources.py`, `_ignore.py`, `_parsers/`, `_chunker.py` and `_curator.py`, the `registry` row of
-  `checkers.md`, and `workflows/adding-a-source.md` and `workflows/adding-a-parser.md` as drafted.
+  no-sources message, the `max_file_size` errors, the progress line, and the skip detail `grew past the
+  1.0 MiB limit since it was scanned`. Also confirmed: the module-map rows of `_sources.py`, `_ignore.py`,
+  `_parsers/`, `_chunker.py` and `_curator.py`, the `registry` row of `checkers.md`,
+  `workflows/adding-a-source.md` and `workflows/adding-a-parser.md` as drafted, and the two wording fixes
+  the routing evals asked for (`AGENTS.md` principle 1, the `recipes.md` row of the skill).
 
 ### Phase 5 — Maiden of Virtue: hygiene
 
