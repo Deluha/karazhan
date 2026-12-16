@@ -346,6 +346,9 @@ Confirmed at sign-off (owner, 2026-12-16):
 - After the second review (owner, 2026-12-16): a rollback journal satisfies `journal_mode = "auto"`, so
   `auto` moves a tower out of write-ahead logging on a detected network drive but never back into it;
   the routing eval for a schema change expects the owner to be asked first.
+- At the pull request's review (owner, 2026-12-16): the public details filled in during implementation
+  stand: `Tower.path`, `DoctorReport.ok` and `DoctorCheck`, the `doctor` status `skip`, `doctor --verbose`,
+  and the JSON fields of `init`, `status`, `export` and `migrate`, including `journal_switch`.
 
 ### Phase 4 — The Curator: ingestion
 
