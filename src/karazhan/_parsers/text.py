@@ -16,6 +16,7 @@ class TextParser:
     name: ClassVar[str] = "text"
     version: ClassVar[int] = 1
     suffixes: ClassVar[tuple[str, ...]] = (".txt", ".text")
+    verbatim: ClassVar[bool] = True
 
     def parse(self, text: str, path: str) -> ParsedDocument:
         lines = text.split("\n")

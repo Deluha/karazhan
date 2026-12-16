@@ -257,6 +257,7 @@ class HtmlParser:
     name: ClassVar[str] = "html"
     version: ClassVar[int] = 1
     suffixes: ClassVar[tuple[str, ...]] = (".html", ".htm")
+    verbatim: ClassVar[bool] = False
 
     def parse(self, text: str, path: str) -> ParsedDocument:
         tags = _Tags()

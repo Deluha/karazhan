@@ -47,6 +47,7 @@ class MarkdownParser:
     name: ClassVar[str] = "markdown"
     version: ClassVar[int] = 1
     suffixes: ClassVar[tuple[str, ...]] = (".md", ".markdown")
+    verbatim: ClassVar[bool] = True
 
     def parse(self, text: str, path: str) -> ParsedDocument:
         lines = text.split("\n")

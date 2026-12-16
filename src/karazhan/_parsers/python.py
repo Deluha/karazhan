@@ -95,6 +95,7 @@ class PythonParser:
     name: ClassVar[str] = "python"
     version: ClassVar[int] = 1
     suffixes: ClassVar[tuple[str, ...]] = (".py", ".pyi")
+    verbatim: ClassVar[bool] = False
 
     def parse(self, text: str, path: str) -> ParsedDocument:
         file_name = path.rsplit("/", 1)[-1]

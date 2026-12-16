@@ -29,11 +29,16 @@ class ParsedDocument:
 
 
 class Parser(Protocol):
-    """Parses one kind of file into a ``ParsedDocument``; ``version`` follows its output."""
+    """Parses one kind of file into a ``ParsedDocument``; ``version`` follows its output.
+
+    ``verbatim`` says that a block's text is its source lines as they are, so a passage can be cut
+    from the lines of the file.
+    """
 
     name: ClassVar[str]
     version: ClassVar[int]
     suffixes: ClassVar[tuple[str, ...]]
+    verbatim: ClassVar[bool]
 
     def parse(self, text: str, path: str) -> ParsedDocument: ...
 

@@ -1,0 +1,254 @@
+"""The Curator's chunker: a parsed document cut into heading-aware passages with a size target."""
+
+import hashlib
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from itertools import accumulate
+
+from karazhan._parsers import Block, ParsedDocument
+
+CHUNKER_VERSION = 1
+# Provisional until the embedding model of Phase 8 sets the input limit (ROADMAP.md, *Phase 4*).
+UNIT = "words"
+TARGET = 200
+MAX = 300
+OVERLAP = 40
+
+_HEADING = "heading"
+# These kinds are never cut: a cut fence, table or list item no longer reads as one.
+_WHOLE = frozenset({_HEADING, "code", "table", "list_item"})
+
+
+def chunker_fingerprint() -> dict[str, object]:
+    """What decides a passage, for the fingerprint: a change of any of it re-chunks a document."""
+    return {
+        "version": CHUNKER_VERSION,
+        "unit": UNIT,
+        "target": TARGET,
+        "max": MAX,
+        "overlap": OVERLAP,
+    }
+
+
+@dataclass(frozen=True)
+class Passage:
+    """A run of blocks of one section: its heading path, 1-based inclusive lines and text."""
+
+    ordinal: int  # 0-based position in the document
+    heading_path: tuple[str, ...]  # the common prefix of its blocks' paths
+    start_line: int
+    end_line: int
+    text: str
+    content_hash: str  # the passage's identity across syncs
+    oversized: bool  # more than MAX words that no rule could cut
+
+
+@dataclass(frozen=True)
+class _Atom:
+    """A block, or the line-cut piece of one: what the chunker places whole."""
+
+    kind: str
+    start_line: int
+    end_line: int
+    text: str
+    heading_path: tuple[str, ...]
+    splittable: bool  # may be cut at lines: not a whole kind, and its text maps onto its lines
+    words: int
+
+
+@dataclass
+class _Run:
+    """Atoms that travel together, with the last line they reach and their words."""
+
+    atoms: list[_Atom]
+    end: int
+    words: int
+
+    def extend(self, other: "_Run") -> None:
+        self.atoms += other.atoms
+        self.end = max(self.end, other.end)
+        self.words += other.words
+
+
+def content_hash(heading_path: tuple[str, ...], text: str) -> str:
+    """The identity of a passage: its heading path and its text, nothing about where it sits."""
+    head = json.dumps(list(heading_path), ensure_ascii=False)
+    # A docstring may hold an escaped lone surrogate, which UTF-8 refuses.
+    return hashlib.sha256(f"{head}\n{text}".encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _section(atom: _Atom) -> tuple[str, ...]:
+    """The level 1 and 2 headings above an atom; Python has none, so this is its definition."""
+    return atom.heading_path[:2]
+
+
+def _pieces(block: Block) -> list[_Atom]:
+    """The lines of an over-long block cut into pieces of at most TARGET words, where they allow."""
+    rows = block.text.split("\n")
+    runs: list[tuple[int, int]] = []
+    first = 0
+    words = 0
+    for i, row in enumerate(rows):
+        count = len(row.split())
+        if i > first and words + count > TARGET:
+            runs.append((first, i))
+            first, words = i, 0
+        words += count
+    runs.append((first, len(rows)))
+    pieces: list[_Atom] = []
+    for first, last in runs:
+        piece = rows[first:last]
+        while piece and not piece[0].strip():
+            piece = piece[1:]
+            first += 1
+        while piece and not piece[-1].strip():
+            piece = piece[:-1]
+        if piece:
+            text = "\n".join(piece)
+            start = block.start_line + first
+            pieces.append(
+                _Atom(
+                    block.kind,
+                    start,
+                    start + len(piece) - 1,
+                    text,
+                    block.heading_path,
+                    True,
+                    len(text.split()),
+                )
+            )
+    return pieces
+
+
+def _atoms(document: ParsedDocument, verbatim: bool) -> list[_Atom]:
+    atoms: list[_Atom] = []
+    for block in document.blocks:
+        words = len(block.text.split())
+        mapped = verbatim or block.text.count("\n") == block.end_line - block.start_line
+        splittable = mapped and block.kind not in _WHOLE
+        if splittable and words > MAX:
+            atoms.extend(_pieces(block))
+        else:
+            atoms.append(
+                _Atom(
+                    block.kind,
+                    block.start_line,
+                    block.end_line,
+                    block.text,
+                    block.heading_path,
+                    splittable,
+                    words,
+                )
+            )
+    return atoms
+
+
+def _units(atoms: list[_Atom]) -> list[_Run]:
+    """The atoms grouped into what a passage may not come between."""
+    cells: list[_Run] = []
+    for atom in atoms:
+        if cells and atom.start_line <= cells[-1].end:  # blocks on one line: minified HTML
+            cells[-1].extend(_Run([atom], atom.end_line, atom.words))
+        else:
+            cells.append(_Run([atom], atom.end_line, atom.words))
+    units: list[_Run] = []
+    for cell in cells:
+        last = units[-1].atoms[-1] if units else None
+        # A heading goes with what follows it, unless a level 1 or 2 heading lies between.
+        if last and last.kind == _HEADING and _section(last) == _section(cell.atoms[0]):
+            units[-1].extend(cell)
+        else:
+            units.append(cell)
+    return units
+
+
+def _common_prefix(paths: list[tuple[str, ...]]) -> tuple[str, ...]:
+    prefix = paths[0]
+    for path in paths[1:]:
+        shared = 0
+        while shared < min(len(prefix), len(path)) and prefix[shared] == path[shared]:
+            shared += 1
+        prefix = prefix[:shared]
+    return prefix
+
+
+def chunk(document: ParsedDocument, lines: Sequence[str], *, verbatim: bool) -> tuple[Passage, ...]:
+    """The passages of ``document``, whose source is ``lines``.
+
+    ``verbatim`` is the parser's: a passage is then the source lines of its range, else the joined
+    text of its blocks. See ``ROADMAP.md``, *Phase 4*, for the rules.
+    """
+    atoms = _atoms(document, verbatim)
+    if not atoms:
+        return ()
+    # Words of the source from one line to another, so the cap holds for the text with its gaps.
+    prefix = [0, *accumulate(len(line.split()) for line in lines)] if verbatim else []
+
+    def size(first: int, end: int, summed: int) -> int:
+        return prefix[end] - prefix[first - 1] if verbatim else summed
+
+    runs: list[_Run] = []
+    for unit in _units(atoms):
+        current = runs[-1] if runs else None
+        # A unit that still ends in a heading has nothing after it in its section: it stands alone.
+        if current and (
+            unit.atoms[-1].kind == _HEADING
+            or _section(current.atoms[-1]) != _section(unit.atoms[0])
+            or size(
+                current.atoms[0].start_line,
+                max(current.end, unit.end),
+                current.words + unit.words,
+            )
+            > TARGET
+        ):
+            current = None
+        if current:
+            current.extend(unit)
+        else:
+            runs.append(unit)
+
+    passages: list[Passage] = []
+    for ordinal, run in enumerate(runs):
+        first = run.atoms[0]
+        start = first.start_line
+        overlap: list[str] = []
+        before = runs[ordinal - 1].atoms[-1] if ordinal else None
+        if (
+            before
+            and before.splittable
+            and first.kind != _HEADING
+            and before.heading_path == first.heading_path
+        ):
+            # The cap counts the overlap, and the gap between the two blocks when it is in the text.
+            room = MAX - size(before.end_line + 1, run.end, run.words)
+            overlap = _trailing_lines(before.text.split("\n"), min(OVERLAP, room))
+            if overlap:
+                start = before.end_line - len(overlap) + 1
+        if verbatim:
+            text = "\n".join(lines[start - 1 : run.end])
+        else:
+            parts = ["\n".join(overlap)] if overlap else []
+            text = "\n\n".join([*parts, *(atom.text for atom in run.atoms)])
+        path = _common_prefix([atom.heading_path for atom in run.atoms])
+        oversized = size(first.start_line, run.end, run.words) > MAX
+        passages.append(
+            Passage(ordinal, path, start, run.end, text, content_hash(path, text), oversized)
+        )
+    return tuple(passages)
+
+
+def _trailing_lines(rows: list[str], limit: int) -> list[str]:
+    """The last whole lines of ``rows`` that hold at most ``limit`` words, not starting blank."""
+    taken = 0
+    used = 0
+    for row in reversed(rows):
+        count = len(row.split())
+        if used + count > limit:
+            break
+        used += count
+        taken += 1
+    chosen = rows[len(rows) - taken :]
+    while chosen and not chosen[0].strip():
+        chosen = chosen[1:]
+    return chosen

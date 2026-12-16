@@ -1,0 +1,470 @@
+"""The Curator's chunker: the rules that cut a parsed document into passages."""
+
+import hashlib
+import json
+from itertools import pairwise
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from karazhan._chunker import (
+    CHUNKER_VERSION,
+    MAX,
+    OVERLAP,
+    Passage,
+    chunk,
+    chunker_fingerprint,
+    content_hash,
+)
+from karazhan._parsers import PARSERS, ParsedDocument
+from tests._documents import (
+    HTML_ELEMENTS,
+    MARKDOWN_ELEMENTS,
+    PYTHON_ELEMENTS,
+    RST_ELEMENTS,
+    SENTENCE,
+    TEXT_ELEMENTS,
+    document_of,
+)
+
+
+def passages_of(name: str, text: str) -> tuple[Passage, ...]:
+    parser = PARSERS[name]()
+    return chunk(parser.parse(text, "doc"), text.split("\n"), verbatim=parser.verbatim)
+
+
+def markdown(text: str) -> tuple[Passage, ...]:
+    return passages_of("markdown", text)
+
+
+def words(count: int, tag: str = "w") -> str:
+    return " ".join(f"{tag}{i}" for i in range(count))
+
+
+def count(text: str) -> int:
+    return len(text.split())
+
+
+def spans(passages: tuple[Passage, ...]) -> list[tuple[int, int]]:
+    return [(p.start_line, p.end_line) for p in passages]
+
+
+# The fingerprint and the identity
+
+
+def test_the_fingerprint_names_the_version_and_every_size_setting() -> None:
+    assert chunker_fingerprint() == {
+        "version": 1,
+        "unit": "words",
+        "target": 200,
+        "max": 300,
+        "overlap": 40,
+    }
+    assert CHUNKER_VERSION == 1
+
+
+def test_a_passage_is_identified_by_its_heading_path_and_text_alone() -> None:
+    expected = hashlib.sha256(
+        (json.dumps(["Café", "B"], ensure_ascii=False) + "\n" + "some text ü").encode()
+    ).hexdigest()
+
+    assert content_hash(("Café", "B"), "some text ü") == expected
+    assert content_hash(("Café",), "some text ü") != expected
+
+
+def test_a_passage_keeps_its_hash_when_it_moves_down_the_document() -> None:
+    first = markdown("# T\nsame words here")
+    moved = markdown("intro\n\n# T\nsame words here")
+
+    assert moved[1].start_line != first[0].start_line
+    assert first[0].content_hash == moved[1].content_hash == content_hash(("T",), first[0].text)
+
+
+def test_a_lone_surrogate_in_a_passage_still_has_a_hash() -> None:
+    assert len(content_hash(("a",), "\ud800")) == 64
+
+
+def test_a_document_with_no_blocks_has_no_passages() -> None:
+    assert markdown("") == ()
+    assert markdown("\n\n---\n") == ()
+    assert chunk(ParsedDocument("t", ()), [], verbatim=False) == ()
+
+
+def test_ordinals_count_the_passages_from_zero() -> None:
+    passages = markdown("# A\none\n\n# B\ntwo\n\n# C\nthree")
+
+    assert [p.ordinal for p in passages] == [0, 1, 2]
+
+
+# Merging, headings and boundaries
+
+
+def test_small_sections_under_one_level_two_heading_merge_into_one_passage() -> None:
+    text = "# Top\n## Part\n### One\nfirst\n### Two\nsecond\n#### Deeper\nthird"
+
+    passages = markdown(text)
+
+    assert [p.heading_path for p in passages[1:]] == [("Top", "Part")]
+    assert passages[1].text == "## Part\n### One\nfirst\n### Two\nsecond\n#### Deeper\nthird"
+
+
+def test_a_passage_closes_when_the_next_block_would_pass_the_target() -> None:
+    text = f"{words(120, 'a')}\n\n{words(80, 'b')}\n\n{words(1, 'c')}"
+
+    passages = markdown(text)
+
+    assert [count(p.text) for p in passages] == [200, 1]
+    assert passages[0].text == f"{words(120, 'a')}\n\n{words(80, 'b')}"
+
+
+def test_a_level_two_heading_is_never_crossed() -> None:
+    passages = markdown("# T\n## A\nshort one\n\n## B\nshort two")
+
+    assert [p.text for p in passages] == ["# T", "## A\nshort one", "## B\nshort two"]
+    assert [p.heading_path for p in passages] == [("T",), ("T", "A"), ("T", "B")]
+
+
+def test_a_level_one_heading_is_never_crossed() -> None:
+    passages = markdown("# A\nshort one\n\n# B\nshort two")
+
+    assert [p.text for p in passages] == ["# A\nshort one", "# B\nshort two"]
+
+
+def test_a_heading_goes_with_the_block_after_it_not_with_the_one_before() -> None:
+    text = f"## A\n{words(150)}\n\n### B\n{words(100, 'b')}"
+
+    passages = markdown(text)
+
+    assert len(passages) == 2
+    assert passages[1].text.startswith("### B\nb0 ")
+    assert passages[1].heading_path == ("A", "B")
+
+
+def test_a_heading_goes_with_the_block_after_it_even_past_the_target() -> None:
+    passages = markdown(f"## A\n{words(250)}")
+
+    assert len(passages) == 1
+    assert not passages[0].oversized
+
+
+def test_a_document_that_ends_on_a_heading_gives_the_heading_a_passage_of_its_own() -> None:
+    passages = markdown("## S\npara\n### Deep")
+
+    assert [p.text for p in passages] == ["## S\npara", "### Deep"]
+
+
+def test_a_heading_directly_followed_by_a_higher_heading_is_a_passage_of_its_own() -> None:
+    passages = markdown("# A\n## B\ntext")
+
+    assert [p.text for p in passages] == ["# A", "## B\ntext"]
+
+
+def test_a_passage_heading_path_is_the_common_prefix_of_its_blocks() -> None:
+    passages = markdown("## A\ntext\n### B\nmore\n### C\nlast")
+
+    assert passages[0].heading_path == ("A",)
+
+
+def test_verbatim_text_is_the_source_lines_with_the_blank_lines_between_blocks() -> None:
+    text = "one\n\n\ntwo\n  \nthree\n\n"
+
+    passages = passages_of("text", text)
+
+    assert [(p.start_line, p.end_line, p.text) for p in passages] == [
+        (1, 6, "one\n\n\ntwo\n  \nthree")
+    ]
+
+
+# Blocks that are never cut
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "```\n" + "\n".join(words(10, f"l{i}x") for i in range(35)) + "\n```",
+        "| a | b |\n|---|---|\n" + "\n".join(f"| {words(10, f'r{i}x')} | b |" for i in range(32)),
+        "- item\n  " + "\n  ".join(words(10, f"l{i}x") for i in range(35)),
+    ],
+    ids=["fence", "table", "list item"],
+)
+def test_a_fence_table_or_list_item_over_the_cap_is_one_oversized_passage(block: str) -> None:
+    passages = markdown(f"before\n\n{block}\n\nafter")
+
+    assert [p.oversized for p in passages] == [False, True, False]
+    assert passages[1].text == block
+
+
+def test_a_fence_between_the_target_and_the_cap_is_whole_and_not_oversized() -> None:
+    fence = f"```\n{words(250)}\n```"
+
+    passages = markdown(f"# T\n\n## S\n\n{fence}")
+
+    assert [p.text for p in passages] == ["# T", f"## S\n\n{fence}"]
+    assert not passages[1].oversized
+
+
+def test_a_paragraph_over_the_cap_whose_text_does_not_map_onto_its_lines_stays_whole() -> None:
+    page = f"<p>{words(200, 'a')}\n{words(200, 'b')}</p>"
+
+    passages = passages_of("html", page)
+
+    assert len(passages) == 1
+    assert passages[0].oversized
+    assert passages[0].text == f"{words(200, 'a')} {words(200, 'b')}"
+
+
+# Long paragraphs: line cuts and overlap
+
+
+def long_paragraph(lines: int, per_line: int) -> str:
+    return "\n".join(words(per_line, f"l{i}x") for i in range(lines))
+
+
+def test_a_paragraph_over_the_cap_is_cut_at_lines_into_pieces_within_the_target() -> None:
+    passages = markdown(f"# T\n\n{long_paragraph(60, 10)}")
+
+    assert [count(p.text) for p in passages] == [202, 240, 240]
+    assert passages[0].text.startswith("# T\n\nl0x0 ")
+    assert {p.heading_path for p in passages} == {("T",)}
+    assert not any(p.oversized for p in passages)
+
+
+def test_each_passage_of_a_split_section_starts_with_the_last_lines_of_the_one_before() -> None:
+    lines = [words(10, f"l{i}x") for i in range(60)]
+
+    passages = markdown("\n".join(lines))
+
+    assert spans(passages) == [(1, 20), (17, 40), (37, 60)]
+    assert [count(p.text) for p in passages] == [200, 240, 240]
+    for before, after in pairwise(passages):
+        tail = before.text.split("\n")[-4:]
+        assert after.text.split("\n")[:4] == tail
+        assert count("\n".join(tail)) <= OVERLAP
+
+
+def test_the_overlap_takes_only_whole_lines_so_a_long_last_line_gives_none() -> None:
+    lines = [words(150, f"l{i}x") for i in range(3)]
+
+    passages = markdown("\n".join(lines))
+
+    assert [p.text for p in passages] == lines
+    assert spans(passages) == [(1, 1), (2, 2), (3, 3)]
+
+
+def test_the_overlap_is_cut_to_keep_the_passage_within_the_cap() -> None:
+    first = long_paragraph(1, 190)
+    second = long_paragraph(1, 285)
+
+    passages = markdown(f"{first}\n\n{second.replace('l0x', 'm0x')}")
+
+    assert [count(p.text) for p in passages] == [190, 285]
+    assert passages[1].start_line == 3
+
+
+def test_no_overlap_follows_a_fence_or_a_heading() -> None:
+    fence = f"```\n{words(190)}\n```"
+    after = long_paragraph(1, 190).replace("l0x", "z")
+
+    passages = markdown(f"{fence}\n\n{after}")
+
+    assert [p.text for p in passages] == [fence, after]
+
+
+def test_no_overlap_crosses_into_another_section() -> None:
+    text = f"## A\n{long_paragraph(1, 190)}\n\n## B\n{long_paragraph(1, 190)}"
+
+    passages = markdown(text)
+
+    assert [p.start_line for p in passages] == [1, 4]
+
+
+def test_overlap_applies_to_a_python_comment_whose_text_maps_onto_its_lines() -> None:
+    rows = [words(10, f"l{i}x") for i in range(40)]
+    source = "".join(f"# {row}\n" for row in rows)
+
+    passages = passages_of("python", source)
+
+    assert [count(p.text) for p in passages] == [200, 240]
+    assert passages[1].text == "\n".join(rows[16:20]) + "\n\n" + "\n".join(rows[20:])
+    assert spans(passages) == [(1, 20), (17, 40)]
+
+
+# Blocks on one line, and Python
+
+
+def test_blocks_that_share_a_line_are_never_parted() -> None:
+    page = (
+        f"<p>{words(100, 'a')}</p>\n"
+        f"<p>{words(100, 'b')}</p><p>{words(100, 'c')}</p>\n"
+        f"<p>{words(10, 'd')}</p>"
+    )
+
+    passages = passages_of("html", page)
+
+    assert spans(passages) == [(1, 1), (2, 2), (3, 3)]
+    assert [count(p.text) for p in passages] == [100, 200, 10]
+    assert passages[1].text == f"{words(100, 'b')}\n\n{words(100, 'c')}"
+
+
+def test_minified_html_is_one_passage_that_is_oversized_when_it_passes_the_cap() -> None:
+    page = "".join(f"<p>{words(80, f'p{i}x')}</p>" for i in range(5))
+
+    passages = passages_of("html", page)
+
+    assert len(passages) == 1
+    assert passages[0].oversized
+    assert spans(passages) == [(1, 1)]
+
+
+def test_html_blocks_are_joined_by_blank_lines() -> None:
+    passages = passages_of("html", "<h1>Title</h1>\n<p>one</p>\n<p>two</p>")
+
+    assert [p.text for p in passages] == ["Title\n\none\n\ntwo"]
+    assert passages[0].heading_path == ("Title",)
+
+
+def test_python_definitions_each_have_a_passage_and_so_does_each_method() -> None:
+    source = '''"""The module."""
+
+
+def first():
+    """Doc of first."""
+
+
+class Tower:
+    """Doc of Tower."""
+
+    def open(self):
+        """Doc of open."""
+
+    def close(self):
+        """Doc of close."""
+'''
+
+    passages = passages_of("python", source)
+
+    assert [(p.heading_path, p.text) for p in passages] == [
+        ((), "The module."),
+        (("first",), "Doc of first."),
+        (("Tower",), "Doc of Tower."),
+        (("Tower", "open"), "Doc of open."),
+        (("Tower", "close"), "Doc of close."),
+    ]
+    assert spans(passages) == [(1, 1), (5, 5), (9, 9), (12, 12), (15, 15)]
+
+
+# Properties
+
+
+def check_passages(text: str, document: ParsedDocument, passages: tuple[Passage, ...]) -> None:
+    lines = text.split("\n")
+    assert [p.ordinal for p in passages] == list(range(len(passages)))
+    assert bool(passages) == bool(document.blocks)
+    for before, after in pairwise(passages):
+        assert before.start_line <= after.start_line
+        assert before.end_line < after.end_line
+        if after.start_line <= before.end_line:
+            overlap = lines[after.start_line - 1 : before.end_line]
+            assert count("\n".join(overlap)) <= OVERLAP
+    for passage in passages:
+        assert 1 <= passage.start_line <= passage.end_line <= len(lines)
+        assert passage.text.strip()
+        assert passage.oversized or count(passage.text) <= MAX
+        assert not passage.oversized or count(passage.text) > MAX
+        assert passage.content_hash == content_hash(passage.heading_path, passage.text)
+        inside = [
+            block
+            for block in document.blocks
+            if passage.start_line <= block.start_line and block.end_line <= passage.end_line
+        ]
+        for block in inside:
+            assert block.heading_path[: len(passage.heading_path)] == passage.heading_path
+    # Nothing is lost: every line of every block is in some passage.
+    for block in document.blocks:
+        for row in range(block.start_line, block.end_line + 1):
+            assert any(p.start_line <= row <= p.end_line for p in passages)
+    # A block that is never cut lies wholly in one passage or wholly outside it.
+    for block in document.blocks:
+        if block.kind in ("heading", "code", "table", "list_item"):
+            for passage in passages:
+                assert not block.start_line < passage.start_line <= block.end_line
+                assert not block.start_line <= passage.end_line < block.end_line
+
+
+def check_verbatim(text: str, passages: tuple[Passage, ...], document: ParsedDocument) -> None:
+    lines = text.split("\n")
+    for passage in passages:
+        assert passage.text == "\n".join(lines[passage.start_line - 1 : passage.end_line])
+        inside = [
+            block
+            for block in document.blocks
+            if passage.start_line <= block.start_line and block.end_line <= passage.end_line
+        ]
+        assert len({block.heading_path[:2] for block in inside}) <= 1
+        if inside and inside[-1].kind == "heading":
+            assert all(block.kind == "heading" for block in inside)
+
+
+LONG_PARAGRAPH = st.lists(SENTENCE, min_size=30, max_size=80).map("\n".join)
+
+
+def big(elements: st.SearchStrategy[str]) -> st.SearchStrategy[str]:
+    return document_of(st.one_of(elements, LONG_PARAGRAPH), 30)
+
+
+@pytest.mark.parametrize(
+    ("name", "elements"),
+    [("markdown", MARKDOWN_ELEMENTS), ("text", TEXT_ELEMENTS), ("rst", RST_ELEMENTS)],
+)
+def test_verbatim_passages_are_in_bounds_ascending_exact_and_capped(
+    name: str, elements: st.SearchStrategy[str]
+) -> None:
+    @given(big(elements))
+    def check(text: str) -> None:
+        parser = PARSERS[name]()
+        document = parser.parse(text, "doc")
+        passages = chunk(document, text.split("\n"), verbatim=parser.verbatim)
+
+        check_passages(text, document, passages)
+        check_verbatim(text, passages, document)
+        assert chunk(document, text.split("\n"), verbatim=parser.verbatim) == passages
+
+    check()
+
+
+@pytest.mark.parametrize(
+    ("name", "elements"), [("html", HTML_ELEMENTS), ("python", PYTHON_ELEMENTS)]
+)
+def test_extracted_text_passages_are_in_bounds_ascending_capped_and_the_joined_blocks(
+    name: str, elements: st.SearchStrategy[str]
+) -> None:
+    @given(document_of(elements, 60))
+    def check(text: str) -> None:
+        parser = PARSERS[name]()
+        document = parser.parse(text, "doc.py")
+        passages = chunk(document, text.split("\n"), verbatim=parser.verbatim)
+
+        check_passages(text, document, passages)
+        for passage in passages:
+            inside = [
+                block
+                for block in document.blocks
+                if passage.start_line <= block.start_line and block.end_line <= passage.end_line
+            ]
+            if inside and inside[0].start_line == passage.start_line:
+                assert passage.text == "\n\n".join(block.text for block in inside)
+        assert chunk(document, text.split("\n"), verbatim=parser.verbatim) == passages
+
+    check()
+
+
+def test_small_paragraphs_make_passages_that_each_repeat_the_last_one_before() -> None:
+    paragraphs = [words(30, f"p{i}x") for i in range(40)]
+
+    passages = passages_of("text", "\n\n".join(paragraphs))
+
+    assert len(passages) > 4
+    assert all(count(p.text) <= MAX for p in passages)
+    for before, after in pairwise(passages):
+        assert after.text.startswith(before.text.split("\n\n")[-1])

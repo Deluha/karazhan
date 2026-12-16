@@ -33,6 +33,7 @@ class RstParser:
     name: ClassVar[str] = "rst"
     version: ClassVar[int] = 1
     suffixes: ClassVar[tuple[str, ...]] = (".rst",)
+    verbatim: ClassVar[bool] = True
 
     def parse(self, text: str, path: str) -> ParsedDocument:
         lines = text.split("\n")
