@@ -14,6 +14,7 @@ permission, then one guidance line.
 | ruff `TID252` | imports | relative imports |
 | ruff `S` | Python source | the bandit security checks |
 | `mypy --strict` | `src`, `tests`, `tools`, for Linux, Windows and macOS | any type error, an unused or uncoded `type: ignore` |
+| `tests/test_moroes.py` (`MIGRATION_HASHES`, fixture towers) | the SHA-256 of every file in `src/karazhan/_migrations/`, and `tests/fixtures/towers/` | a merged migration that was edited, a migration with no pinned hash, a pinned one that is gone (hard rule 5); a past schema version with no fixture tower |
 | `tests/conftest.py` | every socket call during the test session | a lookup, connection or datagram off this machine |
 | gitleaks | staged changes, then every commit and the tree in CI | a secret, by the rules of `.gitleaks.toml` |
 | `scribe_write_guard.py` (scribe's PreToolUse hook, logic in `tools/agent_hooks.py`) | a Write or Edit call's `file_path` | a write inside the repository, or a payload it cannot read |

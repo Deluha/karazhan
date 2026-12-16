@@ -17,6 +17,7 @@ file it names, and follow it. Scope, codenames, phases and the owner's decisions
 | What each checker, hook and lint rule enforces, and how to add a rule | [checkers.md](checkers.md) |
 | Before coding, recording a decision, delegating to agents, review, the lessons loop | [recipes.md](recipes.md) |
 | Changing `AGENTS.md`, `CLAUDE.md` or anything under `.claude/` | [workflows/changing-guidance.md](workflows/changing-guidance.md) |
+| Changing what a tower stores: a migration, a table, a column, an index, the meta rows | [workflows/schema-changes.md](workflows/schema-changes.md) |
 
 Each later phase adds one workflow file and one row here. Before a guidance change merges, run the prompts
 of [evals/evals.json](evals/evals.json) by hand, as `workflows/changing-guidance.md` describes.

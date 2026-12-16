@@ -1,5 +1,6 @@
 """Moroes: the schema, the migration runner and the checks that refuse a file that is not ours."""
 
+import hashlib
 import json
 import re
 import shutil
@@ -49,6 +50,59 @@ def tables(layout: Layout) -> set[str]:
     with closing(open_tower(layout)) as connection:
         rows = connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
         return {row[0] for row in rows}
+
+
+MIGRATION_HASHES = {
+    "0001_initial.sql": "c27b12861f4307d22181e9525cd6674b11eb37df971cf956fc47b18c78622b7a",
+}
+
+
+def migration_changes(actual: dict[str, str], pinned: dict[str, str]) -> str:
+    """What differs between the migration files and their pinned hashes; empty when nothing does."""
+    changed = sorted(name for name in actual.keys() & pinned.keys() if actual[name] != pinned[name])
+    unpinned = sorted(actual.keys() - pinned.keys())
+    gone = sorted(pinned.keys() - actual.keys())
+    if not (changed or unpinned or gone):
+        return ""
+    return (
+        f"edited: {changed}; not pinned: {unpinned}; pinned but gone: {gone}. A merged migration is"
+        " never edited: write a new migration with a new number and add its hash to"
+        " MIGRATION_HASHES (workflows/schema-changes.md)"
+    )
+
+
+def test_a_merged_migration_is_never_edited_and_a_new_one_is_pinned() -> None:
+    files = (resources.files("karazhan") / "_migrations").iterdir()
+    actual = {
+        entry.name: hashlib.sha256(entry.read_bytes()).hexdigest()
+        for entry in files
+        if entry.name.endswith(".sql")
+    }
+
+    assert migration_changes(actual, MIGRATION_HASHES) == ""
+
+
+@pytest.mark.parametrize(
+    ("actual", "expected"),
+    [
+        ({"0001_a.sql": "x"}, ""),
+        ({"0001_a.sql": "y"}, "edited: ['0001_a.sql']; not pinned: []; pinned but gone: []"),
+        (
+            {"0001_a.sql": "x", "0002_b.sql": "z"},
+            "edited: []; not pinned: ['0002_b.sql']; pinned but gone: []",
+        ),
+        ({}, "edited: []; not pinned: []; pinned but gone: ['0001_a.sql']"),
+    ],
+)
+def test_the_hash_check_names_an_edited_a_new_and_a_vanished_migration(
+    actual: dict[str, str], expected: str
+) -> None:
+    message = migration_changes(actual, {"0001_a.sql": "x"})
+
+    assert message.startswith(expected)
+    if expected:
+        assert "A merged migration is never edited" in message
+        assert "new number" in message
 
 
 def test_the_shipped_migrations_start_at_one_without_a_gap() -> None:
