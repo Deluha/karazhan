@@ -6,7 +6,7 @@ compiled with that option (for example ``ENABLE_FTS5``, which the full-text inde
 """
 
 import argparse
-import sqlite3
+import sqlite3  # noqa: TID251 - this script reports on the SQLite library itself
 import sys
 from collections.abc import Sequence
 

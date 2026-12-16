@@ -10,7 +10,7 @@ permission, then one guidance line.
 |---|---|---|
 | ruff `T20` | Python source | `print` (hard rule 2); `tools/` is exempt, as scripts write their report |
 | ruff `TID251` | imports | `socket`, `http.client`, `urllib.request`, `requests`, `httpx` (hard rule 3) |
-| ruff `TID251` (`sqlite3`) | imports | `import sqlite3` anywhere but `src/karazhan/_moroes.py` and `tools/sqlite_info.py` (hard rule 5); a test opts out per line with `# noqa: TID251 - <why>` |
+| ruff `TID251` (`sqlite3`) | imports | `import sqlite3` or `_sqlite3` anywhere that does not opt out on the import line with `# noqa: TID251 - <why>`: `src/karazhan/_moroes.py`, `tools/sqlite_info.py` and the tests that need it (hard rule 5); no file is exempt as a whole, which would also lift the network ban |
 | ruff `TID252` | imports | relative imports |
 | ruff `S` | Python source | the bandit security checks |
 | `mypy --strict` | `src`, `tests`, `tools`, for Linux, Windows and macOS | any type error, an unused or uncoded `type: ignore` |

@@ -25,7 +25,7 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
    by `tools/check_conventions.py`.
 5. **Moroes is the only writer.** Every SQLite statement lives in the store module; a schema change is a
    new numbered, forward-only migration, never an edit of a merged one. Guarded by the ruff ban on `sqlite3`
-   (`TID251`), exempt in `_moroes.py` and `tools/sqlite_info.py`; a test opts out per line with a reason.
+   (`TID251`); `_moroes.py`, `tools/sqlite_info.py` and a test that needs it opt out per line, with a reason.
 6. **A retrieval change carries its Chess Event scores**, before and after, in the pull request. Binding
    from Phase 7, with its workflow file.
 7. **Docs move with the code.** A change to what a user sees updates `README.md` and adds an entry under

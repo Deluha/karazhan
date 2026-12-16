@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import re
-import sqlite3
+import sqlite3  # noqa: TID251 - Moroes is the store
 import sys
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, suppress
