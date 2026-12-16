@@ -81,8 +81,7 @@ CASES = {
         "bang2.txt": "",
         "spaced.txt": "",
         "escaped .txt": "",
-        "*star.txt": "",
-        "plain-star.txt": "",
+        "plain-star.txt": "",  # an unescaped "*star.txt" would match it
     },
     "windows line endings": {
         ".gitignore": "*.tmp\r\n!keep.tmp\r\nout/\r\n",
@@ -187,6 +186,9 @@ CASES = {
         "dot.name": "",
     },
 }
+
+if os.name != "nt":  # Windows forbids "*" in a file name; there the pattern only meets plain-star
+    CASES["comments, blanks and escapes"]["*star.txt"] = ""
 
 
 @pytest.mark.parametrize("name", list(CASES))
