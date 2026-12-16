@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sqlite3  # noqa: TID251 - plants documents and passages, which only a sync will write
+import subprocess
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -781,6 +782,31 @@ def test_a_git_scan_of_a_folder_that_is_no_longer_a_repository_is_skipped(
 
     assert (scan.files, scan.revision) == ((), None)
     assert scan.skipped == (SkippedFile("", "unreadable", "no longer the top of a git work tree"),)
+
+
+def test_a_git_failure_other_than_no_repository_is_git_s_own_error_not_a_skip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path)
+    stderr = (
+        f"fatal: detected dubious ownership in repository at '{repo}'\n"
+        "To add an exception for this directory, call:\n\n"
+        f"\tgit config --global --add safe.directory {repo}\n"
+    )
+    monkeypatch.setattr(
+        _sources,
+        "_git",
+        lambda root, *arguments: subprocess.CompletedProcess(["git"], 128, b"", stderr.encode()),
+    )
+
+    with pytest.raises(KarazhanError) as caught:
+        git_scan(repo)
+
+    assert str(caught.value) == (
+        f"git failed in the source {repo.resolve()}:"
+        f" \tgit config --global --add safe.directory {repo}"
+    )
+    assert "\n" not in str(caught.value)
 
 
 def test_a_git_scan_of_a_folder_inside_another_repository_is_skipped_not_read_as_it(

@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import sqlite3  # noqa: TID251 - reads the rows the API does not return, and plants a damaged one
+import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import closing
@@ -25,6 +26,7 @@ from karazhan import (
     _chunker,
     _curator,
     _moroes,
+    _sources,
 )
 from karazhan._cli import main
 from karazhan._parsers import PARSERS
@@ -1496,6 +1498,27 @@ def test_a_git_source_whose_folder_is_gone_is_one_clean_line_and_the_exit_is_0(h
     one_line(result, "karazhan: skipped repo: No such file or directory")
     assert "install git" not in result.stderr
     assert json.loads(run("status", "--json").stdout)["documents"] == 1
+
+
+def test_a_git_failure_in_a_source_is_git_s_last_line_and_the_exit_is_1(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(home, "repo", {"README.md": "# Repo\n\nwords\n"})
+    assert run("source", "add", "repo").exit_code == 0
+    remedy = f"git config --global --add safe.directory {repo}"
+    stderr = f"fatal: detected dubious ownership in repository at '{repo}'\n{remedy}\n"
+    monkeypatch.setattr(
+        _sources,
+        "_git",
+        lambda root, *arguments: subprocess.CompletedProcess(["git"], 128, b"", stderr.encode()),
+    )
+
+    result = run("sync")
+
+    assert result.exit_code == 1
+    assert result.stderr == f"karazhan: git failed in the source {repo}: {remedy}\n"
+    assert "no longer the top" not in result.stderr
+    assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
 def test_a_binary_file_is_one_clean_line_and_the_exit_is_0(home: Path) -> None:

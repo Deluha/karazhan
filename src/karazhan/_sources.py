@@ -18,6 +18,7 @@ UNREADABLE = "unreadable"
 TOO_LARGE = "too_large"
 BINARY = "binary"
 NOT_A_TOP = "no longer the top of a git work tree"
+_NOT_A_REPOSITORY = b"not a git repository"  # what git says in a folder that is in none
 NOT_UTF8 = "the file name is not valid UTF-8"  # SQLite cannot store such a path
 GIT_LINK_MODE = b"120000"  # a tracked symbolic link, in the index
 GIT_SUBMODULE_MODE = b"160000"  # a tracked commit of another repository: a directory on disk
@@ -244,21 +245,44 @@ def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
     )
 
 
-def _git_output(root: Path, *arguments: str, allow_failure: bool = False) -> bytes | None:
-    """Standard output of a git command; None for a failure the caller accepts, else an error."""
+def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
+    """``_git``, with git itself missing or unable to run as the error that names the remedy."""
     try:
-        done = _git(root, *arguments)
+        return _git(root, *arguments)
     except OSError as error:
         raise KarazhanError(
             f"cannot run git for the source {root}: {reason(error)};"
             " install git, or remove the source and add it with --kind directory"
         ) from error
+
+
+def _failed(root: Path, done: subprocess.CompletedProcess[bytes]) -> KarazhanError:
+    lines = os.fsdecode(done.stderr).strip().splitlines()
+    return KarazhanError(f"git failed in the source {root}: {lines[-1] if lines else 'no message'}")
+
+
+def _git_output(root: Path, *arguments: str, allow_failure: bool = False) -> bytes | None:
+    """Standard output of a git command; None for a failure the caller accepts, else an error."""
+    done = _run_git(root, *arguments)
     if done.returncode == 0:
         return done.stdout
     if allow_failure:
         return None
-    lines = os.fsdecode(done.stderr).strip().splitlines()
-    raise KarazhanError(f"git failed in the source {root}: {lines[-1] if lines else 'no message'}")
+    raise _failed(root, done)
+
+
+def _toplevel(root: Path) -> bytes | None:
+    """What ``git rev-parse --show-toplevel`` prints in ``root``; None when it is in no repository.
+
+    Any other failure, say git's refusal of a folder that another user owns, is an error that
+    carries git's own words, which name the remedy.
+    """
+    done = _run_git(root, "rev-parse", "--show-toplevel")
+    if done.returncode == 0:
+        return done.stdout
+    if _NOT_A_REPOSITORY in done.stderr:
+        return None
+    raise _failed(root, done)
 
 
 def _tracked_file(
@@ -317,10 +341,10 @@ class GitSource:
             os.scandir(root).close()  # git cannot start in a folder that is gone, or cannot be read
         except OSError as error:
             return _scan(None, None, [], 0, [SkippedFile("", UNREADABLE, reason(error))])
-        toplevel = _git_output(root, "rev-parse", "--show-toplevel", allow_failure=True)
+        toplevel = _toplevel(root)
         if toplevel is None or not _is_top(toplevel, root):
             # Git would read an enclosing repository, or none: nothing here is known, so nothing is
-            # removed and no commit is stamped.
+            # removed and no commit is stamped. Any other failure of git is an error, not this.
             return _scan(None, None, [], 0, [SkippedFile("", UNREADABLE, NOT_A_TOP)])
         head = _git_output(root, "rev-parse", "--verify", "--quiet", "HEAD", allow_failure=True)
         revision = head.decode("ascii").strip() if head else None
