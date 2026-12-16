@@ -350,16 +350,25 @@ def wanted_journal_mode(layout: "Layout", configured: str) -> str:
     return configured
 
 
-def apply_journal_mode(connection: sqlite3.Connection, layout: "Layout", configured: str) -> None:
-    """Set the journal mode: write-ahead logging, or a rollback journal where it is unsafe.
+def journal_mode_ok(configured: str, wanted: str, actual: str) -> bool:
+    """Whether a tower in the ``actual`` journal mode needs no switch to meet the configuration.
 
-    ``auto`` falls back to the rollback journal on a network file system and where SQLite does not
-    accept write-ahead logging; ``wal`` insists and fails instead. Switching needs the tower to
-    itself: when another process has it open, ``auto`` keeps the mode it has and warns, and an
+    Under ``auto`` a rollback journal always passes: SQLite may have refused write-ahead logging
+    here, and ``auto`` moves a tower out of write-ahead logging (on a network drive) but never
+    into it. ``journal_mode = "wal"`` is how a tower is moved into it.
+    """
+    return actual == wanted or (configured == "auto" and actual == "delete")
+
+
+def _switch_journal_mode(
+    connection: sqlite3.Connection, layout: "Layout", configured: str, mode: str
+) -> None:
+    """Switch to ``mode``, which needs the other processes out of the way.
+
+    Out of write-ahead logging, every other process must have closed the tower; into it, none may
+    be reading just then. When that is not so, ``auto`` keeps the mode it has and warns, and an
     explicit mode fails with a busy error.
     """
-    use_wal = wanted_journal_mode(layout, configured) == "wal"
-    mode = "wal" if use_wal else "delete"
     try:
         actual = connection.execute(f"PRAGMA journal_mode = {mode}").fetchone()[0]
     except sqlite3.OperationalError as error:
@@ -375,11 +384,18 @@ def apply_journal_mode(connection: sqlite3.Connection, layout: "Layout", configu
             current_journal_mode(connection),
         )
         return
-    if use_wal and actual != "wal" and configured == "wal":
+    if mode == "wal" and actual != "wal" and configured == "wal":
         raise KarazhanError(
             f"write-ahead logging is not available in {layout.directory}; set journal_mode to"
             ' "auto" or "delete"'
         )
+
+
+def apply_journal_mode(connection: sqlite3.Connection, layout: "Layout", configured: str) -> None:
+    """Bring an existing tower's journal mode to the configured one, if it is not there already."""
+    wanted = wanted_journal_mode(layout, configured)
+    if not journal_mode_ok(configured, wanted, current_journal_mode(connection)):
+        _switch_journal_mode(connection, layout, configured, wanted)
 
 
 def _written_by() -> str:
@@ -419,7 +435,9 @@ def create_tower(layout: "Layout", journal_mode: str) -> None:
         _create_private(layout.staging)
         with closing(connect(layout.staging)) as connection:
             connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
-            apply_journal_mode(connection, layout, journal_mode)
+            # A new tower starts in a rollback journal, so this is no existing tower's switch.
+            wanted = wanted_journal_mode(layout, journal_mode)
+            _switch_journal_mode(connection, layout, journal_mode, wanted)
             for step in migrations():
                 _apply(connection, step)
             _set_meta(

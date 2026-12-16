@@ -1020,3 +1020,22 @@ def test_a_commit_a_reader_blocks_leaves_a_clean_connection_and_a_retry_works(
             assert _moroes.schema_version(connection) == 1
 
         assert migrate_tower(connection, layout).to_version == 2
+
+
+@pytest.mark.parametrize(
+    ("configured", "wanted", "actual", "settled"),
+    [
+        ("auto", "wal", "wal", True),
+        ("auto", "wal", "delete", True),  # SQLite may have refused write-ahead logging
+        ("auto", "delete", "delete", True),
+        ("auto", "delete", "wal", False),  # a network drive: move out
+        ("wal", "wal", "delete", False),
+        ("wal", "wal", "wal", True),
+        ("delete", "delete", "wal", False),
+        ("delete", "delete", "delete", True),
+    ],
+)
+def test_which_journal_modes_meet_which_configuration(
+    configured: str, wanted: str, actual: str, settled: bool
+) -> None:
+    assert _moroes.journal_mode_ok(configured, wanted, actual) is settled

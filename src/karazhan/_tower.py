@@ -301,10 +301,13 @@ def _orphans_check(connection: _moroes.Connection) -> DoctorCheck:
 
 def _journal_check(layout: Layout, config: Config, journal: str) -> DoctorCheck:
     wanted = _moroes.wanted_journal_mode(layout, config.journal_mode)
-    if journal == wanted:
-        return DoctorCheck("journal", "ok", journal)
-    detail = f'{journal}, but the configuration asks for {wanted}; run "karazhan migrate" to switch'
-    return DoctorCheck("journal", "warn", detail)
+    if not _moroes.journal_mode_ok(config.journal_mode, wanted, journal):
+        detail = f'{journal}, but the configuration asks for {wanted}; run "karazhan migrate"'
+        return DoctorCheck("journal", "warn", f"{detail} to switch")
+    if journal != wanted:  # auto, and SQLite may have refused write-ahead logging here
+        detail = f'{journal} (write-ahead logging is not in use; journal_mode = "wal" turns it on)'
+        return DoctorCheck("journal", "ok", detail)
+    return DoctorCheck("journal", "ok", journal)
 
 
 def _meta_check(connection: _moroes.Connection) -> DoctorCheck:
@@ -477,7 +480,8 @@ class Tower:
             version = _moroes.schema_version(connection)
             before = _moroes.current_journal_mode(connection)
             wanted = _moroes.wanted_journal_mode(self._layout, self._config.journal_mode)
-            if version == _moroes.current_version() and before == wanted:
+            settled = _moroes.journal_mode_ok(self._config.journal_mode, wanted, before)
+            if version == _moroes.current_version() and settled:
                 return MigrateResult(database, version, version, None)
             with _moroes.write_session(self._layout, connection, self._config.journal_mode):
                 moved = _moroes.migrate_tower(connection, self._layout)

@@ -80,8 +80,11 @@ The journal mode is applied when `init` creates the tower and by `karazhan migra
 brings a tower up to this Karazhan and its configuration: it also switches the mode to the configured one
 when the schema is already current, and says so on standard error. After you change `journal_mode` or move
 a tower, `doctor` warns that the tower's mode differs from the configured one and names `karazhan migrate`.
-A switch needs the tower to itself: while another process has it open, `auto` keeps the current mode and
-warns, and an explicit `wal` or `delete` fails.
+Switching out of write-ahead logging needs every other process to have closed the tower, and switching
+into it needs that none is reading at that moment; otherwise `auto` keeps the current mode and warns, and
+an explicit `wal` or `delete` fails. `auto` moves a tower out of write-ahead logging (on a network drive)
+but never into it, as SQLite may have refused it where the tower lives: to move a tower into write-ahead
+logging, set `journal_mode = "wal"` and run `karazhan migrate`.
 
 ### Configuration
 

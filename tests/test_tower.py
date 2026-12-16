@@ -855,3 +855,44 @@ def test_the_meta_check_is_skipped_after_a_failed_integrity_check(tmp_path: Path
         "skip",
         "skip",
     )
+
+
+# Under auto a rollback journal is accepted; "wal" is how a tower is moved into write-ahead logging.
+
+
+def test_auto_accepts_a_rollback_journal_and_migrate_leaves_it_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
+    layout = fresh_tower(tmp_path, "delete")
+    with closing(sqlite3.connect(layout.database)) as raw:
+        raw.execute("UPDATE meta SET value = 'karazhan 0.0.1' WHERE key = 'last_written_by'")
+        raw.commit()
+    before = layout.database.read_bytes()
+
+    with Tower.open(tmp_path) as tower:
+        report = tower.doctor()
+        result = tower.migrate()
+
+    assert (check_named(report, "journal").status, check_named(report, "journal").detail) == (
+        "ok",
+        'delete (write-ahead logging is not in use; journal_mode = "wal" turns it on)',
+    )
+    assert result.journal_switch is None
+    assert layout.database.read_bytes() == before
+
+
+def test_an_explicit_wal_moves_a_rollback_tower_into_write_ahead_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path, "delete")
+    layout.config.write_text('[store]\njournal_mode = "wal"\n', encoding="utf-8")
+
+    with Tower.open(tmp_path) as tower:
+        warned = check_named(tower.doctor(), "journal")
+        result = tower.migrate()
+        settled = check_named(tower.doctor(), "journal")
+
+    assert warned.status == "warn"
+    assert result.journal_switch == ("delete", "wal")
+    assert (settled.status, settled.detail) == ("ok", "wal")
