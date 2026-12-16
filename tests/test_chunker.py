@@ -320,6 +320,20 @@ def test_overlap_applies_to_a_python_comment_whose_text_maps_onto_its_lines() ->
 # Blocks on one line, and Python
 
 
+def test_a_docstring_whose_text_has_the_lines_of_its_range_but_not_their_places_stays_whole() -> (
+    None
+):
+    # The escaped newline adds a text line the closing quotes' line took away: the counts agree,
+    # yet both text lines are on line 1 of the file.
+    source = f'"""{words(150, "a")}\\n{words(200, "b")}\n"""\n'
+
+    passages = passages_of("python", source)
+
+    assert spans(passages) == [(1, 2)]
+    assert len(passages) == 1
+    assert passages[0].oversized
+
+
 def test_blocks_that_share_a_line_are_never_parted() -> None:
     page = (
         f"<p>{words(100, 'a')}</p>\n"

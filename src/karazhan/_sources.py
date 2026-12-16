@@ -29,8 +29,10 @@ class SourceFile:
     modified_ns: int
     root: Path
 
-    def read_bytes(self) -> bytes:
-        return (self.root / self.path).read_bytes()
+    def read_bytes(self, limit: int | None = None) -> bytes:
+        """The file's bytes, at most ``limit`` of them: a file may have grown since the scan."""
+        with (self.root / self.path).open("rb") as handle:
+            return handle.read(limit)
 
 
 @dataclass(frozen=True)

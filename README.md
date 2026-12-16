@@ -158,8 +158,8 @@ little: files inherit the permissions of the folder that holds them, and Karazha
 
 A command that writes (`init`, `migrate`, `source add`, `source remove`, `sync`) holds a lock on
 `.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export` and
-`sync --dry-run` only read: it takes no lock and copies one
-consistent snapshot, even while another command writes.
+`sync --dry-run` only read and take no lock; `export` copies one consistent snapshot, even while
+another command writes.
 
 A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in
 write-ahead logging (or in a rollback journal where SQLite refuses it) and moves it to a rollback journal

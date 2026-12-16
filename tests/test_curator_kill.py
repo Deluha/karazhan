@@ -1,10 +1,9 @@
 """A sync that is killed halfway leaves a sound tower, and the next sync finishes the job."""
 
 import os
-import sqlite3  # noqa: TID251 - watches the documents appear in the tower of another process
+import sqlite3  # noqa: TID251 - reads the documents back from the tower of another process
 import subprocess
 import sys
-import time
 from contextlib import closing
 from pathlib import Path
 
@@ -14,13 +13,36 @@ from karazhan import Tower
 from karazhan._chunker import chunk
 from karazhan._parsers import decode, parser_for
 
-DOCUMENTS = 400
-KILL_AFTER = 5  # documents written when the process is killed
+DOCUMENTS = 12
+KILL_AFTER = 5  # documents committed when the process dies
 PARAGRAPH = "a paragraph of plain words for the chunker to work on. " * 6
+# The child runs the real command with the store's per-document write wrapped: once KILL_AFTER
+# documents are committed it dies at once, with no cleanup, as a kill does. The engine has no hook.
+CHILD = """
+import os
+import sys
+
+from karazhan import _moroes
+from karazhan._cli import main
+
+write, committed = _moroes.add_document, 0
+
+
+def write_then_die(*arguments, **keywords):
+    global committed
+    write(*arguments, **keywords)
+    committed += 1
+    if committed == int(sys.argv[2]):
+        os._exit(137)
+
+
+_moroes.add_document = write_then_die
+main(["sync", "--tower", sys.argv[1]])
+"""
 
 
 def make_source(root: Path) -> dict[str, str]:
-    """Many documents of several passages each, so that a sync takes a while."""
+    """Documents of several passages each."""
     root.mkdir()
     texts = {}
     for number in range(DOCUMENTS):
@@ -28,24 +50,6 @@ def make_source(root: Path) -> dict[str, str]:
         texts[f"doc{number:04d}.md"] = f"# Document {number}\n\n{text}"
         (root / f"doc{number:04d}.md").write_text(texts[f"doc{number:04d}.md"], encoding="utf-8")
     return texts
-
-
-def documents_written(database: Path) -> int:
-    try:
-        with closing(sqlite3.connect(database, timeout=0.2)) as raw:
-            return int(raw.execute("SELECT count(*) FROM documents").fetchone()[0])
-    except sqlite3.OperationalError:  # the writer holds the file at this very moment
-        return 0
-
-
-def kill_when_started(process: "subprocess.Popen[bytes]", database: Path) -> None:
-    deadline = time.monotonic() + 60
-    while documents_written(database) < KILL_AFTER:
-        if process.poll() is not None or time.monotonic() > deadline:
-            break
-        time.sleep(0.002)
-    process.kill()  # SIGKILL where there is one, TerminateProcess on Windows
-    process.wait()
 
 
 @pytest.mark.parametrize("journal_mode", ["wal", "delete"])
@@ -58,20 +62,20 @@ def test_a_killed_sync_leaves_a_sound_tower_and_the_next_one_resumes(
         tower.add_source(tmp_path / "docs", name="docs")
         database = tower.path
 
-    process = subprocess.Popen(  # noqa: S603 - this interpreter, a fixed command
-        [sys.executable, "-m", "karazhan", "sync", "--tower", str(tmp_path)],
+    process = subprocess.run(  # noqa: S603 - this interpreter, a fixed command
+        [sys.executable, "-c", CHILD, str(tmp_path), str(KILL_AFTER)],
         env={**os.environ, "PYTHONUTF8": "1"},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+        timeout=120,
     )
-    kill_when_started(process, database)
 
-    assert process.returncode != 0, "the sync finished before it could be killed"
+    assert process.returncode == 137, process.stderr.decode(errors="replace")
     with Tower.open(tmp_path) as tower:
         assert tower.doctor().ok
         status = tower.status()
         written = status.documents
-        assert 0 < written < DOCUMENTS
+        assert written == KILL_AFTER
         for path, found in stored_passages(database).items():
             assert found == expected_passages(texts[path]), f"{path} is half written"
         assert len(stored_passages(database)) == written

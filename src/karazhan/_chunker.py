@@ -143,7 +143,10 @@ def _atoms(document: ParsedDocument, verbatim: bool) -> list[_Atom]:
     atoms: list[_Atom] = []
     for block, section in zip(document.blocks, _sections(document.blocks), strict=True):
         words = len(block.text.split())
-        mapped = verbatim or block.text.count("\n") == block.end_line - block.start_line
+        # Only a comment's text can map line for line; a docstring is cleaned and may hold escapes.
+        mapped = verbatim or (
+            block.kind == "comment" and block.text.count("\n") == block.end_line - block.start_line
+        )
         splittable = mapped and block.kind not in _WHOLE
         if splittable and words > MAX:
             atoms.extend(_pieces(block, section))

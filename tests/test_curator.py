@@ -15,7 +15,6 @@ import pytest
 from click.testing import CliRunner, Result
 
 from karazhan import (
-    SkippedFile,
     SourceNotFoundError,
     SourceSync,
     SyncReport,
@@ -655,25 +654,56 @@ def test_a_previously_indexed_file_that_is_now_skipped_stays_indexed(
     assert report.passages == 2
 
 
-@pytest.mark.parametrize(
-    ("path", "covered"),
-    [
-        ("docs/a.md", True),  # the skipped directory holds it
-        ("docs", True),
-        ("docs2/a.md", False),  # not a path prefix of it, only a text prefix
-        ("a.md", False),
-    ],
-)
+def refuse_listing(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Make ``os.scandir`` fail with EACCES for ``folder``, as a folder with no read bit does."""
+    real = os.scandir
+
+    def scandir(path: Path) -> object:
+        if Path(path) == folder:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
 def test_a_directory_that_could_not_be_listed_keeps_the_documents_below_it(
-    path: str, covered: bool
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    skipped = [SkippedFile("docs", "unreadable", "Permission denied")]
+    files: dict[str, str | bytes] = {
+        "docs/a.md": "# A\n",
+        "docs2/a.md": "# A2\n",  # shares a text prefix with "docs", but is not below it
+        "a.md": "# Top\n",
+        "keep.md": "# Keep\n",
+    }
+    root = add_source(tower, tmp_path, "src", files)
+    tower.sync()
+    (root / "docs2" / "a.md").unlink()
+    (root / "a.md").unlink()
+    refuse_listing(monkeypatch, root.resolve() / "docs")
 
-    assert _curator._covered(path, skipped) is covered
+    report = only(tower.sync())
+
+    assert [(f.path, f.reason) for f in report.skipped] == [("docs", "unreadable")]
+    assert (report.removed, report.unchanged) == (2, 1)  # docs/a.md is neither
+    assert rows(tower, "SELECT path FROM documents ORDER BY path") == [
+        ("docs/a.md",),
+        ("keep.md",),
+    ]
 
 
-def test_a_source_that_could_not_be_listed_at_all_keeps_every_document() -> None:
-    assert _curator._covered("any/path.md", [SkippedFile("", "unreadable", "No such file")])
+def test_a_source_that_could_not_be_listed_at_all_keeps_every_document(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = add_source(tower, tmp_path, "src", {"a.md": "# A\n", "sub/b.md": "# B\n"})
+    tower.sync()
+    (root / "sub" / "b.md").unlink()
+    refuse_listing(monkeypatch, root.resolve())
+
+    report = only(tower.sync())
+
+    assert [(f.path, f.reason) for f in report.skipped] == [("", "unreadable")]
+    assert (report.removed, report.passages) == (0, 2)
+    assert rows(tower, "SELECT path FROM documents ORDER BY path") == [("a.md",), ("sub/b.md",)]
 
 
 def test_a_parser_bump_makes_documents_stale_and_a_sync_reparses_them_keeping_passages(
@@ -855,16 +885,42 @@ def test_a_file_of_exactly_the_limit_is_read(
     assert (only(report).added, skipped(report)) == (1, [("b.txt", "too_large")])
 
 
+def test_a_file_that_grew_after_the_scan_is_not_read_whole(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KARAZHAN_MAX_FILE_SIZE", "100")
+    root = add_source(tower, tmp_path, files={"a.md": "# A\n", "b.md": "# B\n"})
+    real = SourceFile.read_bytes
+    asked: list[int | None] = []
+
+    def grow(self: SourceFile, limit: int | None = None) -> bytes:
+        asked.append(limit)
+        if self.path == "a.md":
+            (root / "a.md").write_text("# A\n" + "word " * 100_000, encoding="utf-8")
+        return real(self, limit)
+
+    monkeypatch.setattr(SourceFile, "read_bytes", grow)
+
+    with tower_with_the_limit(tower) as limited:
+        report = limited.sync()
+
+    assert asked == [101, 101]  # one byte past the limit, never the whole file
+    assert [(f.path, f.reason, f.detail) for f in only(report).skipped] == [
+        ("a.md", "too_large", "grew past the 100 B limit since it was scanned")
+    ]
+    assert rows(tower, "SELECT path FROM documents") == [("b.md",)]
+
+
 def test_a_file_that_cannot_be_read_is_skipped_with_the_reason_of_the_system(
     tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     add_source(tower, tmp_path, files={"a.md": "# A\n", "b.md": "# B\n"})
     real = SourceFile.read_bytes
 
-    def refuse(self: SourceFile) -> bytes:
+    def refuse(self: SourceFile, limit: int | None = None) -> bytes:
         if self.path == "a.md":
             raise PermissionError(errno.EACCES, "Permission denied")
-        return real(self)
+        return real(self, limit)
 
     monkeypatch.setattr(SourceFile, "read_bytes", refuse)
 
@@ -928,10 +984,10 @@ def test_an_indexed_file_that_can_no_longer_be_indexed_stays_and_is_reported(
     else:
         real = SourceFile.read_bytes
 
-        def refuse(self: SourceFile) -> bytes:
+        def refuse(self: SourceFile, limit: int | None = None) -> bytes:
             if self.path == "a.md":
                 raise OSError(errno.EIO, "Input/output error")
-            return real(self)
+            return real(self, limit)
 
         monkeypatch.setattr(SourceFile, "read_bytes", refuse)
         os.utime(root / "a.md", ns=(LONG_AGO + 1, LONG_AGO + 1))
@@ -1328,10 +1384,10 @@ def test_an_unreadable_file_is_one_clean_line_and_the_exit_is_0(
     make_source(home, "docs", {"a.md": "# A\n", "locked.md": "# Locked\n"})
     real = SourceFile.read_bytes
 
-    def refuse(self: SourceFile) -> bytes:
+    def refuse(self: SourceFile, limit: int | None = None) -> bytes:
         if self.path == "locked.md":
             raise PermissionError(errno.EACCES, "Permission denied")
-        return real(self)
+        return real(self, limit)
 
     monkeypatch.setattr(SourceFile, "read_bytes", refuse)
 

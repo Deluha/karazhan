@@ -10,7 +10,14 @@ from hypothesis import strategies as st
 
 from karazhan import Tower
 from karazhan._parsers import decode, parser_for
-from tests._documents import MARKDOWN_ELEMENTS, RST_ELEMENTS, TEXT_ELEMENTS, document_of
+from tests._documents import (
+    HTML_ELEMENTS,
+    MARKDOWN_ELEMENTS,
+    PYTHON_ELEMENTS,
+    RST_ELEMENTS,
+    TEXT_ELEMENTS,
+    document_of,
+)
 
 # A name that no built-in exclusion matches: a directory called "build" or "venv" is left out.
 NAME = st.text(alphabet="abcdefghij", min_size=1, max_size=4).map("n{}".format)
@@ -19,6 +26,8 @@ FILES = st.one_of(
     st.tuples(st.just(".md"), document_of(MARKDOWN_ELEMENTS)),
     st.tuples(st.just(".txt"), document_of(TEXT_ELEMENTS)),
     st.tuples(st.just(".rst"), document_of(RST_ELEMENTS)),
+    st.tuples(st.just(".html"), document_of(HTML_ELEMENTS)),
+    st.tuples(st.just(".py"), document_of(PYTHON_ELEMENTS)),
 )
 TREES = st.dictionaries(STEMS, FILES, min_size=1, max_size=4)
 
@@ -46,7 +55,10 @@ def write_tree(root: Path, tree: dict[str, tuple[str, str]]) -> dict[str, str]:
 
 
 def assert_faithful(passages: list[Row], texts: dict[str, str]) -> None:
-    """Each passage lies inside its document and, from a verbatim parser, is its source lines."""
+    """Each passage lies inside its document and, from a verbatim parser, is its source lines.
+
+    The text of an HTML or Python passage is extracted, so it need not equal the slice.
+    """
     for _id, path, _ordinal, start, end, text in passages:
         parser = parser_for(path)
         assert parser is not None

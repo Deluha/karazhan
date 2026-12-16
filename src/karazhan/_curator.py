@@ -13,7 +13,14 @@ from karazhan._chunker import CHUNKER_VERSION, Passage, chunk, chunker_fingerpri
 from karazhan._errors import reason, size_text
 from karazhan._ignore import IgnoreRules
 from karazhan._moroes import DocumentRecord, StoredDocument, StoredPassage
-from karazhan._parsers import PARSERS, Parser, decode, looks_binary, parser_for
+from karazhan._parsers import (
+    FALLBACK_ENCODINGS,
+    PARSERS,
+    Parser,
+    decode,
+    looks_binary,
+    parser_for,
+)
 from karazhan._sources import BINARY, SOURCES, TOO_LARGE, UNREADABLE, SkippedFile, SourceFile
 
 if TYPE_CHECKING:
@@ -26,7 +33,6 @@ progress = logging.getLogger(f"{__name__}.progress")
 # A file whose modification time is this close to the last sync may have changed again within the
 # clock's granularity, as git's "racy" index entries may: its stat data is not trusted.
 RACY_NS = 2 * 10**9
-FALLBACK_ENCODINGS = frozenset({"cp1252", "latin-1"})  # what decode reports when UTF-8 failed
 
 
 @dataclass(frozen=True)
@@ -133,15 +139,19 @@ def _trusted(document: StoredDocument, file: SourceFile, parser: type[Parser]) -
 def _read(file: SourceFile, limit: int) -> bytes | SkippedFile:
     """The bytes of a file, or why it is left out: too large (not read), unreadable or binary.
 
-    A skip is never fatal to the sync: it is reported, and a document already indexed stays.
+    A skip is never fatal to the sync: it is reported, and a document already indexed stays. A
+    file that grew since the scan is read no further than one byte past the limit.
     """
     if file.size > limit:
         detail = f"{size_text(file.size)} is over the {size_text(limit)} limit"
         return SkippedFile(file.path, TOO_LARGE, detail)
     try:
-        data = file.read_bytes()
+        data = file.read_bytes(limit + 1)
     except OSError as error:
         return SkippedFile(file.path, UNREADABLE, reason(error))
+    if len(data) > limit:
+        detail = f"grew past the {size_text(limit)} limit since it was scanned"
+        return SkippedFile(file.path, TOO_LARGE, detail)
     if looks_binary(data):
         return SkippedFile(
             file.path, BINARY, "looks like a binary file: a NUL byte in the first 8 KiB"

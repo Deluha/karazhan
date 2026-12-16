@@ -35,7 +35,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - Sources: `karazhan source add PATH [--name NAME] [--kind auto|directory|git]`, `source list` and `source
   remove NAME`, each with `--tower` and `--json`, and `Tower.add_source`, `Tower.sources` and
   `Tower.remove_source` with `SourceInfo` and `SourceNotFoundError`. A source is a directory or an
-  already cloned git work tree; `auto` picks git at the top of a work tree. Nothing is read from a source yet.
+  already cloned git work tree; `auto` picks git at the top of a work tree. Adding a source reads
+  nothing from it; `karazhan sync` does.
 
 - `karazhan sync [NAME ...] [--dry-run] [--verbose]`, with `--tower` and `--json`, and `Tower.sync` with `SyncReport`,
   `SourceSync` and `SkippedFile`: the Curator reads each source and keeps documents and passages up to

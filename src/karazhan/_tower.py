@@ -36,7 +36,7 @@ GITIGNORE = """\
 *
 """
 
-CONFIG_TEMPLATE = """\
+CONFIG_TEMPLATE = f"""\
 # Karazhan tower configuration. An environment variable or a flag overrides a key set here.
 [store]
 # "auto" starts in write-ahead logging and moves to a rollback journal on a network drive, not back.
@@ -45,7 +45,7 @@ journal_mode = "auto"
 
 [sync]
 # The largest file, in bytes, that a sync reads; a larger one is skipped and reported.
-max_file_size = 1048576
+max_file_size = {DEFAULT_MAX_FILE_SIZE}
 """
 
 
