@@ -120,7 +120,7 @@ Phase 6 on, not first at release.
 | Phase | Status | Pull request |
 |---|---|---|
 | 1 — Foundations: engineering | Merged | [#3](https://github.com/Deluha/karazhan/pull/3) |
-| 2 — Foundations: agent guidance | In review | [#4](https://github.com/Deluha/karazhan/pull/4) |
+| 2 — Foundations: agent guidance | Merged | [#4](https://github.com/Deluha/karazhan/pull/4) |
 | 3 — Moroes: the store | Not started | |
 | 4 — The Curator: ingestion | Not started | |
 | 5 — Maiden of Virtue: hygiene | Not started | |
@@ -306,6 +306,40 @@ Sign-off: the tower location, discovery and override order; the four tables' col
 file naming; the fingerprint's fields; the design envelope and its reference hardware; the exit codes
 (*confirmed 2026-11-25:* 0 success, 1 failure, 2 usage error, a distinct code for "tower needs migration"); the output of
 `status` and `doctor`.
+
+Confirmed at sign-off (owner, 2026-12-16):
+
+- Layout and discovery as above: `.karazhan/` is `0700` and `tower.db` `0600` (best-effort on Windows,
+  documented), and `.karazhan/.gitignore` holds `*`. `--tower DIR` and `KARAZHAN_TOWER` name the directory
+  that holds `.karazhan/`; `--tower` is accepted on every command. An unknown configuration key is an error.
+  One key, `[store] journal_mode` (`auto`, `wal`, `delete`; `KARAZHAN_JOURNAL_MODE`, no flag).
+- Schema 1: `STRICT` tables `sources` (`id`, `name` unique, `kind`, `location` unique, `settings` JSON,
+  `revision`, `revision_dirty`, `added_at`, `synced_at`), `documents` (`id`, `source_id` cascading, `path`,
+  `content_hash`, `size`, `modified_ns`, `parser`, `parser_version`, `chunker_version`, `synced_at`; unique
+  `source_id, path`), `passages` (`id`, `document_id` cascading, `ordinal`, `heading_path` JSON array,
+  `start_line`, `end_line`, `text`, `content_hash`; unique `document_id, ordinal`) and `meta` (`key`,
+  `value`). Application id `0x4B5A484E`; the schema version is `user_version`. UTC ISO 8601 times, SHA-256
+  hex hashes. Later phases add columns and tables by migration.
+- Migrations are `src/karazhan/_migrations/NNNN_snake_case.sql`, the number being the schema version after
+  it, each in one `BEGIN IMMEDIATE` transaction that also sets `user_version`. A backup goes to
+  `.karazhan/backups/tower-v{old}-{timestamp}.db` first and is never deleted automatically. A committed
+  fixture tower per past schema version under `tests/fixtures/towers/`.
+- The fingerprint is `meta.fingerprint`, JSON with `parsers`, `chunker`, `tokenizer`, `redaction` and
+  `embedding`, empty until a phase builds one; a document is stale when its `parser_version` or
+  `chunker_version` differs from the current code.
+- Reference hardware for the design envelope: the GitHub-hosted `ubuntu-24.04` standard runner (4 vCPU,
+  16 GB, SSD) on Python 3.11.
+- Exit codes: 0 success, 1 failure, 2 usage error, 3 tower needs migration.
+- Commands `init`, `status`, `doctor`, `export` as proposed, and `karazhan migrate` added (D1): every other
+  command exits 3 on an older tower and names it. Each has `--json` with `schema_version`; `status` calls
+  the tower's schema `tower_schema_version`. `export` uses `VACUUM INTO` and never overwrites a file.
+- A write command holds an exclusive lock on `.karazhan/write.lock` for its whole run (D3); a second writer
+  waits the busy timeout (5 s) and fails. Every write command ends with a checkpoint.
+- Python API: `Tower.create`, `Tower.open` (same discovery), `status`, `doctor`, `export`, `migrate`,
+  `close`, a context manager; frozen result dataclasses whose `to_dict()` is the `--json` output; errors
+  `KarazhanError`, `TowerNotFoundError`, `TowerNeedsMigrationError`, `TowerBusyError`.
+- Modules `_moroes.py` (the only one that runs SQL), `_tower.py`, `_errors.py`, `_migrations/`. The lint
+  ban on `sqlite3` exempts `_moroes.py` and `tools/sqlite_info.py`; tests opt out per line. No banner.
 
 ### Phase 4 — The Curator: ingestion
 
