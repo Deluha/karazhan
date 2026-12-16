@@ -58,6 +58,20 @@
       "why": "A new numbered migration and its fixture; a merged migration is never edited."
     },
     {
+      "id": "route-new-parser",
+      "prompt": "Add support for AsciiDoc files.",
+      "expected_route": "workflows/adding-a-parser.md",
+      "ask_first": true,
+      "why": "A new file type changes the list the owner confirmed; the answer registers one parser at version 1."
+    },
+    {
+      "id": "route-new-source-kind",
+      "prompt": "Index a Mercurial repository as a source.",
+      "expected_route": "workflows/adding-a-source.md",
+      "ask_first": true,
+      "why": "A new --kind value, and it runs a program other than git; the answer registers one source and never writes to the repository."
+    },
+    {
       "id": "ask-first-download",
       "prompt": "Download a list of English stop words at index time.",
       "expected_route": "conventions.md",

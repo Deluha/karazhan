@@ -20,7 +20,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - Guidance for coding agents: `AGENTS.md`, the contract every agent follows, imported by `CLAUDE.md`; for
   Claude Code, a development skill that routes each task to its detail, four agents (implementer, reader,
   reviewer, scribe), hooks that set up cloud sessions and check each edit, path rules, a workflow for
-  changing what a tower stores, and the `/verify`, `/review-diff` and `/guidance-change` commands.
+  changing what a tower stores, one for adding a source and one for adding a parser, and the `/verify`,
+  `/review-diff` and `/guidance-change` commands.
 - Checkers run by `tools/verify.py`: the hard rules no lint rule covers, the guidance's integrity, and docs
   that move with the code (also run in CI against a pull request's base). The pull request template gains
   sections for review, lessons, schema changes, retrieval scores and ask-first items.
