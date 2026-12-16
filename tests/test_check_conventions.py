@@ -152,3 +152,38 @@ def test_a_path_that_does_not_exist_is_checked_by_its_name_only(
     assert conventions.main([str(root / "src" / "karazhan" / "_gone.py")], root) == 0
     assert conventions.main([str(root / "src" / "karazhan" / "gone.py")], root) == 1
     assert "gone.py: public-module" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'expected = f"{home.resolve()}/.karazhan"\n',
+        'expected = f"in {root}/src"\n',
+        "expected = f\"{tmp_path / 'a'}/b\"\n",
+    ],
+)
+def test_a_test_that_joins_a_value_and_a_slash_is_reported(source: str) -> None:
+    [problem] = conventions.problems_of(PurePosixPath("tests/test_x.py"), source)
+
+    assert problem.startswith("tests/test_x.py:1: path-separator")
+    assert "build the expected text from Path" in problem
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'expected = f"{SKILL}/style.md"\n',
+        'expected = f"{PREFIX_2}/x"\n',
+        'expected = f"{home} and {other}"\n',
+        'expected = f"a/{name}"\n',
+        'expected = f"{name}.md"\n',
+        'expected = "no {braces}/here"\n',
+        "def broken(:\n",
+    ],
+)
+def test_a_constant_a_leading_slash_and_a_plain_string_are_not_reported(source: str) -> None:
+    assert conventions.problems_of(PurePosixPath("tests/test_x.py"), source) == []
+
+
+def test_the_slash_rule_is_for_tests_only() -> None:
+    assert conventions.problems_of(PurePosixPath("tools/x.py"), 'f"{home}/x"\n') == []

@@ -7,6 +7,8 @@ hook passes the file it just saw edited). Rules, each named in its message:
 - test-location (hard rule 4): a test file lives under ``tests/``;
 - markdown (hard rule 4): markdown is a permanent doc at the root, or guidance under ``.claude/`` or
   ``.github/``;
+- path-separator (a lesson of Phase 3): a test does not build expected text with ``{value}/`` in an
+  f-string, as a path renders with the platform's separator; it builds the text from ``Path``;
 - engine-output (hard rule 2): a module under ``src/karazhan/`` other than the Opera (``_cli.py``)
   never touches ``sys.stdout`` or ``sys.stderr``.
 
@@ -69,6 +71,32 @@ def stream_uses(source: str) -> list[int]:
     return sorted(lines)
 
 
+def slash_after_value(source: str) -> list[int]:
+    """The line of every f-string that puts ``/`` straight after an interpolated value.
+
+    A constant in capitals (``{SKILL}/``) is not a path; anything else may be, and a path renders
+    with a backslash on Windows.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.JoinedStr):
+            continue
+        for value, after in zip(node.values, node.values[1:], strict=False):
+            if (
+                isinstance(value, ast.FormattedValue)
+                and not (isinstance(value.value, ast.Name) and value.value.id.isupper())
+                and isinstance(after, ast.Constant)
+                and isinstance(after.value, str)
+                and after.value.startswith("/")
+            ):
+                lines.append(node.lineno)
+    return sorted(lines)
+
+
 def problems_of(path: PurePosixPath, source: str = "") -> list[str]:
     """What the hard rules say is wrong with one file, given by its path from the root.
 
@@ -87,6 +115,12 @@ def problems_of(path: PurePosixPath, source: str = "") -> list[str]:
             f"{path}:{line}: engine-output: only the Opera (_cli.py) renders; the engine returns"
             " values or logs, and never uses sys.stdout or sys.stderr (hard rule 2)"
             for line in stream_uses(source)
+        ]
+    if path.suffix == ".py" and path.parts[0] == "tests":
+        problems += [
+            f"{path}:{line}: path-separator: an f-string joins a value and '/', which a path"
+            " renders as a backslash on Windows; build the expected text from Path"
+            for line in slash_after_value(source)
         ]
     is_test = path.suffix == ".py" and (
         path.name.startswith("test_") or path.stem.endswith("_test") or path.name == "conftest.py"
@@ -107,7 +141,7 @@ def check(paths: Iterable[PurePosixPath], root: Path = ROOT) -> list[str]:
     problems = []
     for path in paths:
         source = ""
-        if path.suffix == ".py" and path.is_relative_to(PACKAGE):
+        if path.suffix == ".py" and (path.is_relative_to(PACKAGE) or path.parts[0] == "tests"):
             # A path that is gone or unreadable has no code to check, only a name.
             with suppress(OSError, UnicodeDecodeError):
                 source = (root / path).read_text(encoding="utf-8")

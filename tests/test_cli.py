@@ -553,9 +553,12 @@ def test_a_failing_export_names_the_tower(tower: Layout, monkeypatch: pytest.Mon
 def test_an_export_into_a_missing_directory_is_one_line(tower: Layout) -> None:
     result = run("export", "missing/notes.db")
 
-    assert_one_clean_line(
-        result, "karazhan: cannot write missing/notes.db: No such file or directory"
-    )
+    target = Path("missing", "notes.db")
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith(f"karazhan: cannot write {target}: ")
+    assert len(result.stderr.splitlines()) == 1
+    assert "Traceback" not in result.stderr
 
 
 def test_a_directory_this_user_may_not_search_is_one_line(
@@ -583,7 +586,7 @@ def test_a_tower_that_cannot_be_created_is_one_line(home: Path) -> None:
 
     assert result.exit_code == 1
     assert result.stdout == ""
-    assert result.stderr.startswith(f"karazhan: cannot create {home.resolve()}/.karazhan:")
+    assert result.stderr.startswith(f"karazhan: cannot create {home.resolve() / '.karazhan'}:")
     assert len(result.stderr.splitlines()) == 1
     assert "Traceback" not in result.stderr
 
