@@ -412,6 +412,15 @@ Confirmed at sign-off (owner, 2026-12-16):
   line on standard error, exit 0 with skips; `--json` with `schema_version`, per source the counts,
   `skipped` (`path`, `reason`: `too_large`, `unreadable`, `binary`, `symlink_outside`; `detail`),
   `ignored`, `fallback_encoding`, `oversized_passages`, and `totals`.
+- During implementation (owner, 2026-12-16): the public details filled in stand: `SourceInfo` and the
+  JSON of `source add`, `list` and `remove` (`location`, `documents`, `passages`, `added_at`, `synced_at`,
+  `revision`, `revision_dirty`; `list` as `sources`), the `source` output lines, the `SyncReport` total
+  properties and `SourceSync.to_dict`, the `sync` JSON's `dry_run`, per-source `name`, `kind`,
+  `revision_dirty`, `unsupported` and `passages`, the skip lines and their details (sizes as `_size`
+  renders them, e.g. `1.0 MiB`), the `--verbose` line, `karazhan: dry run: nothing was written`, the
+  no-sources message, the `max_file_size` errors and the progress line. Also confirmed: the module-map rows
+  of `_sources.py`, `_ignore.py`, `_parsers/`, `_chunker.py` and `_curator.py`, the `registry` row of
+  `checkers.md`, and `workflows/adding-a-source.md` and `workflows/adding-a-parser.md` as drafted.
 
 ### Phase 5 — Maiden of Virtue: hygiene
 
