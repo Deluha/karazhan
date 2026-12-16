@@ -45,3 +45,7 @@ class TowerTooNewError(KarazhanError):
 
 class TowerNeedsMigrationError(KarazhanError):
     """The tower's schema is older than this Karazhan's; ``karazhan migrate`` brings it up."""
+
+
+class SourceNotFoundError(KarazhanError):
+    """No source of that name is registered in the tower."""

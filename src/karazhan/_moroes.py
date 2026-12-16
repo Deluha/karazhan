@@ -21,6 +21,7 @@ import karazhan
 from karazhan._errors import (
     ForeignFileError,
     KarazhanError,
+    SourceNotFoundError,
     TowerBusyError,
     TowerExistsError,
     TowerNeedsMigrationError,
@@ -569,6 +570,85 @@ def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
         " (SELECT count(*) FROM passages)"
     ).fetchone()
     return int(sources), int(documents), int(passages)
+
+
+@dataclass(frozen=True)
+class SourceRow:
+    """A registered source with the documents and passages it holds."""
+
+    name: str
+    kind: str
+    location: str
+    documents: int
+    passages: int
+    added_at: str
+    synced_at: str | None
+    revision: str | None
+    revision_dirty: bool | None
+
+
+SOURCE_SELECT = (
+    "SELECT s.name, s.kind, s.location, s.added_at, s.synced_at, s.revision, s.revision_dirty,"
+    " (SELECT count(*) FROM documents d WHERE d.source_id = s.id),"
+    " (SELECT count(*) FROM passages p JOIN documents d ON d.id = p.document_id"
+    "  WHERE d.source_id = s.id)"
+    " FROM sources s"
+)
+
+
+def _source_rows(connection: sqlite3.Connection, where: str, *values: str) -> list[SourceRow]:
+    rows = connection.execute(f"{SOURCE_SELECT} {where} ORDER BY s.name", values)
+    return [
+        SourceRow(
+            name=name,
+            kind=kind,
+            location=location,
+            documents=documents,
+            passages=passages,
+            added_at=added_at,
+            synced_at=synced_at,
+            revision=revision,
+            revision_dirty=None if dirty is None else bool(dirty),
+        )
+        for name, kind, location, added_at, synced_at, revision, dirty, documents, passages in rows
+    ]
+
+
+def list_sources(connection: sqlite3.Connection) -> list[SourceRow]:
+    """Every registered source, by name."""
+    return _source_rows(connection, "")
+
+
+def add_source(connection: sqlite3.Connection, name: str, kind: str, location: Path) -> SourceRow:
+    """Register a source; the caller holds the writer, so the checks cannot race another add.
+
+    The revision and the sync time stay empty until a sync sets them.
+    """
+    with _transaction(connection):
+        if _source_rows(connection, "WHERE s.name = ?", name):
+            raise KarazhanError(
+                f"a source named {name!r} already exists; choose another name with --name"
+            )
+        taken = _source_rows(connection, "WHERE s.location = ?", str(location))
+        if taken:
+            raise KarazhanError(f"{location} is already the source {taken[0].name!r}")
+        connection.execute(
+            "INSERT INTO sources (name, kind, location, added_at) VALUES (?, ?, ?, ?)",
+            (name, kind, str(location), _utc_now(ISO_TIME)),
+        )
+        return _source_rows(connection, "WHERE s.name = ?", name)[0]
+
+
+def remove_source(connection: sqlite3.Connection, name: str) -> SourceRow:
+    """Remove a source and, by cascade, its documents and passages; return what it held."""
+    with _transaction(connection):
+        found = _source_rows(connection, "WHERE s.name = ?", name)
+        if not found:
+            raise SourceNotFoundError(
+                f'no source named {name!r}; "karazhan source list" shows the sources'
+            )
+        connection.execute("DELETE FROM sources WHERE name = ?", (name,))
+        return found[0]
 
 
 def stale_documents(connection: sqlite3.Connection) -> int:

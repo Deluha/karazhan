@@ -6,7 +6,8 @@ agents can consult your library instead of guessing.
 
 **Status: pre-alpha.** The engineering base and the store are in place; ingestion and search arrive phase
 by phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today
-you can create a tower, look at it, check it, copy it and migrate it; nothing indexes yet.
+you can create a tower, look at it, check it, copy it, migrate it and register the folders it will index;
+nothing indexes yet.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -41,6 +42,9 @@ karazhan doctor            # integrity, orphan and meta rows, journal, permissio
                            # (add --verbose to list SQLite's compile options)
 karazhan export notes.db   # one compacted, self-contained copy: the supported way to copy a tower
 karazhan migrate           # bring a tower up to this version and its configuration, after a backup
+karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
+karazhan source list       # the sources, with their document counts and when each was last synced
+karazhan source remove docs  # forget a source and its indexed text; the files are not touched
 ```
 
 Every command takes `--tower DIR` (the directory that holds `.karazhan/`) and `--json` (one JSON document
@@ -53,6 +57,17 @@ from karazhan import Tower
 with Tower.create("notes") as tower:  # or Tower.open(): the same discovery as the command line
     print(tower.status().to_dict())  # the same document as `karazhan status --json`
 ```
+
+### Sources
+
+A source is a place documents come from. `karazhan source add PATH [--name NAME] [--kind KIND]` registers
+a directory: its name is the folder's name unless `--name` says otherwise, and its location is stored as an
+absolute path, so a name and a location are each registered once. The kind is `directory` (every file
+below the folder) or `git` (the tracked files of a git work tree that is already cloned, which needs `git`
+installed); `--kind auto`, the default, picks `git` at the top of a work tree and `directory` anywhere else.
+`source remove NAME` deletes the source's rows, with its documents and passages, from the tower and asks no
+question; it never touches a file on disk. From Python: `Tower.add_source`, `Tower.sources` and
+`Tower.remove_source`, which return `SourceInfo`; an unknown name raises `SourceNotFoundError`.
 
 ### Where a tower lives
 
@@ -67,7 +82,7 @@ with `karazhan export`, not with `cp`.
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
-A command that writes (`init`, `migrate`) holds a lock on `.karazhan/write.lock`; a second one
+A command that writes (`init`, `migrate`, `source add`, `source remove`) holds a lock on `.karazhan/write.lock`; a second one
 waits five seconds and then fails with a message. `export` only reads: it takes no lock and copies one
 consistent snapshot, even while another command writes.
 
@@ -105,7 +120,7 @@ and `delete` set the mode by hand.
 | Code | Meaning |
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
-| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, or a failed `doctor` check |
+| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, or a failed `doctor` check |
 | 2 | Usage error |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command but `migrate` stops with this) |
 

@@ -32,6 +32,10 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - The commands `karazhan init`, `status`, `doctor`, `export` and `migrate`, each with `--tower` and `--json`,
   and the Python API `karazhan.Tower` with its results. Exit codes: 0 success, 1 failure, 2 usage error,
   3 the tower needs `karazhan migrate`.
+- Sources: `karazhan source add PATH [--name NAME] [--kind auto|directory|git]`, `source list` and `source
+  remove NAME`, each with `--tower` and `--json`, and `Tower.add_source`, `Tower.sources` and
+  `Tower.remove_source` with `SourceInfo` and `SourceNotFoundError`. A source is a directory or an
+  already cloned git work tree; `auto` picks git at the top of a work tree. Nothing is read from a source yet.
 
 ### Changed
 

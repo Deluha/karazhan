@@ -15,12 +15,14 @@ from karazhan import (
     ExportResult,
     KarazhanError,
     MigrateResult,
+    SourceInfo,
     Status,
     Tower,
     TowerNeedsMigrationError,
     __version__,
 )
-from karazhan._tower import CreateResult
+from karazhan._sources import AUTO, SOURCES
+from karazhan._tower import CreateResult, sources_to_dict
 
 EXIT_FAILURE = 1
 EXIT_NEEDS_MIGRATION = 3
@@ -71,6 +73,31 @@ def _size(size_bytes: int) -> str:
 
 def _rows(rows: list[tuple[str, str]]) -> str:
     return "\n".join(f"{label:<12}{value}" for label, value in rows)
+
+
+def _table(header: tuple[str, ...], rows: list[tuple[str, ...]]) -> str:
+    """Columns of left-aligned text, two spaces apart."""
+    widths = [max(len(cell) for cell in column) for column in zip(header, *rows, strict=True)]
+    return "\n".join(
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in (header, *rows)
+    )
+
+
+def _documents(count: int) -> str:
+    return f"{count} document{'' if count == 1 else 's'}"
+
+
+def _sources_text(sources: list[SourceInfo]) -> str:
+    if not sources:
+        return 'no sources; add one with "karazhan source add PATH"'
+    return _table(
+        ("name", "kind", "documents", "synced", "location"),
+        [
+            (s.name, s.kind, str(s.documents), s.synced_at or "never", str(s.location))
+            for s in sources
+        ],
+    )
 
 
 def _status_text(status: Status) -> str:
@@ -172,3 +199,49 @@ def migrate(tower_path: Path | None, as_json: bool) -> None:
         if result.journal_switch is not None:
             before, after = result.journal_switch
             click.echo(f"karazhan: journal mode switched from {before} to {after}", err=True)
+
+
+@main.group()
+def source() -> None:
+    """Register the folders and git work trees a tower indexes."""
+
+
+@source.command("add", cls=_Command)
+@click.argument("path", type=click.Path(path_type=Path))
+@click.option("--name", help="The source's name. Default: the folder's name.")
+@click.option(
+    "--kind",
+    type=click.Choice([AUTO, *sorted(SOURCES)]),
+    default=AUTO,
+    show_default=True,
+    help="auto picks git at the top of a git work tree, else directory.",
+)
+def source_add(
+    tower_path: Path | None, as_json: bool, path: Path, name: str | None, kind: str
+) -> None:
+    """Register PATH as a source; nothing is read from it until a sync."""
+    with Tower.open(tower_path) as tower:
+        added = tower.add_source(path, name=name, kind=kind)
+    text = f"added source {added.name} ({added.kind}) {added.location}"
+    _show(added.to_dict(), as_json, text)
+
+
+@source.command("list", cls=_Command)
+def source_list(tower_path: Path | None, as_json: bool) -> None:
+    """List the sources with their document counts and when each was last synced."""
+    with Tower.open(tower_path) as tower:
+        sources = tower.sources()
+    _show(sources_to_dict(sources), as_json, _sources_text(sources))
+
+
+@source.command("remove", cls=_Command)
+@click.argument("name")
+def source_remove(tower_path: Path | None, as_json: bool, name: str) -> None:
+    """Remove the source NAME and its documents and passages from the tower; files stay."""
+    with Tower.open(tower_path) as tower:
+        removed = tower.remove_source(name)
+    _show(
+        removed.to_dict(),
+        as_json,
+        f"removed source {removed.name} ({_documents(removed.documents)})",
+    )

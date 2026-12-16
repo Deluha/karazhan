@@ -9,6 +9,8 @@ hook passes the file it just saw edited). Rules, each named in its message:
   ``.github/``;
 - path-separator (a lesson of Phase 3): a test does not build expected text with ``{value}/`` in an
   f-string, as a path renders with the platform's separator; it builds the text from ``Path``;
+- registry (hard rule 1): a module under ``src/karazhan/`` never compares a ``kind``, ``parser`` or
+  ``embedder`` with a string literal; it looks the name up in its registry;
 - engine-output (hard rule 2): a module under ``src/karazhan/`` other than the Opera (``_cli.py``)
   never touches ``sys.stdout`` or ``sys.stderr``.
 
@@ -42,6 +44,7 @@ PERMANENT_DOCS = frozenset(
 GUIDANCE_DIRS = (".claude", ".github")
 OPERA = PACKAGE / "_cli.py"
 STANDARD_STREAMS = frozenset({"stdout", "stderr", "__stdout__", "__stderr__"})
+REGISTERED_NAMES = frozenset({"kind", "parser", "embedder"})  # each has a registry (hard rule 1)
 
 
 def stream_uses(source: str) -> list[int]:
@@ -68,6 +71,39 @@ def stream_uses(source: str) -> list[int]:
             lines.append(node.lineno)
         elif isinstance(node, ast.ImportFrom) and node.module == "sys":
             lines += [node.lineno for alias in node.names if alias.name in STANDARD_STREAMS]
+    return sorted(lines)
+
+
+def _is_registered_name(node: ast.expr) -> bool:
+    name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
+    return name in REGISTERED_NAMES
+
+
+def _is_literal_text(node: ast.expr) -> bool:
+    """A string constant, or a tuple, list or set of them."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    return isinstance(node, (ast.Tuple, ast.List, ast.Set)) and all(
+        _is_literal_text(item) for item in node.elts
+    )
+
+
+def literal_registry_names(source: str) -> list[int]:
+    """The line of every comparison of a ``kind``, ``parser`` or ``embedder`` with a string literal.
+
+    ``kind == "git"`` and ``parser in ("md", "txt")`` are chains the registry replaces; comparing
+    with a constant defined elsewhere, or looking the name up in the registry, passes.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            operands = [node.left, *node.comparators]
+            if any(map(_is_registered_name, operands)) and any(map(_is_literal_text, operands)):
+                lines.append(node.lineno)
     return sorted(lines)
 
 
@@ -115,6 +151,12 @@ def problems_of(path: PurePosixPath, source: str = "") -> list[str]:
             f"{path}:{line}: engine-output: only the Opera (_cli.py) renders; the engine returns"
             " values or logs, and never uses sys.stdout or sys.stderr (hard rule 2)"
             for line in stream_uses(source)
+        ]
+    if path.suffix == ".py" and path.is_relative_to(PACKAGE):
+        problems += [
+            f"{path}:{line}: registry: a kind, parser or embedder is looked up in its registry,"
+            " never compared with a literal name (hard rule 1)"
+            for line in literal_registry_names(source)
         ]
     if path.suffix == ".py" and path.parts[0] == "tests":
         problems += [

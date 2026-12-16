@@ -187,3 +187,46 @@ def test_a_constant_a_leading_slash_and_a_plain_string_are_not_reported(source: 
 
 def test_the_slash_rule_is_for_tests_only() -> None:
     assert conventions.problems_of(PurePosixPath("tools/x.py"), 'f"{home}/x"\n') == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'if kind == "git":\n    pass\n',
+        'if "git" != self.kind:\n    pass\n',
+        'ok = source.kind in ("git", "directory")\n',
+        'ok = parser == "markdown"\n',
+        'while embedder in {"minilm"}:\n    pass\n',
+    ],
+)
+def test_an_engine_module_that_compares_a_registered_name_with_a_literal_is_reported(
+    source: str,
+) -> None:
+    [problem] = conventions.problems_of(PurePosixPath(ENGINE_MODULE), source)
+
+    assert problem.startswith(f"{ENGINE_MODULE}:")
+    assert "registry" in problem
+    assert "hard rule 1" in problem
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "ok = kind == AUTO\n",
+        "ok = kind in SOURCES\n",
+        "ok = _sources.SOURCES[kind].detect(root)\n",
+        'ok = name == "git"\n',
+        'ok = kind == name or label == "git"\n',
+        "ok = kind in (first, second)\n",
+        "ok = kind == 3\n",
+    ],
+)
+def test_a_lookup_and_a_comparison_of_another_name_are_not_reported(source: str) -> None:
+    assert conventions.problems_of(PurePosixPath(ENGINE_MODULE), source) == []
+
+
+def test_the_registry_rule_is_for_the_engine_only() -> None:
+    source = 'ok = kind == "git"\n'
+
+    assert conventions.problems_of(PurePosixPath("tests/test_x.py"), source) == []
+    assert conventions.problems_of(PurePosixPath("tools/x.py"), source) == []

@@ -17,9 +17,11 @@ from karazhan import Tower, __version__, _moroes
 from karazhan._cli import _size, main
 from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
+from tests._git import commit, git
 from tests._towers import RUNNING_AS_ROOT, add_next_migration, fresh_tower, old_tower, writing
 
 COMMANDS = ["init", "status", "doctor", "export", "migrate"]
+SOURCE_COMMANDS = [["source", "add"], ["source", "list"], ["source", "remove"]]
 
 
 def run(*args: str) -> Result:
@@ -59,6 +61,15 @@ def test_python_dash_m_runs_the_command_line(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.mark.parametrize("command", COMMANDS)
 def test_every_command_takes_the_tower_and_json_options(command: str) -> None:
     result = run(command, "--help")
+
+    assert result.exit_code == 0
+    assert "--tower DIR" in result.output
+    assert "--json" in result.output
+
+
+@pytest.mark.parametrize("command", SOURCE_COMMANDS)
+def test_every_source_command_takes_the_tower_and_json_options(command: list[str]) -> None:
+    result = run(*command, "--help")
 
     assert result.exit_code == 0
     assert "--tower DIR" in result.output
@@ -745,3 +756,232 @@ def test_doctor_names_a_missing_meta_table_and_still_prints_the_other_checks(tow
     assert "ok    integrity     integrity_check: ok\n" in result.stdout
     assert "ok    journal       delete\n" in result.stdout
     assert result.stderr == ""
+
+
+# Sources: the commands that register what a tower indexes.
+
+
+def make_source(home: Path, name: str) -> Path:
+    path = home / name
+    path.mkdir()
+    return path
+
+
+def test_source_add_registers_a_folder_and_says_so(tower: Layout) -> None:
+    docs = make_source(tower.root, "docs")
+
+    result = run("source", "add", "docs")
+
+    assert (result.exit_code, result.stdout, result.stderr) == (
+        0,
+        f"added source docs (directory) {docs.resolve()}\n",
+        "",
+    )
+
+
+def test_source_add_picks_git_at_a_work_tree_and_takes_a_name_and_a_kind(tower: Layout) -> None:
+    repos = [make_source(tower.root, "repo"), make_source(tower.root, "other")]
+    for repo in repos:
+        git(repo, "init", "-q")
+        commit(repo, {"README.md": "# Hello\n"}, "first")
+
+    auto = run("source", "add", "repo")
+    chosen = run("source", "add", "other", "--name", "plain", "--kind", "directory")
+
+    assert auto.stdout == f"added source repo (git) {repos[0].resolve()}\n"
+    assert chosen.stdout == f"added source plain (directory) {repos[1].resolve()}\n"
+
+
+def test_source_add_json(tower: Layout) -> None:
+    docs = make_source(tower.root, "docs")
+
+    document = json.loads(run("source", "add", "docs", "--json").stdout)
+
+    assert document == {
+        "schema_version": 1,
+        "name": "docs",
+        "kind": "directory",
+        "location": str(docs.resolve()),
+        "documents": 0,
+        "passages": 0,
+        "added_at": document["added_at"],
+        "synced_at": None,
+        "revision": None,
+        "revision_dirty": None,
+    }
+
+
+def test_source_list_is_a_table_with_never_for_a_source_not_synced(tower: Layout) -> None:
+    docs, wiki = make_source(tower.root, "docs"), make_source(tower.root, "wiki")
+    run("source", "add", "wiki")
+    run("source", "add", "docs")
+
+    result = run("source", "list")
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    assert result.stdout.splitlines() == [
+        "name  kind       documents  synced  location",
+        f"docs  directory  0          never   {docs.resolve()}",
+        f"wiki  directory  0          never   {wiki.resolve()}",
+    ]
+
+
+def test_source_list_shows_when_a_source_was_synced(tower: Layout) -> None:
+    make_source(tower.root, "docs")
+    run("source", "add", "docs")
+    with closing(sqlite3.connect(tower.database)) as raw:
+        raw.execute("UPDATE sources SET synced_at = '2026-12-16T10:00:00Z'")
+        raw.commit()
+
+    [header, row] = run("source", "list").stdout.splitlines()
+
+    assert header.split() == ["name", "kind", "documents", "synced", "location"]
+    assert row.split()[3] == "2026-12-16T10:00:00Z"
+
+
+def test_source_list_of_an_empty_tower_says_how_to_add_one(tower: Layout) -> None:
+    result = run("source", "list")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert result.stdout == 'no sources; add one with "karazhan source add PATH"\n'
+
+
+def test_source_list_json(tower: Layout) -> None:
+    docs = make_source(tower.root, "docs")
+    run("source", "add", "docs")
+
+    document = json.loads(run("source", "list", "--json").stdout)
+
+    [entry] = document["sources"]
+    assert document["schema_version"] == 1
+    assert "schema_version" not in entry
+    assert entry["location"] == str(docs.resolve())
+    assert json.loads(run("source", "remove", "docs", "--json").stdout)["name"] == "docs"
+    assert json.loads(run("source", "list", "--json").stdout) == {
+        "schema_version": 1,
+        "sources": [],
+    }
+
+
+def test_source_remove_says_how_many_documents_went_and_leaves_the_files(tower: Layout) -> None:
+    docs = make_source(tower.root, "docs")
+    (docs / "a.md").write_text("# A\n")
+    run("source", "add", "docs")
+    with closing(sqlite3.connect(tower.database)) as raw:
+        for path in ("a.md", "b.md"):
+            raw.execute(
+                "INSERT INTO documents (source_id, path, content_hash, size, modified_ns, parser,"
+                " parser_version, chunker_version, synced_at)"
+                " VALUES (1, ?, 'h', 1, 1, 'markdown', 1, 1, 't')",
+                (path,),
+            )
+        raw.commit()
+
+    result = run("source", "remove", "docs")
+
+    assert (result.exit_code, result.stdout, result.stderr) == (
+        0,
+        "removed source docs (2 documents)\n",
+        "",
+    )
+    assert (docs / "a.md").read_text() == "# A\n"
+    assert json.loads(run("status", "--json").stdout)["documents"] == 0
+
+
+def test_source_remove_of_one_document_is_singular(tower: Layout) -> None:
+    make_source(tower.root, "docs")
+    run("source", "add", "docs")
+    with closing(sqlite3.connect(tower.database)) as raw:
+        raw.execute(
+            "INSERT INTO documents (source_id, path, content_hash, size, modified_ns, parser,"
+            " parser_version, chunker_version, synced_at)"
+            " VALUES (1, 'a.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
+        )
+        raw.commit()
+
+    assert run("source", "remove", "docs").stdout == "removed source docs (1 document)\n"
+
+
+def test_a_source_name_taken_is_one_line_that_suggests_name(tower: Layout) -> None:
+    make_source(tower.root, "docs")
+    run("source", "add", "docs")
+    make_source(make_source(tower.root, "other"), "docs")
+
+    result = run("source", "add", str(Path("other", "docs")))
+
+    assert_one_clean_line(
+        result, "karazhan: a source named 'docs' already exists; choose another name with --name"
+    )
+
+
+def test_a_location_registered_twice_is_one_line_naming_the_source(tower: Layout) -> None:
+    docs = make_source(tower.root, "docs")
+    run("source", "add", "docs")
+
+    result = run("source", "add", "docs", "--name", "again")
+
+    assert_one_clean_line(result, f"karazhan: {docs.resolve()} is already the source 'docs'")
+
+
+def test_a_source_path_that_is_missing_or_not_a_directory_is_one_line(tower: Layout) -> None:
+    (tower.root / "notes.md").write_text("# Notes\n")
+
+    assert_one_clean_line(
+        run("source", "add", "missing"), f"karazhan: {tower.root / 'missing'} does not exist"
+    )
+    assert_one_clean_line(
+        run("source", "add", "notes.md"), f"karazhan: {tower.root / 'notes.md'} is not a directory"
+    )
+
+
+def test_removing_an_unknown_source_is_one_line(tower: Layout) -> None:
+    assert_one_clean_line(
+        run("source", "remove", "nope"),
+        "karazhan: no source named 'nope'; \"karazhan source list\" shows the sources",
+    )
+
+
+def test_an_unknown_source_kind_is_a_usage_error(tower: Layout) -> None:
+    make_source(tower.root, "docs")
+
+    result = run("source", "add", "docs", "--kind", "wiki")
+
+    assert result.exit_code == 2
+    assert "'wiki' is not one of 'auto', 'directory', 'git'" in result.stderr
+    assert json.loads(run("source", "list", "--json").stdout)["sources"] == []
+
+
+def test_git_chosen_for_a_folder_that_is_not_a_work_tree_is_one_line(tower: Layout) -> None:
+    docs = make_source(tower.root, "docs")
+
+    result = run("source", "add", "docs", "--kind", "git")
+
+    assert_one_clean_line(
+        result,
+        f"karazhan: {docs.resolve()} is not the top level of a git work tree (git must be"
+        " installed); use --kind auto to pick one that fits",
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments", [["source", "list"], ["source", "add", "docs"], ["source", "remove", "docs"]]
+)
+def test_the_source_commands_exit_3_on_an_older_tower(
+    home: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    old_tower(home, monkeypatch)
+    make_source(home, "docs")
+
+    result = run(*arguments)
+
+    assert result.exit_code == 3
+    assert result.stdout == ""
+    assert 'run "karazhan migrate"' in result.stderr
+
+
+def test_the_source_commands_need_a_tower(home: Path) -> None:
+    result = run("source", "list")
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("karazhan: tower not found in ")

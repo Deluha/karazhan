@@ -11,7 +11,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from karazhan import _moroes
+from karazhan import _moroes, _sources
 from karazhan._errors import (
     ConfigError,
     KarazhanError,
@@ -311,6 +311,60 @@ class MigrateResult:
         }
 
 
+@dataclass(frozen=True)
+class SourceInfo:
+    """A source registered in a tower, with what it holds; ``to_dict()`` is its ``--json`` document.
+
+    ``revision`` and ``revision_dirty`` are what the last sync read from a git source, None before
+    one and for a directory.
+    """
+
+    name: str
+    kind: str
+    location: Path
+    documents: int
+    passages: int
+    added_at: str
+    synced_at: str | None
+    revision: str | None
+    revision_dirty: bool | None
+
+    def _fields(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "location": str(self.location),
+            "documents": self.documents,
+            "passages": self.passages,
+            "added_at": self.added_at,
+            "synced_at": self.synced_at,
+            "revision": self.revision,
+            "revision_dirty": self.revision_dirty,
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {"schema_version": JSON_SCHEMA_VERSION, **self._fields()}
+
+
+def sources_to_dict(sources: list[SourceInfo]) -> dict[str, object]:
+    """The ``--json`` document of ``source list``: the sources, each without its own version."""
+    return {"schema_version": JSON_SCHEMA_VERSION, "sources": [s._fields() for s in sources]}
+
+
+def _source_info(row: _moroes.SourceRow) -> SourceInfo:
+    return SourceInfo(
+        name=row.name,
+        kind=row.kind,
+        location=Path(row.location),
+        documents=row.documents,
+        passages=row.passages,
+        added_at=row.added_at,
+        synced_at=row.synced_at,
+        revision=row.revision,
+        revision_dirty=row.revision_dirty,
+    )
+
+
 def _orphans_check(connection: _moroes.Connection) -> DoctorCheck:
     orphans = _moroes.orphan_rows(connection)
     if orphans:
@@ -509,3 +563,49 @@ class Tower:
             return MigrateResult(
                 database, moved.from_version, moved.to_version, moved.backup, switch
             )
+
+    def sources(self) -> list[SourceInfo]:
+        """The registered sources, by name, with the documents and passages each holds."""
+        with self._working("read") as connection:
+            return [_source_info(row) for row in _moroes.list_sources(connection)]
+
+    def add_source(
+        self, path: PathLike, *, name: str | None = None, kind: str = _sources.AUTO
+    ) -> SourceInfo:
+        """Register the directory ``path`` as a source; nothing is read from it until a sync.
+
+        ``name`` defaults to the folder's name. ``kind`` is ``"auto"``, which picks the first
+        registered kind that fits the folder (a git work tree is a ``"git"`` source), or a kind.
+        A name or a location already registered is an error.
+        """
+        with self._working("write") as connection:
+            root = Path(path).resolve()
+            if not root.exists():
+                raise KarazhanError(f"{root} does not exist")
+            if not root.is_dir():
+                raise KarazhanError(f"{root} is not a directory")
+            name = root.name if name is None else name
+            if not name:
+                raise KarazhanError("a source needs a name; give one with --name")
+            if kind == _sources.AUTO:
+                kind = _sources.detect_kind(root)
+            elif kind not in _sources.SOURCES:
+                known = ", ".join([_sources.AUTO, *sorted(_sources.SOURCES)])
+                raise KarazhanError(f"unknown source kind {kind!r}; use one of {known}")
+            elif not _sources.SOURCES[kind].detect(root):
+                needs = _sources.SOURCES[kind].needs
+                raise KarazhanError(f"{root} is not {needs}; use --kind auto to pick one that fits")
+            with _moroes.write_session(self._layout, connection, self._config.journal_mode):
+                return _source_info(_moroes.add_source(connection, name, kind, root))
+
+    def remove_source(self, name: str) -> SourceInfo:
+        """Remove the source and the documents and passages it holds; files on disk are not touched.
+
+        Raises ``SourceNotFoundError`` for a name that is not registered. The result says what the
+        source held.
+        """
+        with (
+            self._working("write") as connection,
+            _moroes.write_session(self._layout, connection, self._config.journal_mode),
+        ):
+            return _source_info(_moroes.remove_source(connection, name))

@@ -4,6 +4,7 @@ from importlib.metadata import version as _distribution_version
 
 from karazhan._errors import (
     KarazhanError,
+    SourceNotFoundError,
     TowerBusyError,
     TowerNeedsMigrationError,
     TowerNotFoundError,
@@ -13,6 +14,7 @@ from karazhan._tower import (
     DoctorReport,
     ExportResult,
     MigrateResult,
+    SourceInfo,
     Status,
     Tower,
 )
@@ -25,6 +27,8 @@ __all__ = [
     "ExportResult",
     "KarazhanError",
     "MigrateResult",
+    "SourceInfo",
+    "SourceNotFoundError",
     "Status",
     "Tower",
     "TowerBusyError",
