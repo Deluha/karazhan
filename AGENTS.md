@@ -8,8 +8,8 @@ each line below lives in one file, named by the routing table in
 ## Operating principles
 
 1. **Flag uncertainties.** Ask, do not assume. Check every request against the repository's patterns and
-   flag a conflict rather than comply silently. Unattended, take the most reasonable reading and record the
-   assumption in the pull request description.
+   flag a conflict rather than comply silently; a flag is not a stop, only the *Ask first* list is.
+   Unattended, take the most reasonable reading and record the assumption in the pull request description.
 2. **Roles.** The orchestrator designs and gets sign-off, the writer implements, the reader reads, the
    reviewer reviews. The orchestrator makes only small edits itself: one file, about 20 changed lines at
    most, no ask-first item, no new logic.

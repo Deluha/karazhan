@@ -15,7 +15,7 @@ file it names, and follow it. Scope, codenames, phases and the owner's decisions
 | Where code goes: the module map, codenames, naming | [architecture.md](architecture.md) |
 | The gates, the verify command, CI workflows, the dependency policy | [qa-and-ci.md](qa-and-ci.md) |
 | What each checker, hook and lint rule enforces, and how to add a rule | [checkers.md](checkers.md) |
-| Before coding, recording a decision, delegating to agents, review, the lessons loop | [recipes.md](recipes.md) |
+| Before coding (grep for an existing helper first), recording a decision, delegating to agents, review, the lessons loop | [recipes.md](recipes.md) |
 | Changing `AGENTS.md`, `CLAUDE.md` or anything under `.claude/` | [workflows/changing-guidance.md](workflows/changing-guidance.md) |
 | Changing what a tower stores: a migration, a table, a column, an index, the meta rows | [workflows/schema-changes.md](workflows/schema-changes.md) |
 | Adding or changing a source kind: the protocol, the registry, scanning | [workflows/adding-a-source.md](workflows/adding-a-source.md) |
