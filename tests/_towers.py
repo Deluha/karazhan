@@ -12,7 +12,7 @@ from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
 
 FIXTURES = Path(__file__).parent / "fixtures" / "towers"
-EXTRA_TABLE = Migration(2, "CREATE TABLE extra (x INTEGER) STRICT;\n")
+EXTRA_TABLE = Migration(2, "0002_extra_table", "CREATE TABLE extra (x INTEGER) STRICT;\n")
 
 
 def fresh_tower(root: Path, journal_mode: str = "delete") -> Layout:

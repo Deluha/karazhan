@@ -230,22 +230,123 @@ def test_a_tower_that_is_current_is_not_migrated_or_backed_up(tmp_path: Path) ->
     assert not layout.backups.exists()
 
 
-def test_a_migration_that_fails_changes_nothing_but_leaves_the_backup(
+def test_a_migration_that_fails_says_which_one_where_the_tower_is_and_where_the_backup_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     layout = fresh_tower(tmp_path)
-    add_next_migration(
-        monkeypatch, Migration(2, "CREATE TABLE half (x INTEGER) STRICT;\nINSERT INTO nowhere;\n")
+    broken = Migration(
+        2, "0002_half_done", "CREATE TABLE half (x INTEGER) STRICT;\nINSERT INTO nowhere;\n"
     )
+    add_next_migration(monkeypatch, broken)
 
     with closing(open_tower(layout)) as connection:
-        with pytest.raises(sqlite3.OperationalError, match=r"syntax error|no such table"):
+        with pytest.raises(KarazhanError) as failure:
             migrate_tower(connection, layout)
         assert not connection.in_transaction
         assert _moroes.schema_version(connection) == 1
+        assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
 
+    [backup] = layout.backups.glob("tower-v1-*.db")
+    assert re.fullmatch(
+        r"migration 0002_half_done failed: .*; the tower is left at schema 1, as the transaction"
+        rf" was rolled back; the backup is at {re.escape(str(backup))}",
+        str(failure.value),
+    )
     assert "half" not in tables(layout)
-    assert len(list(layout.backups.glob("tower-v1-*.db"))) == 1
+
+
+def test_a_migration_that_leaves_a_row_without_a_parent_is_rolled_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = create_layout(tmp_path, {})
+    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
+    add_next_migration(monkeypatch, Migration(2, "0002_lose_the_sources", "DELETE FROM sources;\n"))
+
+    with closing(open_tower(layout)) as connection:
+        with pytest.raises(KarazhanError, match=r"0002_lose_the_sources failed: foreign_key_check"):
+            migrate_tower(connection, layout)
+        assert _moroes.schema_version(connection) == 1
+        assert connection.execute("SELECT count(*) FROM sources").fetchone() == (1,)
+        assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
+
+
+REBUILD_DOCUMENTS = Migration(
+    2,
+    "0002_rebuild_documents",
+    """
+CREATE TABLE documents_new (
+  id INTEGER PRIMARY KEY,
+  source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  modified_ns INTEGER NOT NULL,
+  parser TEXT NOT NULL,
+  parser_version INTEGER NOT NULL,
+  chunker_version INTEGER NOT NULL,
+  synced_at TEXT NOT NULL,
+  note TEXT,
+  UNIQUE (source_id, path)
+) STRICT;
+INSERT INTO documents_new (id, source_id, path, content_hash, size, modified_ns, parser,
+  parser_version, chunker_version, synced_at)
+SELECT id, source_id, path, content_hash, size, modified_ns, parser, parser_version,
+  chunker_version, synced_at FROM documents;
+DROP TABLE documents;
+ALTER TABLE documents_new RENAME TO documents;
+CREATE INDEX documents_content_hash ON documents(content_hash);
+""",
+)
+
+
+def test_a_migration_may_rebuild_a_parent_table_without_losing_its_children(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = create_layout(tmp_path, {})
+    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
+    add_next_migration(monkeypatch, REBUILD_DOCUMENTS)
+
+    with closing(open_tower(layout)) as connection:
+        migrate_tower(connection, layout)
+
+        assert connection.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
+        assert connection.execute("SELECT path, note FROM documents").fetchall() == [("a.md", None)]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
+        assert _moroes.schema_version(connection) == 2
+
+
+def test_two_backups_in_one_second_get_different_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path)
+    monkeypatch.setattr(_moroes, "_utc_now", lambda _form: "20261216T101500Z")
+
+    with closing(open_tower(layout)) as connection:
+        first = _moroes._backup(connection, layout, 1)
+        second = _moroes._backup(connection, layout, 1)
+        third = _moroes._backup(connection, layout, 1)
+
+    assert [path.name for path in (first, second, third)] == [
+        "tower-v1-20261216T101500Z.db",
+        "tower-v1-20261216T101500Z-2.db",
+        "tower-v1-20261216T101500Z-3.db",
+    ]
+
+
+def test_a_failed_transaction_is_not_rolled_back_twice(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+
+    with closing(open_tower(layout)) as connection:
+
+        def block_that_fails() -> None:
+            with _moroes._transaction(connection):
+                connection.execute("ROLLBACK")  # as SQLite itself does after some errors
+                raise RuntimeError("the block failed")
+
+        with pytest.raises(RuntimeError, match="the block failed"):
+            block_that_fails()
+        assert not connection.in_transaction
 
 
 def test_a_migration_may_hold_a_trigger_and_end_with_a_comment(
@@ -256,6 +357,7 @@ def test_a_migration_may_hold_a_trigger_and_end_with_a_comment(
         monkeypatch,
         Migration(
             2,
+            "0002_log",
             "CREATE TABLE log (x INTEGER) STRICT;\n"
             "CREATE TRIGGER sources_log AFTER INSERT ON sources\n"
             "BEGIN\n  INSERT INTO log VALUES (new.id);\nEND;\n"

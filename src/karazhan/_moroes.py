@@ -2,6 +2,7 @@
 
 import ctypes
 import functools
+import itertools
 import json
 import logging
 import os
@@ -60,9 +61,10 @@ MIGRATION_NAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
 
 @dataclass(frozen=True)
 class Migration:
-    """One schema step: the schema version it leads to, and its SQL."""
+    """One schema step: the schema version it leads to, its file's name and its SQL."""
 
     version: int
+    name: str
     sql: str
 
 
@@ -81,7 +83,8 @@ def migrations() -> list[Migration]:
     for entry in (resources.files("karazhan") / "_migrations").iterdir():
         matched = MIGRATION_NAME.fullmatch(entry.name)
         if matched:
-            found.append(Migration(int(matched.group(1)), entry.read_text(encoding="utf-8")))
+            text = entry.read_text(encoding="utf-8")
+            found.append(Migration(int(matched.group(1)), entry.name.removesuffix(".sql"), text))
     found.sort(key=lambda migration: migration.version)
     if [migration.version for migration in found] != list(range(1, len(found) + 1)):
         raise RuntimeError("the migrations are not numbered 0001, 0002, ... without a gap")
@@ -238,11 +241,35 @@ def _statements(sql: str) -> Iterator[str]:
         yield pending
 
 
-def _apply(connection: sqlite3.Connection, step: Migration) -> None:
-    with _transaction(connection):
-        for statement in _statements(step.sql):
-            connection.execute(statement)
-        connection.execute(f"PRAGMA user_version = {step.version}")
+def _apply(connection: sqlite3.Connection, step: Migration, backup: Path | None = None) -> None:
+    """Run one migration in one transaction that also sets the schema version.
+
+    Foreign keys are off meanwhile, as SQLite advises for a migration that rebuilds a table: with
+    them on, dropping a parent table would delete the rows of its children. They cannot be switched
+    inside a transaction, so this is done around it, and ``foreign_key_check`` before the commit
+    makes sure the migration left no row without its parent.
+    """
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with _transaction(connection):
+            for statement in _statements(step.sql):
+                connection.execute(statement)
+            connection.execute(f"PRAGMA user_version = {step.version}")
+            orphans = connection.execute("PRAGMA foreign_key_check").fetchall()
+            if orphans:
+                raise sqlite3.IntegrityError(
+                    f"foreign_key_check found {len(orphans)} rows without a parent"
+                )
+    except sqlite3.Error as error:
+        if _is_busy(error):
+            raise
+        saved = f"; the backup is at {backup}" if backup else ""
+        raise KarazhanError(
+            f"migration {step.name} failed: {error}; the tower is left at schema"
+            f" {step.version - 1}, as the transaction was rolled back{saved}"
+        ) from error
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")
 
 
 @contextmanager
@@ -418,10 +445,19 @@ def write_session(
 
 
 def _backup(connection: sqlite3.Connection, layout: "Layout", version: int) -> Path:
-    """Copy the tower with SQLite's backup API, which is consistent while others read it."""
+    """Copy the tower with SQLite's backup API, which is consistent while others read it.
+
+    Two backups in one second (a migration that failed, then retried) get different names.
+    """
     layout.backups.mkdir(mode=0o700, exist_ok=True)
-    path = layout.backups / f"tower-v{version}-{_utc_now(BACKUP_TIME)}.db"
-    _create_private(path)
+    stem = f"tower-v{version}-{_utc_now(BACKUP_TIME)}"
+    for attempt in itertools.count(1):
+        path = layout.backups / (f"{stem}.db" if attempt == 1 else f"{stem}-{attempt}.db")
+        try:
+            _create_private(path)
+        except FileExistsError:
+            continue
+        break
     with closing(sqlite3.connect(path)) as target:
         connection.backup(target)
     return path
@@ -435,7 +471,7 @@ def migrate_tower(connection: sqlite3.Connection, layout: "Layout") -> Migrated:
         return Migrated(old, old, None)
     backup = _backup(connection, layout, old)
     for step in pending:
-        _apply(connection, step)
+        _apply(connection, step, backup)
     return Migrated(old, pending[-1].version, backup)
 
 
