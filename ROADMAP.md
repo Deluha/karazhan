@@ -121,7 +121,7 @@ Phase 6 on, not first at release.
 |---|---|---|
 | 1 — Foundations: engineering | Merged | [#3](https://github.com/Deluha/karazhan/pull/3) |
 | 2 — Foundations: agent guidance | Merged | [#4](https://github.com/Deluha/karazhan/pull/4) |
-| 3 — Moroes: the store | In review | |
+| 3 — Moroes: the store | In review | [#5](https://github.com/Deluha/karazhan/pull/5) |
 | 4 — The Curator: ingestion | Not started | |
 | 5 — Maiden of Virtue: hygiene | Not started | |
 | 6 — Attumen: lexical search | Not started | |
