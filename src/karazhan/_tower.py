@@ -18,6 +18,8 @@ from karazhan._errors import (
     KarazhanError,
     TowerExistsError,
     TowerNotFoundError,
+    is_utf8,
+    printable,
     reason,
 )
 
@@ -693,6 +695,11 @@ class Tower:
                 raise KarazhanError(f"{root} does not exist")
             if not root.is_dir():
                 raise KarazhanError(f"{root} is not a directory")
+            if not is_utf8(str(root)):
+                shown = printable(str(root))
+                raise KarazhanError(
+                    f"{shown} is not a valid UTF-8 path; rename it to add it as a source"
+                )
             name = root.name if name is None else name
             if not name:
                 raise KarazhanError("a source needs a name; give one with --name")

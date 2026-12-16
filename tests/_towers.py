@@ -40,6 +40,21 @@ def refuse_stat(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     monkeypatch.setattr(os, "stat", stat)
 
 
+def make_undecodable(parent: Path, name: bytes, *, directory: bool = False) -> None:
+    """Create a file or folder whose name is not UTF-8; skip where the file system refuses one.
+
+    macOS (APFS) and Windows only take names that decode, so the test cannot run there.
+    """
+    path = os.fsencode(parent) + os.fsencode(os.sep) + name
+    try:
+        if directory:
+            os.mkdir(path)
+        else:
+            Path(os.fsdecode(path)).write_bytes(b"# Heading\n\ntext\n")
+    except (OSError, UnicodeError):
+        pytest.skip("this file system takes no file name that is not valid UTF-8")
+
+
 def next_migration(name: str, sql: str) -> Migration:
     """A migration that leads to the schema one ahead of the current one."""
     return Migration(NEXT_SCHEMA, f"{NEXT_SCHEMA:04d}_{name}", sql)

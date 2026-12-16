@@ -8,6 +8,20 @@ def reason(error: OSError) -> str:
     return error.strerror or str(error)
 
 
+def is_utf8(text: str) -> bool:
+    """Whether ``text`` encodes as UTF-8: a file name the system could not decode does not."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def printable(text: str) -> str:
+    """``text`` with each lone surrogate of an undecodable file name spelled out, to be shown."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def size_text(size_bytes: int) -> str:
     """A size for a person: bytes, KiB or MiB."""
     if size_bytes < 1024:

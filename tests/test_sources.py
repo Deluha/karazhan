@@ -24,7 +24,7 @@ from karazhan._sources import (
 )
 from karazhan._tower import sources_to_dict
 from tests._git import commit, git
-from tests._towers import RUNNING_AS_ROOT, refuse_stat
+from tests._towers import RUNNING_AS_ROOT, make_undecodable, refuse_stat
 
 
 @pytest.fixture
@@ -167,6 +167,21 @@ def test_the_registry_holds_the_two_sources_and_tries_git_before_the_fallback(
     assert AUTO not in SOURCES
     assert detect_kind(repository(tmp_path)) == "git"
     assert detect_kind(folder(tmp_path, "plain")) == "directory"
+
+
+def test_a_folder_whose_path_is_not_utf8_is_refused_as_a_source(
+    tower: Tower, tmp_path: Path
+) -> None:
+    make_undecodable(tmp_path, b"bad\xff", directory=True)
+
+    with pytest.raises(KarazhanError) as caught:
+        tower.add_source(os.fsdecode(os.fsencode(tmp_path) + os.fsencode(os.sep) + b"bad\xff"))
+
+    assert str(caught.value) == (
+        f"{tmp_path.resolve()}{os.sep}bad\\udcff is not a valid UTF-8 path;"
+        " rename it to add it as a source"
+    )
+    assert table_counts(tower)[0] == 0
 
 
 def test_a_name_taken_suggests_another(tower: Tower, tmp_path: Path) -> None:
@@ -385,6 +400,34 @@ def test_a_scan_does_not_walk_below_an_excluded_directory(
     assert listed == [tmp_path.name]
 
 
+def test_a_name_that_is_not_utf8_is_skipped_once_and_never_walked(tmp_path: Path) -> None:
+    write(tmp_path, {"ok.md": ""})
+    make_undecodable(tmp_path, b"bad\xff.md")
+    make_undecodable(tmp_path, b"dir\xff", directory=True)
+    make_undecodable(tmp_path / os.fsdecode(b"dir\xff"), b"inner.md")
+
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["ok.md"]
+    assert scan.skipped == (
+        SkippedFile("bad\\udcff.md", "unreadable", "the file name is not valid UTF-8"),
+        SkippedFile("dir\\udcff", "unreadable", "the file name is not valid UTF-8"),
+    )
+
+
+def test_a_name_that_is_not_utf8_but_is_ignored_is_ignored_not_skipped(tmp_path: Path) -> None:
+    write(tmp_path, {".gitignore": "*.tmp\n", "ok.md": ""})
+    make_undecodable(tmp_path, b"bad\xff.tmp")
+
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert (paths_of(scan.files), scan.skipped, scan.ignored) == (
+        [".gitignore", "ok.md"],
+        (),
+        1,
+    )
+
+
 def test_a_directory_that_cannot_be_listed_is_skipped_not_fatal(tmp_path: Path) -> None:
     if os.name == "nt" or RUNNING_AS_ROOT:
         pytest.skip("needs a permission bit that stops this user")
@@ -578,6 +621,20 @@ def test_a_git_scan_reads_karazhanignore_and_the_built_in_rules_but_not_gitignor
         "kept.md",
     ]
     assert scan.ignored == 5
+
+
+def test_a_tracked_name_that_is_not_utf8_is_skipped(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    make_undecodable(repo, b"bad\xff.md")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "second")
+
+    scan = git_scan(repo)
+
+    assert paths_of(scan.files) == ["README.md"]
+    assert scan.skipped == (
+        SkippedFile("bad\\udcff.md", "unreadable", "the file name is not valid UTF-8"),
+    )
 
 
 def test_a_tracked_file_deleted_from_the_working_tree_is_simply_absent(tmp_path: Path) -> None:

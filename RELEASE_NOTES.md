@@ -49,7 +49,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   Python docstrings and comments) apply, with a reported fallback for text that is not UTF-8. A summary of
   added, changed, renamed, removed and skipped documents per source, and `--json` with `schema_version`.
   A file that is too large, unreadable or binary is reported on standard error and skipped, never fatal,
-  and a document already indexed from it stays. `--dry-run` reports what would change and writes nothing.
+  and a document already indexed from it stays; so is a file or folder whose name is not valid UTF-8.
+  `--dry-run` reports what would change and writes nothing.
 - Configuration: `[sync] max_file_size` and `KARAZHAN_MAX_FILE_SIZE` (default 1 MiB).
 - Schema 2 (`0002_document_title.sql`): `documents.title` and `documents.encoding`; `karazhan migrate`
   upgrades a tower made by an earlier build, after a backup. `status` now counts the documents built by

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Protocol
 
-from karazhan._errors import KarazhanError, reason
+from karazhan._errors import KarazhanError, is_utf8, printable, reason
 from karazhan._ignore import IgnoreRules
 
 AUTO = "auto"  # not a source: it asks the registry which one fits a folder
@@ -16,6 +16,7 @@ SYMLINK_OUTSIDE = "symlink_outside"
 UNREADABLE = "unreadable"
 TOO_LARGE = "too_large"
 BINARY = "binary"
+NOT_UTF8 = "the file name is not valid UTF-8"  # SQLite cannot store such a path
 GIT_LINK_MODE = b"120000"  # a tracked symbolic link, in the index
 GIT_SUBMODULE_MODE = b"160000"  # a tracked commit of another repository: a directory on disk
 
@@ -101,6 +102,11 @@ class Source(Protocol):
         ...
 
 
+def _bad_name(path: str) -> SkippedFile | None:
+    """The skip for a path that is not valid UTF-8, shown with its bad characters spelled out."""
+    return None if is_utf8(path) else SkippedFile(printable(path), UNREADABLE, NOT_UTF8)
+
+
 def _file(root: Path, path: str) -> SourceFile | SkippedFile:
     try:
         info = os.stat(root / path)
@@ -161,6 +167,8 @@ class DirectorySource:
                 if entry.is_dir(follow_symlinks=False):
                     if matcher.excludes(path, True):
                         ignored += 1
+                    elif bad := _bad_name(path):
+                        skipped.append(bad)  # once: nothing below it is walked
                     else:
                         pending.append(path)
                 else:
@@ -173,6 +181,9 @@ class DirectorySource:
                         continue
                     if matcher.excludes(path, False):
                         ignored += 1
+                        continue
+                    if bad := _bad_name(path):
+                        skipped.append(bad)
                         continue
                     target = Path(entry.path).resolve()
                     if entry.is_symlink():
@@ -294,6 +305,9 @@ class GitSource:
                 continue
             if mode == GIT_LINK_MODE or matcher.excludes(path, False):
                 ignored += 1
+                continue
+            if bad := _bad_name(path):
+                skipped.append(bad)
                 continue
             found = _tracked_file(root, real_root, path, inside)
             if isinstance(found, SourceFile):

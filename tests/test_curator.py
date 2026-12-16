@@ -31,7 +31,14 @@ from karazhan._parsers.markdown import MarkdownParser
 from karazhan._sources import SourceFile
 from karazhan._tower import Layout
 from tests._git import commit, git
-from tests._towers import RUNNING_AS_ROOT, SCHEMA, old_tower, refuse_stat, writing
+from tests._towers import (
+    RUNNING_AS_ROOT,
+    SCHEMA,
+    make_undecodable,
+    old_tower,
+    refuse_stat,
+    writing,
+)
 
 SECTIONS = "## Alpha\n\nalpha text\n\n## Beta\n\nbeta text\n\n## Gamma\n\ngamma text\n"
 LONG_AGO = 1_000_000_000 * 10**9  # a modification time far from any sync: its stat is trusted
@@ -1453,6 +1460,29 @@ def test_the_skips_of_a_source_are_listed_in_json_and_leave_standard_error_empty
             "path": "dump.txt",
             "reason": "binary",
             "detail": "looks like a binary file: a NUL byte in the first 8 KiB",
+        }
+    ]
+
+
+def test_a_name_that_is_not_utf8_is_one_skip_line_and_the_exit_is_0(home: Path) -> None:
+    root = make_source(home, "docs", {"a.md": SECTIONS})
+    make_undecodable(root, b"bad\xff.md")
+    skip = "karazhan: skipped docs/bad\\udcff.md: the file name is not valid UTF-8\n"
+
+    planned = run("sync", "--dry-run")
+    done = run("sync")
+
+    for result in (planned, done):
+        assert result.exit_code == 0
+        assert skip in result.stderr
+        assert result.stdout.splitlines()[1].split()[:7] == ["docs", "1", "0", "0", "0", "0", "1"]
+    assert json.loads(run("status", "--json").stdout)["documents"] == 1
+    document = json.loads(run("sync", "--json").stdout)
+    assert document["sources"][0]["skipped"] == [
+        {
+            "path": "bad\\udcff.md",
+            "reason": "unreadable",
+            "detail": "the file name is not valid UTF-8",
         }
     ]
 
