@@ -51,8 +51,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   A file that is too large, unreadable or binary is reported on standard error and skipped, never fatal,
   and a document already indexed from it stays; so is a file or folder whose name is not valid UTF-8,
   and a folder that can be listed but not searched. A git source whose `.git` is gone is skipped as a
-  whole, not read as the repository around it.
-  `--dry-run` reports what would change and writes nothing.
+  whole, not read as the repository around it. A Windows junction is never followed, as a symbolic link
+  is not. `--dry-run` reports what would change and writes nothing.
 - Configuration: `[sync] max_file_size` and `KARAZHAN_MAX_FILE_SIZE` (default 1 MiB).
 - Schema 2 (`0002_document_title.sql`): `documents.title` and `documents.encoding`; `karazhan migrate`
   upgrades a tower made by an earlier build, after a backup. `status` now counts the documents built by

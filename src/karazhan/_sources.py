@@ -3,6 +3,7 @@
 import os
 import stat
 import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -130,6 +131,24 @@ def _is_file(entry: os.DirEntry[str]) -> bool:
         return False
 
 
+def _is_moved(entry: os.DirEntry[str], real_root: Path, path: str) -> bool:
+    """Whether a directory entry leads somewhere other than its own place below the root.
+
+    A symbolic link or a Windows junction does; a plain directory below real folders never does.
+    """
+    return Path(os.path.realpath(entry.path)) != real_root / path
+
+
+def _is_junction(entry: os.DirEntry[str], real_root: Path, path: str) -> bool:
+    """Whether a directory entry is a Windows junction, a directory link that is not a symlink.
+
+    Python 3.12 can tell; 3.11 cannot, so there a directory that leads elsewhere is one.
+    """
+    if sys.version_info >= (3, 12):
+        return entry.is_junction()
+    return _is_moved(entry, real_root, path)
+
+
 class DirectorySource:
     """Every file below a folder that the ignore rules leave in."""
 
@@ -146,9 +165,9 @@ class DirectorySource:
     def scan(self, rules: IgnoreRules) -> Scan:
         """Walk the folder, honouring ``.gitignore`` and ``.karazhanignore``.
 
-        A directory link is never followed. A file link is followed only when its target lies
-        inside the folder and the rules leave the target in; one that points out is skipped, as
-        ``symlink_outside``, and one to an excluded target counts as ignored.
+        A directory link, a Windows junction too, is never followed. A file link is followed only
+        when its target lies inside the folder and the rules leave the target in; one that points
+        out is skipped, as ``symlink_outside``, and one to an excluded target counts as ignored.
         """
         matcher = rules.matcher(self._root, gitignore=True)
         real_root = self._root.resolve()
@@ -171,6 +190,8 @@ class DirectorySource:
             for entry in listing:
                 path = f"{directory}/{entry.name}" if directory else entry.name
                 if entry.is_dir(follow_symlinks=False):
+                    if _is_junction(entry, real_root, path):
+                        continue  # as a directory link: not followed, and nothing to report
                     if matcher.excludes(path, True):
                         ignored += 1
                     elif bad := _bad_name(path):

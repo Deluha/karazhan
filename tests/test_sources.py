@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from karazhan import KarazhanError, SourceInfo, SourceNotFoundError, Tower
+from karazhan import KarazhanError, SourceInfo, SourceNotFoundError, Tower, _sources
 from karazhan._ignore import IgnoreRules
 from karazhan._sources import (
     AUTO,
@@ -21,6 +21,7 @@ from karazhan._sources import (
     Scan,
     SkippedFile,
     SourceFile,
+    _is_moved,
     detect_kind,
 )
 from karazhan._tower import sources_to_dict
@@ -546,6 +547,32 @@ def test_a_directory_link_is_never_followed(tmp_path: Path) -> None:
 
     assert paths_of(scan.files) == ["b.md", "real/a.md"]
     assert scan.skipped == ()
+
+
+def test_a_directory_that_is_a_junction_is_never_followed_nor_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, {"junction/secret.md": "", "real/a.md": "", "b.md": ""})
+    # Real junctions exist on Windows only: this one is told apart as Windows would tell it.
+    monkeypatch.setattr(_sources, "_is_junction", lambda entry, root, path: path == "junction")
+
+    scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
+
+    assert paths_of(scan.files) == ["b.md", "real/a.md"]
+    assert (scan.skipped, scan.ignored) == ((), 0)
+
+
+def test_a_directory_that_leads_elsewhere_is_told_from_one_that_does_not(tmp_path: Path) -> None:
+    root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+    write(root, {"real/a.md": ""})
+    write(elsewhere, {"secret.md": ""})
+    link(root / "outward", elsewhere, directory=True)
+    link(root / "inward", root / "real", directory=True)
+
+    with os.scandir(root) as entries:
+        moved = {entry.name: _is_moved(entry, root.resolve(), entry.name) for entry in entries}
+
+    assert moved == {"real": False, "outward": True, "inward": True}
 
 
 def test_a_link_the_rules_exclude_is_not_reported_and_a_broken_one_is_left_out(
