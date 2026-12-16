@@ -24,6 +24,15 @@ while the version is 0.x, a minor release may break a public item, and the entry
   that move with the code (also run in CI against a pull request's base). The pull request template gains
   sections for review, lessons, schema changes, retrieval scores and ask-first items.
 
+- Moroes, the store: a tower is one SQLite file in `.karazhan/` (owner-only, with its own `.gitignore` and
+  `config.toml`), found from a subdirectory, by `--tower DIR` or by `KARAZHAN_TOWER`. Numbered,
+  forward-only migrations with a backup first; foreign files and newer schemas are refused. One writer at
+  a time, write-ahead logging with a fallback journal mode (`[store] journal_mode`,
+  `KARAZHAN_JOURNAL_MODE`), and a start-up check for SQLite 3.37.2 and FTS5.
+- The commands `karazhan init`, `status`, `doctor`, `export` and `migrate`, each with `--tower` and `--json`,
+  and the Python API `karazhan.Tower` with its results. Exit codes: 0 success, 1 failure, 2 usage error,
+  3 the tower needs `karazhan migrate`.
+
 ### Changed
 
 - The project is named Karazhan; it was planned as Project Karazhan.

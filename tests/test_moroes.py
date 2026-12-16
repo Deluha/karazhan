@@ -24,34 +24,19 @@ from karazhan._errors import (
 )
 from karazhan._moroes import (
     Migration,
-    create_tower,
     migrate_tower,
     open_tower,
     require_current,
     write_session,
 )
 from karazhan._tower import Layout, create_layout
-
-FIXTURES = Path(__file__).parent / "fixtures" / "towers"
-EXTRA_TABLE = Migration(2, "CREATE TABLE extra (x INTEGER) STRICT;\n")
-
-
-def fresh_tower(root: Path, journal_mode: str = "delete") -> Layout:
-    layout = create_layout(root, {})
-    create_tower(layout, journal_mode)
-    return layout
+from tests._towers import FIXTURES, add_next_migration, fresh_tower
 
 
 def tables(layout: Layout) -> set[str]:
     with closing(open_tower(layout)) as connection:
         rows = connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
         return {row[0] for row in rows}
-
-
-def add_next_migration(monkeypatch: pytest.MonkeyPatch, step: Migration = EXTRA_TABLE) -> None:
-    """Make this Karazhan know one schema version more than the towers built so far."""
-    steps = [*_moroes.migrations(), step]
-    monkeypatch.setattr(_moroes, "migrations", lambda: steps)
 
 
 def test_the_shipped_migrations_start_at_one_without_a_gap() -> None:
@@ -579,3 +564,113 @@ def test_the_installed_machine_can_tell_where_a_temporary_directory_is(tmp_path:
 )
 def test_a_windows_share_is_told_from_a_local_drive(drive: str, is_share: bool) -> None:
     assert _moroes._is_unc_drive(drive) is is_share
+
+
+def add_rows(layout: Layout, *, orphan: bool = False) -> None:
+    """One source, document and passage; ``orphan`` adds a document whose source is gone."""
+    with closing(sqlite3.connect(layout.database, isolation_level=None)) as raw:
+        raw.execute(
+            "INSERT INTO sources (name, kind, location, added_at) VALUES ('a', 'k', '/a', 't')"
+        )
+        raw.execute("INSERT INTO documents VALUES (1, 1, 'x.md', 'h', 1, 1, 'markdown', 1, 1, 't')")
+        raw.execute("INSERT INTO passages VALUES (1, 1, 0, '[]', 1, 1, 'text', 'h')")
+        if orphan:  # foreign keys are off on a raw connection
+            raw.execute(
+                "INSERT INTO documents VALUES (2, 99, 'y.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
+            )
+
+
+def test_the_counts_and_the_meta_are_read_from_the_tower(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    add_rows(layout)
+
+    with closing(open_tower(layout)) as connection:
+        assert _moroes.counts(connection) == (1, 1, 1)
+        assert _moroes.stale_documents(connection) == 1
+        assert _moroes.read_meta(connection)["created_by"] == f"karazhan {__version__}"
+        assert "ENABLE_FTS5" in _moroes.compile_options(connection)
+        assert _moroes.current_journal_mode(connection) == "delete"
+
+
+def test_a_sound_tower_has_no_integrity_problem_and_no_orphan(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    add_rows(layout)
+
+    with closing(open_tower(layout)) as connection:
+        assert _moroes.integrity_problems(connection) == []
+        assert _moroes.orphan_rows(connection) == 0
+
+
+def test_a_row_without_its_parent_is_counted(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    add_rows(layout, orphan=True)
+
+    with closing(open_tower(layout)) as connection:
+        assert _moroes.orphan_rows(connection) == 1
+
+
+def test_a_damaged_file_is_an_integrity_problem_not_a_crash(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
+    data = bytearray(layout.database.read_bytes())
+    start = 7 * 1024  # the passages table's page, in a fixture of 1 KiB pages
+    data[start : start + 16] = b"\xff" * 16
+    layout.database.write_bytes(bytes(data))
+
+    with closing(open_tower(layout)) as connection:
+        assert _moroes.integrity_problems(connection)
+
+
+def test_an_export_is_a_tower_of_its_own_and_private(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path / "source", "wal")
+    add_rows(layout)
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    with closing(open_tower(layout)) as connection:
+        _moroes.export_to(connection, copy / "notes.db")
+
+    other = create_layout(tmp_path / "other", {})
+    shutil.copyfile(copy / "notes.db", other.database)
+    with closing(open_tower(other)) as connection:
+        require_current(connection, other)
+        assert _moroes.counts(connection) == (1, 1, 1)
+        assert _moroes.current_journal_mode(connection) == "delete"
+    assert sorted(path.name for path in copy.iterdir()) == ["notes.db"]
+    if sys.platform != "win32":
+        assert stat.S_IMODE((copy / "notes.db").stat().st_mode) == 0o600
+
+
+def test_an_export_never_overwrites_a_file(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    target = tmp_path / "taken.db"
+    target.write_text("precious")
+
+    with (
+        closing(open_tower(layout)) as connection,
+        pytest.raises(KarazhanError, match=r"taken\.db already exists"),
+    ):
+        _moroes.export_to(connection, target)
+
+    assert target.read_text() == "precious"
+
+
+def test_an_export_into_a_missing_directory_is_a_clear_error(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+
+    with (
+        closing(open_tower(layout)) as connection,
+        pytest.raises(KarazhanError, match=r"cannot write .*gone.*x\.db"),
+    ):
+        _moroes.export_to(connection, tmp_path / "gone" / "x.db")
+
+
+def test_an_export_that_fails_leaves_no_file_behind(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    target = tmp_path / "x.db"
+
+    with closing(open_tower(layout)) as connection:
+        connection.execute("BEGIN")  # VACUUM cannot run inside a transaction
+        with pytest.raises(sqlite3.OperationalError):
+            _moroes.export_to(connection, target)
+
+    assert not target.exists()

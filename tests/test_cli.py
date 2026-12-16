@@ -1,17 +1,52 @@
-"""The command line's entry point."""
+"""The command line: every command, its output and its exit code."""
 
+import json
 import runpy
+import shutil
+import sqlite3  # noqa: TID251 - plants a damaged, newer or foreign tower and reads a backup
+import stat
 import sys
+from contextlib import closing
+from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
-from karazhan import __version__
-from karazhan._cli import main
+from karazhan import Tower, __version__, _moroes
+from karazhan._cli import _size, main
+from karazhan._tower import Layout, create_layout
+from tests._towers import FIXTURES, add_next_migration, fresh_tower
+
+COMMANDS = ["init", "status", "doctor", "export", "migrate"]
+
+
+def run(*args: str) -> Result:
+    return CliRunner().invoke(main, list(args))
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty directory that is the current one."""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.fixture
+def tower(home: Path) -> Layout:
+    """A tower in the current directory, made of a rollback journal so a test can lock it."""
+    return fresh_tower(home)
+
+
+def old_tower(home: Path, monkeypatch: pytest.MonkeyPatch) -> Layout:
+    """The committed schema-1 tower, in a world where the current schema is 2."""
+    layout = create_layout(home, {})
+    shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
+    add_next_migration(monkeypatch)
+    return layout
 
 
 def test_version_prints_the_package_version() -> None:
-    result = CliRunner().invoke(main, ["--version"])
+    result = run("--version")
 
     assert result.exit_code == 0
     assert result.output == f"karazhan {__version__}\n"
@@ -24,3 +59,387 @@ def test_python_dash_m_runs_the_command_line(monkeypatch: pytest.MonkeyPatch) ->
         runpy.run_module("karazhan", run_name="__main__")
 
     assert exit_info.value.code == 0
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_every_command_takes_the_tower_and_json_options(command: str) -> None:
+    result = run(command, "--help")
+
+    assert result.exit_code == 0
+    assert "--tower DIR" in result.output
+    assert "--json" in result.output
+
+
+@pytest.mark.parametrize("arguments", [["status", "--bogus"], ["export"], ["nothing"]])
+def test_a_usage_error_exits_2(home: Path, arguments: list[str]) -> None:
+    assert run(*arguments).exit_code == 2
+
+
+def test_init_creates_a_tower_where_it_is_run(home: Path) -> None:
+    result = run("init")
+
+    database = home.resolve() / ".karazhan" / "tower.db"
+    assert (result.exit_code, result.stdout, result.stderr) == (
+        0,
+        f"created tower {database}\n",
+        "",
+    )
+    assert database.is_file()
+    assert (home / ".karazhan" / "config.toml").is_file()
+    assert (home / ".karazhan" / ".gitignore").read_text().endswith("*\n")
+
+
+def test_init_in_the_directory_the_flag_names(home: Path) -> None:
+    result = run("init", "--tower", str(home / "notes"))
+
+    assert result.exit_code == 0
+    assert (home / "notes" / ".karazhan" / "tower.db").is_file()
+
+
+def test_init_json(home: Path) -> None:
+    result = run("init", "--json")
+
+    assert json.loads(result.stdout) == {
+        "schema_version": 1,
+        "tower": str(home.resolve() / ".karazhan" / "tower.db"),
+    }
+
+
+def test_a_second_init_fails_and_says_where_the_tower_is(home: Path) -> None:
+    run("init")
+
+    result = run("init")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr == f"karazhan: a tower already exists in {home.resolve() / '.karazhan'}\n"
+
+
+def test_status_of_an_empty_tower(tower: Layout) -> None:
+    result = run("status")
+
+    size = f"{tower.database.stat().st_size // 1024} KiB"
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    assert result.stdout == (
+        f"tower       {tower.database}\n"
+        "schema      1 (current)\n"
+        f"size        {size}\n"
+        "sources     0\n"
+        "documents   0\n"
+        "passages    0\n"
+        "built with  parsers -, chunker -, tokenizer -, redaction -, embedding -\n"
+        "stale       nothing\n"
+    )
+
+
+def test_status_names_what_was_built_and_what_is_stale(tower: Layout) -> None:
+    with closing(sqlite3.connect(tower.database, isolation_level=None)) as raw:
+        raw.execute(
+            "INSERT INTO sources (name, kind, location, added_at) VALUES ('a', 'k', '/a', 't')"
+        )
+        raw.execute("INSERT INTO documents VALUES (1, 1, 'x.md', 'h', 1, 1, 'markdown', 1, 1, 't')")
+        fingerprint = json.dumps({"parsers": {"markdown": 1}, "chunker": None})
+        raw.execute("UPDATE meta SET value = ? WHERE key = 'fingerprint'", (fingerprint,))
+
+    lines = run("status").stdout.splitlines()
+
+    assert "sources     1" in lines
+    assert 'built with  parsers {"markdown": 1}, chunker -' in lines
+    assert "stale       1" in lines
+
+
+def test_status_json_names_the_tower_schema_apart_from_its_own(tower: Layout) -> None:
+    document = json.loads(run("status", "--json").stdout)
+
+    assert document["schema_version"] == 1
+    assert document["tower_schema_version"] == 1
+    assert document["tower"] == str(tower.database)
+    assert document["size_bytes"] >= tower.database.stat().st_size
+    assert document["stale_documents"] == 0
+    assert set(document["fingerprint"]) == {
+        "parsers",
+        "chunker",
+        "tokenizer",
+        "redaction",
+        "embedding",
+    }
+
+
+def test_a_command_finds_the_tower_from_a_subdirectory(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tower.root / "notes" / "2026").mkdir(parents=True)
+    monkeypatch.chdir(tower.root / "notes" / "2026")
+
+    assert run("status").stdout.startswith(f"tower       {tower.database}\n")
+
+
+def test_the_flag_and_the_environment_name_a_tower(
+    tower: Layout, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    monkeypatch.chdir(elsewhere)
+
+    assert run("status").exit_code == 1
+    assert run("status", "--tower", str(tower.root)).exit_code == 0
+    monkeypatch.setenv("KARAZHAN_TOWER", str(tower.root))
+    assert run("status").exit_code == 0
+
+
+def test_without_a_tower_a_command_says_how_to_make_one(home: Path) -> None:
+    result = run("status")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr == (
+        f'karazhan: tower not found in {home.resolve()} or its parents; run "karazhan init"\n'
+    )
+
+
+def test_an_unknown_configuration_key_is_a_failure(tower: Layout) -> None:
+    tower.config.write_text("[store]\nsize = 3\n")
+
+    result = run("status")
+
+    assert result.exit_code == 1
+    assert "karazhan: unknown configuration key 'store.size'" in result.stderr
+
+
+def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
+
+    result = run("doctor")
+
+    names = [line.split()[1] for line in result.stdout.splitlines()]
+    assert names == [
+        "sqlite",
+        "schema",
+        "integrity",
+        "orphans",
+        "journal",
+        "permissions",
+        "location",
+    ]
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    lines = result.stdout.splitlines()
+    assert lines[1] == "ok    schema        version 1 of 1, application id matches"
+    assert lines[2] == "ok    integrity     integrity_check: ok"
+    assert lines[3] == "ok    orphans       foreign_key_check: none"
+    assert lines[4] == "ok    journal       delete"
+    assert "SQLite compile options" not in result.stdout
+
+
+def test_doctor_verbose_lists_the_compile_options(tower: Layout) -> None:
+    result = run("doctor", "--verbose")
+
+    assert "SQLite compile options:" in result.stdout
+    assert "  ENABLE_FTS5" in result.stdout
+
+
+def test_doctor_json_carries_the_checks_and_the_compile_options(tower: Layout) -> None:
+    document = json.loads(run("doctor", "--json").stdout)
+
+    assert document["schema_version"] == 1
+    assert document["ok"] is True
+    assert [check["name"] for check in document["checks"]][:3] == ["sqlite", "schema", "integrity"]
+    assert "ENABLE_FTS5" in document["sqlite_compile_options"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files inherit the folder's ACLs")
+def test_doctor_warns_about_a_tower_others_can_read_and_still_exits_0(tower: Layout) -> None:
+    tower.database.chmod(0o644)
+
+    result = run("doctor")
+
+    assert result.exit_code == 0
+    assert f"warn  permissions   {tower.database} has mode 0o644" in result.stdout
+
+
+def test_doctor_fails_on_a_row_without_a_parent(tower: Layout) -> None:
+    with closing(sqlite3.connect(tower.database)) as raw:
+        raw.execute(
+            "INSERT INTO documents VALUES (2, 99, 'y.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
+        )
+        raw.commit()
+
+    result = run("doctor")
+
+    assert result.exit_code == 1
+    assert "fail  orphans       foreign_key_check: 1 rows with no parent" in result.stdout
+    assert json.loads(run("doctor", "--json").stdout)["ok"] is False
+
+
+def test_export_prints_the_path_and_reports_the_size_on_standard_error(home: Path) -> None:
+    fresh_tower(home)
+
+    result = run("export", "notes.db")
+
+    assert result.exit_code == 0
+    assert result.stdout == "notes.db\n"
+    assert (
+        result.stderr
+        == f"karazhan: exported {_size((home / 'notes.db').stat().st_size)}, compacted\n"
+    )
+    if sys.platform != "win32":
+        assert stat.S_IMODE((home / "notes.db").stat().st_mode) == 0o600
+
+
+def test_the_export_is_a_tower_that_opens(
+    home: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    fresh_tower(home)
+    run("export", "notes.db")
+    elsewhere = create_layout(tmp_path_factory.mktemp("elsewhere"), {})
+    shutil.copyfile(home / "notes.db", elsewhere.database)
+
+    with Tower.open(elsewhere.root) as copy:
+        assert copy.status().tower_schema_version == 1
+        assert copy.doctor().ok
+
+
+def test_export_json(tower: Layout) -> None:
+    result = run("export", "notes.db", "--json")
+
+    document = json.loads(result.stdout)
+    assert document == {
+        "schema_version": 1,
+        "path": "notes.db",
+        "size_bytes": (tower.root / "notes.db").stat().st_size,
+    }
+    assert result.stderr == ""
+
+
+def test_export_does_not_overwrite_a_file(tower: Layout) -> None:
+    (tower.root / "notes.db").write_text("precious")
+
+    result = run("export", "notes.db")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr == "karazhan: notes.db already exists; export does not overwrite\n"
+    assert (tower.root / "notes.db").read_text() == "precious"
+
+
+def test_a_second_writer_fails_with_the_busy_message(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
+
+    with _moroes.write_session(tower, "delete"):
+        result = run("export", "notes.db")
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "karazhan: another karazhan process is writing to this tower; try again when it finishes\n"
+    )
+    assert not (tower.root / "notes.db").exists()
+
+
+def test_a_reader_is_not_stopped_by_a_writer(tower: Layout) -> None:
+    with _moroes.write_session(tower, "delete"):
+        assert run("status").exit_code == 0
+
+
+def test_migrate_of_a_current_tower_changes_nothing(tower: Layout) -> None:
+    result = run("migrate")
+
+    assert (result.exit_code, result.stdout, result.stderr) == (
+        0,
+        "tower is already at schema 1\n",
+        "",
+    )
+    assert not tower.backups.exists()
+
+
+def test_migrate_backs_the_fixture_tower_up_then_migrates_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(home, monkeypatch)
+
+    result = run("migrate")
+
+    [backup] = layout.backups.glob("tower-v1-*.db")
+    assert result.exit_code == 0
+    assert result.stdout == f"migrated tower {layout.database} from schema 1 to 2\n"
+    assert result.stderr == f"karazhan: backup at {backup}\n"
+    with closing(sqlite3.connect(backup)) as copy:
+        assert copy.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
+    assert json.loads(run("status", "--json").stdout)["tower_schema_version"] == 2
+
+
+def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    layout = old_tower(home, monkeypatch)
+
+    result = run("migrate", "--json")
+
+    [backup] = layout.backups.glob("tower-v1-*.db")
+    assert json.loads(result.stdout) == {
+        "schema_version": 1,
+        "tower": str(layout.database),
+        "from_version": 1,
+        "to_version": 2,
+        "backup": str(backup),
+    }
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("arguments", [["status"], ["doctor"], ["export", "notes.db"]])
+def test_every_command_but_migrate_exits_3_on_an_older_tower(
+    home: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    layout = old_tower(home, monkeypatch)
+
+    result = run(*arguments)
+
+    assert result.exit_code == 3
+    assert result.stdout == ""
+    assert result.stderr == (
+        f"karazhan: the tower {layout.database} has schema 1 and this Karazhan needs 2;"
+        ' run "karazhan migrate"\n'
+    )
+    assert not (home / "notes.db").exists()
+
+
+def test_init_does_not_replace_an_older_tower(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old_tower(home, monkeypatch)
+
+    assert run("init").exit_code == 1
+
+
+def test_a_tower_of_a_newer_schema_is_a_failure_not_a_migration(tower: Layout) -> None:
+    with closing(sqlite3.connect(tower.database)) as raw:
+        raw.execute("PRAGMA user_version = 99")
+
+    for command in (["status"], ["migrate"]):
+        result = run(*command)
+        assert result.exit_code == 1
+        assert "has schema 99, newer than the schema 1 this Karazhan knows; upgrade Karazhan" in (
+            result.stderr
+        )
+
+
+def test_a_file_that_is_not_a_tower_is_a_failure(tower: Layout) -> None:
+    tower.database.write_bytes(b"not a database at all, just some text " * 10)
+
+    result = run("status")
+
+    assert result.exit_code == 1
+    assert "is not a Karazhan tower" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("size", "text"),
+    [
+        (0, "0 B"),
+        (1023, "1023 B"),
+        (1024, "1 KiB"),
+        (98304, "96 KiB"),
+        (1048575, "1024 KiB"),
+        (1048576, "1.0 MiB"),
+        (5 * 1024**2 + 512 * 1024, "5.5 MiB"),
+    ],
+)
+def test_sizes_read_in_kib_and_mib(size: int, text: str) -> None:
+    assert _size(size) == text

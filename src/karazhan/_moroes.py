@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     # Only for annotations: the Tower class of _tower.py will import this module.
     from karazhan._tower import Layout
 
+Connection = sqlite3.Connection  # for annotations elsewhere, which may not import sqlite3
+
 APPLICATION_ID = 0x4B5A484E  # "KZHN": tells a tower from any other SQLite file
 BUSY_TIMEOUT_SECONDS = 5.0
 MINIMUM_SQLITE = (3, 37, 2)  # STRICT tables
@@ -377,3 +379,77 @@ def migrate_tower(connection: sqlite3.Connection, layout: "Layout") -> Migrated:
     for step in pending:
         _apply(connection, step)
     return Migrated(old, pending[-1].version, backup)
+
+
+def sqlite_version() -> str:
+    return sqlite3.sqlite_version
+
+
+def read_meta(connection: sqlite3.Connection) -> dict[str, str]:
+    return dict(connection.execute("SELECT key, value FROM meta").fetchall())
+
+
+def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
+    """How many sources, documents and passages the tower holds."""
+    sources, documents, passages = connection.execute(
+        "SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM documents),"
+        " (SELECT count(*) FROM passages)"
+    ).fetchone()
+    return int(sources), int(documents), int(passages)
+
+
+def stale_documents(connection: sqlite3.Connection) -> int:
+    """How many documents were built by a parser or chunker other than the current code's.
+
+    No parser or chunker exists before Phase 4, so the current code knows no version and every
+    document would be stale; there are none either, so the honest count is the number of documents,
+    0. Phase 4 compares each document's versions with its registry here.
+    """
+    return int(connection.execute("SELECT count(*) FROM documents").fetchone()[0])
+
+
+def integrity_problems(connection: sqlite3.Connection) -> list[str]:
+    """What ``PRAGMA integrity_check`` found; empty when the database is sound.
+
+    A badly damaged file makes SQLite raise instead of list its problems; that is a finding too.
+    """
+    try:
+        messages = [row[0] for row in connection.execute("PRAGMA integrity_check")]
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as error:
+        return [str(error)]
+    return [] if messages == ["ok"] else messages
+
+
+def orphan_rows(connection: sqlite3.Connection) -> int:
+    """How many rows point at a row that does not exist (``PRAGMA foreign_key_check``)."""
+    return len(connection.execute("PRAGMA foreign_key_check").fetchall())
+
+
+def current_journal_mode(connection: sqlite3.Connection) -> str:
+    return str(connection.execute("PRAGMA journal_mode").fetchone()[0])
+
+
+def compile_options(connection: sqlite3.Connection) -> list[str]:
+    return [row[0] for row in connection.execute("PRAGMA compile_options")]
+
+
+def export_to(connection: sqlite3.Connection, destination: Path) -> None:
+    """Write a compacted, self-contained copy of the tower; never overwrite a file.
+
+    ``VACUUM INTO`` keeps the application id and the schema version, and writes a rollback-journal
+    file that needs no -wal beside it. It accepts an empty file, which is how the copy is private
+    from its first byte.
+    """
+    try:
+        _create_private(destination)
+    except FileExistsError as error:
+        raise KarazhanError(f"{destination} already exists; export does not overwrite") from error
+    except OSError as error:
+        raise KarazhanError(f"cannot write {destination}: {error.strerror}") from error
+    try:
+        connection.execute("VACUUM INTO ?", (str(destination),))
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise

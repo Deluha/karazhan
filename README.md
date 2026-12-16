@@ -4,9 +4,9 @@ A local-first knowledge library: it indexes the documents you already have into 
 questions with ranked, cited passages, from a command line, a Python API and an MCP server, so that AI coding
 agents can consult your library instead of guessing.
 
-**Status: pre-alpha.** The engineering base is in place; the store, ingestion and search arrive phase by
-phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today the
-only command is `karazhan --version`.
+**Status: pre-alpha.** The engineering base and the store are in place; ingestion and search arrive phase
+by phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today
+you can create a tower, look at it, check it, copy it and migrate it; nothing indexes yet.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -35,8 +35,58 @@ pip install .
 ## Quick start
 
 ```bash
-karazhan --version
+karazhan init              # create a tower in the current directory
+karazhan status            # what it holds: counts, size, how it was built, what is stale
+karazhan doctor            # integrity, orphan rows, SQLite, permissions and location checks
+karazhan export notes.db   # one compacted, self-contained copy: the supported way to copy a tower
+karazhan migrate           # bring a tower of an older version up, after a backup
 ```
+
+Every command takes `--tower DIR` (the directory that holds `.karazhan/`) and `--json` (one JSON document
+on standard output, carrying `schema_version`). Results go to standard output; messages and errors go to
+standard error, as `karazhan: ...`. From Python:
+
+```python
+from karazhan import Tower
+
+with Tower.create("notes") as tower:  # or Tower.open(): the same discovery as the command line
+    print(tower.status().to_dict())  # the same document as `karazhan status --json`
+```
+
+### Where a tower lives
+
+`karazhan init` makes `.karazhan/` in the current directory: `tower.db` (the library, one SQLite file),
+`config.toml` and a `.gitignore` that holds `*`, so a tower, which holds the text of your files, is not
+committed by accident. Every other command finds the tower the way git finds a repository: `--tower DIR`,
+then the `KARAZHAN_TOWER` environment variable, then the nearest `.karazhan/` in the current directory or
+above it. Copy a tower with `karazhan export`, not with `cp`.
+
+The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
+little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
+
+A command that writes (`init`, `export`, `migrate`) holds a lock on `.karazhan/write.lock`; a second one
+waits five seconds and then fails with a message. Reading never waits. A tower uses write-ahead logging,
+and a rollback journal where the location does not support it, such as a network drive.
+
+### Configuration
+
+`.karazhan/config.toml` has one key; an environment variable overrides the file, and an unknown key is an
+error.
+
+| Key | Values | Environment variable | Default |
+|---|---|---|---|
+| `[store] journal_mode` | `auto`, `wal`, `delete` | `KARAZHAN_JOURNAL_MODE` | `auto` |
+
+`auto` uses write-ahead logging, and a rollback journal (`delete`) where the location does not support it.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success (`doctor` also exits 0 with warnings) |
+| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process writing, SQLite too old or without FTS5, a bad configuration, an export target that exists, or a failed `doctor` check |
+| 2 | Usage error |
+| 3 | The tower is of an older version: run `karazhan migrate` (every command but `migrate` stops with this) |
 
 ## Codenames
 

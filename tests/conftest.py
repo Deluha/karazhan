@@ -129,6 +129,13 @@ def _no_inherited_git_repository(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
 
 
+@pytest.fixture(autouse=True)
+def _no_tower_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tower is found where the test puts it, never where the caller's environment points."""
+    monkeypatch.delenv("KARAZHAN_TOWER", raising=False)
+    monkeypatch.delenv("KARAZHAN_JOURNAL_MODE", raising=False)
+
+
 def pytest_configure(config: pytest.Config) -> None:
     _install_guard(_guard)
 
