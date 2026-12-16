@@ -828,10 +828,14 @@ def test_html_a_body_ends_a_head_inside_its_noscript_or_template_when_nothing_el
             "<header><p>Site</p></header><header><main><p>Body</p></main>",
             ["Lede", "Body"],
         ),
-        (  # the body that ends the head is met inside a nav, in the first read
+        (  # the body that ends the head is met only once the nav is kept, in the last steps
             "<nav><head><noscript><body>H <body><article><div><div>A</div><footer>B<br></nav>"
             "</article>",
             ["A", "B"],
+        ),
+        (  # a body met in an earlier read still gates the second pass, not only the last read's
+            "<aside><noscript></aside><head><noscript><body><p>Text</p>",
+            ["Text"],
         ),
     ],
 )

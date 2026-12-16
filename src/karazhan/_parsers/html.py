@@ -381,19 +381,14 @@ class HtmlParser:
     verbatim: ClassVar[bool] = False
 
     def parse(self, text: str, path: str) -> ParsedDocument:
-        # A page whose first reading has no text is read again, once for each step of its chain,
-        # until one has text; the chain is read a second time when the page has a ``<body>`` inside
-        # a head's holder (``held``), with that body ending the head: a holder never closed holds
-        # the page in it. What stays out is text that is never page text (a script, a style, a
-        # title) and a head's unclosed ``<noscript>`` or ``<template>`` with no ``<body>`` after it.
-        held = False
-        for ends in (False, True):
-            if ends and not held:
-                break
-            extractor, held_here = _read_chain(text, ends)
-            held = held or held_here
-            if extractor.blocks:
-                break
+        # A page is read again until a read has text and the page no longer ends inside chrome it
+        # has not kept. It is read a second time, with the body that ends the head, when a read met
+        # a ``<body>`` inside a head's holder (``held``): a holder never closed holds the page in
+        # it. What stays out is text that is never page text (a script, a style, a title) and a
+        # head's unclosed ``<noscript>`` or ``<template>`` with no ``<body>`` after it.
+        extractor, held = _read_chain(text, False)
+        if held and not extractor.blocks:
+            extractor, _ = _read_chain(text, True)
         blocks = tuple(extractor.blocks)
         title = extractor.title or next(
             (b.text for b in blocks if b.kind == "heading" and b.level == 1), stem(path)
@@ -402,12 +397,16 @@ class HtmlParser:
 
 
 def _read_chain(text: str, body_ends_head: bool) -> tuple[_Extractor, bool]:
-    """Read the page until a read has text; the last read, and whether any met a held ``<body>``."""
+    """Read the page until a read has text and it no longer ends inside chrome it has not kept.
+
+    Returns the last read, and whether any read met a held ``<body>``.
+    """
     # A well-formed page never ends inside its chrome. One that does (an ``<aside>`` or a
     # ``<nav>`` never closed) holds the rest of the page in it, so the page is read again with
     # that element, and the ones of its name after it, as content; each read adds one name. A
     # read that has text keeps its root in every re-read after it, so the teasers of a kept
     # element do not replace the page; the reads before it, all empty, let the re-reads choose.
+    # The loop keeps re-reading after a read has text, until no chrome is left open.
     kept: dict[str, int] = {}
     root = _root_of(text, _FURNITURE, kept, _ROOTS, body_ends_head=body_ends_head)
     extractor = _read(text, _FURNITURE, kept, root, body_ends_head=body_ends_head)
