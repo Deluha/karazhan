@@ -1,6 +1,5 @@
 """The tower's place on disk: its layout, how it is found and how it is configured."""
 
-import json
 import os
 import stat
 import sys
@@ -308,6 +307,13 @@ def _journal_check(layout: Layout, config: Config, journal: str) -> DoctorCheck:
     return DoctorCheck("journal", "warn", detail)
 
 
+def _meta_check(connection: _moroes.Connection) -> DoctorCheck:
+    problems = _moroes.meta_problems(connection)
+    if problems:
+        return DoctorCheck("meta", "fail", "; ".join(problems))
+    return DoctorCheck("meta", "ok", "created_at, created_by, last_written_by and fingerprint")
+
+
 def _permissions_check(layout: Layout) -> DoctorCheck:
     # A variable, not sys.platform itself: mypy would call the code below unreachable on Windows.
     platform = sys.platform
@@ -410,7 +416,7 @@ class Tower:
                 sources=sources,
                 documents=documents,
                 passages=passages,
-                fingerprint=json.loads(_moroes.read_meta(connection)["fingerprint"]),
+                fingerprint=_moroes.read_fingerprint(connection, self._layout),
                 stale_documents=_moroes.stale_documents(connection),
             )
 
@@ -435,11 +441,13 @@ class Tower:
                     "fail" if problems else "ok",
                     "integrity_check: " + ("; ".join(problems[:3]) if problems else "ok"),
                 ),
-                # A damaged file may not survive the foreign key scan; the integrity check says it
-                # all.
+                # A damaged file may not survive the scans below; the integrity check says it all.
                 _orphans_check(connection)
                 if not problems
                 else DoctorCheck("orphans", "skip", "not checked after a failed integrity check"),
+                _meta_check(connection)
+                if not problems
+                else DoctorCheck("meta", "skip", "not checked after a failed integrity check"),
                 _journal_check(self._layout, self._config, journal),
                 _permissions_check(self._layout),
                 _location_check(self._layout, journal),

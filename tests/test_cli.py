@@ -212,6 +212,7 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
         "schema",
         "integrity",
         "orphans",
+        "meta",
         "journal",
         "permissions",
         "location",
@@ -222,7 +223,8 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
     assert lines[1] == "ok    schema        version 1 of 1, application id matches"
     assert lines[2] == "ok    integrity     integrity_check: ok"
     assert lines[3] == "ok    orphans       foreign_key_check: none"
-    assert lines[4] == "ok    journal       delete"
+    assert lines[4] == "ok    meta          created_at, created_by, last_written_by and fingerprint"
+    assert lines[5] == "ok    journal       delete"
     assert "SQLite compile options" not in result.stdout
 
 
@@ -675,3 +677,24 @@ def test_migrate_reports_a_schema_step_and_a_journal_switch_together(
     lines = result.stderr.splitlines()
     assert lines[0].startswith("karazhan: backup at ")
     assert lines[1:] == ["karazhan: journal mode switched from wal to delete"]
+
+
+def test_a_damaged_fingerprint_is_one_line_for_status_and_a_failed_check_for_doctor(
+    tower: Layout,
+) -> None:
+    with closing(sqlite3.connect(tower.database)) as raw:
+        raw.execute("UPDATE meta SET value = 'not json' WHERE key = 'fingerprint'")
+        raw.commit()
+
+    result = run("status")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stderr.startswith(
+        f"karazhan: the tower {tower.database} has a damaged 'fingerprint' row in meta: "
+    )
+    assert "Traceback" not in result.stderr
+    doctor = run("doctor")
+    assert doctor.exit_code == 1
+    assert "fail  meta          the 'fingerprint' row is damaged: " in doctor.stdout

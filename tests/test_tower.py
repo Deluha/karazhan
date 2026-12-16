@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import re
 import sqlite3  # noqa: TID251 - plants rows and a second connection the store would not make
 import stat
 import sys
@@ -13,6 +14,7 @@ import pytest
 
 import karazhan
 from karazhan import (
+    DoctorCheck,
     DoctorReport,
     ExportResult,
     KarazhanError,
@@ -253,6 +255,11 @@ def test_an_unknown_journal_mode_in_the_environment_is_an_error(tmp_path: Path) 
 # The Python API: the Tower class and its results.
 
 
+def check_named(report: DoctorReport, name: str) -> DoctorCheck:
+    [check] = [check for check in report.checks if check.name == name]
+    return check
+
+
 def checks_of(report: DoctorReport) -> dict[str, str]:
     return {check.name: check.status for check in report.checks}
 
@@ -385,6 +392,7 @@ def test_a_doctor_report_of_a_sound_tower(tmp_path: Path, monkeypatch: pytest.Mo
         "schema",
         "integrity",
         "orphans",
+        "meta",
         "journal",
         "permissions",
         "location",
@@ -395,11 +403,12 @@ def test_a_doctor_report_of_a_sound_tower(tmp_path: Path, monkeypatch: pytest.Mo
         "schema": "ok",
         "integrity": "ok",
         "orphans": "ok",
+        "meta": "ok",
         "journal": "ok",
         "permissions": "skip" if sys.platform == "win32" else "ok",
         "location": "skip" if sys.platform == "darwin" else "ok",
     }
-    assert "with FTS5 (minimum 3.37.2)" in report.checks[0].detail
+    assert "with FTS5 (minimum 3.37.2)" in check_named(report, "sqlite").detail
     document = report.to_dict()
     assert document["schema_version"] == 1
     assert document["ok"] is True
@@ -417,7 +426,7 @@ def test_a_tower_others_can_read_is_a_warning_not_a_failure(tmp_path: Path) -> N
         report = tower.doctor()
 
     assert checks_of(report)["permissions"] == "warn"
-    assert report.checks[5].detail == f"{tower.path} has mode 0o644"
+    assert check_named(report, "permissions").detail == f"{tower.path} has mode 0o644"
     assert report.ok
 
 
@@ -429,7 +438,7 @@ def test_a_tower_directory_others_can_search_is_a_warning_too(tmp_path: Path) ->
         report = tower.doctor()
 
     assert checks_of(report)["permissions"] == "warn"
-    assert report.checks[5].detail == f"{tower.path.parent} has mode 0o755"
+    assert check_named(report, "permissions").detail == f"{tower.path.parent} has mode 0o755"
     assert report.ok
 
 
@@ -440,7 +449,7 @@ def test_permissions_are_not_checked_on_windows(
         monkeypatch.setattr(_moroes, "network_filesystem", lambda _path: None)
         monkeypatch.setattr(sys, "platform", "win32")
 
-        check = tower.doctor().checks[5]
+        check = check_named(tower.doctor(), "permissions")
 
     assert (check.name, check.status, check.detail) == (
         "permissions",
@@ -459,7 +468,7 @@ def test_a_network_file_system_is_a_warning(
     with Tower.create(tmp_path) as tower:
         report = tower.doctor()
 
-    location = report.checks[6]
+    location = check_named(report, "location")
     assert location.status == "warn"
     assert f"is a network file system (nfs); write-ahead logging is {wal}" in location.detail
     assert report.ok
@@ -471,7 +480,7 @@ def test_the_location_is_not_checked_on_macos(
     with Tower.create(tmp_path) as tower:
         monkeypatch.setattr(sys, "platform", "darwin")
 
-        check = tower.doctor().checks[6]
+        check = check_named(tower.doctor(), "location")
 
     assert (check.status, check.detail) == ("skip", "not checked on macOS")
 
@@ -486,7 +495,7 @@ def test_a_row_without_a_parent_fails_the_doctor(tmp_path: Path) -> None:
         report = tower.doctor()
 
     assert checks_of(report)["orphans"] == "fail"
-    assert report.checks[3].detail == "foreign_key_check: 1 rows with no parent"
+    assert check_named(report, "orphans").detail == "foreign_key_check: 1 rows with no parent"
     assert not report.ok
     assert report.to_dict()["ok"] is False
 
@@ -504,7 +513,7 @@ def test_a_damaged_tower_fails_the_integrity_check_and_skips_the_orphan_scan(
         report = tower.doctor()
 
     assert checks_of(report)["integrity"] == "fail"
-    assert report.checks[2].detail.startswith("integrity_check: ")
+    assert check_named(report, "integrity").detail.startswith("integrity_check: ")
     assert checks_of(report)["orphans"] == "skip"
     assert not report.ok
 
@@ -724,15 +733,18 @@ def test_a_changed_journal_mode_reaches_an_existing_tower_through_migrate(
         after = tower.doctor()
         again = tower.migrate()
 
-    assert warned.checks[4].status == "warn"
-    assert warned.checks[4].detail == (
+    assert check_named(warned, "journal").status == "warn"
+    assert check_named(warned, "journal").detail == (
         'wal, but the configuration asks for delete; run "karazhan migrate" to switch'
     )
     assert warned.ok
     assert (migrated.from_version, migrated.to_version, migrated.backup) == (1, 1, None)
     assert migrated.journal_switch == ("wal", "delete")
     assert migrated.to_dict()["journal_switch"] == {"from": "wal", "to": "delete"}
-    assert (after.checks[4].status, after.checks[4].detail) == ("ok", "delete")
+    assert (check_named(after, "journal").status, check_named(after, "journal").detail) == (
+        "ok",
+        "delete",
+    )
     assert again.journal_switch is None
 
 
@@ -745,7 +757,9 @@ def test_auto_resolves_to_a_rollback_journal_on_a_network_file_system(
         warned = tower.doctor()
         migrated = tower.migrate()
 
-    assert warned.checks[4].detail.startswith("wal, but the configuration asks for delete")
+    assert check_named(warned, "journal").detail.startswith(
+        "wal, but the configuration asks for delete"
+    )
     assert migrated.journal_switch == ("wal", "delete")
 
 
@@ -764,3 +778,80 @@ def test_a_migrate_that_changes_nothing_writes_nothing(tmp_path: Path) -> None:
         assert raw.execute("SELECT value FROM meta WHERE key = 'last_written_by'").fetchone() == (
             "karazhan 0.0.1",
         )
+
+
+# Damaged meta rows.
+
+
+def damage_meta(tower: Tower, statement: str) -> None:
+    with closing(sqlite3.connect(tower.path)) as raw:
+        raw.execute(statement)
+        raw.commit()
+
+
+@pytest.mark.parametrize(
+    ("statement", "detail"),
+    [
+        ("DELETE FROM meta WHERE key = 'fingerprint'", "no 'fingerprint' row"),
+        ("DELETE FROM meta WHERE key = 'created_at'", "no 'created_at' row"),
+        (
+            "UPDATE meta SET value = 'not json' WHERE key = 'fingerprint'",
+            "the 'fingerprint' row is damaged: Expecting value",
+        ),
+        (
+            "UPDATE meta SET value = '[1]' WHERE key = 'fingerprint'",
+            "the 'fingerprint' row is damaged: it is not a JSON object",
+        ),
+    ],
+)
+def test_a_damaged_meta_row_fails_the_doctor(tmp_path: Path, statement: str, detail: str) -> None:
+    with Tower.create(tmp_path) as tower:
+        damage_meta(tower, statement)
+
+        report = tower.doctor()
+
+    assert check_named(report, "meta").status == "fail"
+    assert detail in check_named(report, "meta").detail
+    assert not report.ok
+
+
+@pytest.mark.parametrize(
+    ("statement", "message"),
+    [
+        ("DELETE FROM meta WHERE key = 'fingerprint'", "has no 'fingerprint' row in meta"),
+        (
+            "UPDATE meta SET value = 'not json' WHERE key = 'fingerprint'",
+            "has a damaged 'fingerprint' row in meta: Expecting value",
+        ),
+        (
+            "UPDATE meta SET value = '3' WHERE key = 'fingerprint'",
+            "has a damaged 'fingerprint' row in meta: it is not a JSON object",
+        ),
+    ],
+)
+def test_a_damaged_fingerprint_is_an_error_naming_the_tower_not_a_crash(
+    tmp_path: Path, statement: str, message: str
+) -> None:
+    with Tower.create(tmp_path) as tower:
+        damage_meta(tower, statement)
+
+        with pytest.raises(KarazhanError, match=re.escape(message)) as failure:
+            tower.status()
+
+    assert str(tower.path) in str(failure.value)
+
+
+def test_the_meta_check_is_skipped_after_a_failed_integrity_check(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
+    data = bytearray(layout.database.read_bytes())
+    data[7 * 1024 : 7 * 1024 + 16] = b"\xff" * 16
+    layout.database.write_bytes(bytes(data))
+
+    with Tower.open(tmp_path) as tower:
+        report = tower.doctor()
+
+    assert (check_named(report, "meta").status, check_named(report, "orphans").status) == (
+        "skip",
+        "skip",
+    )

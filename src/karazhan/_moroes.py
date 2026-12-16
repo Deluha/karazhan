@@ -56,6 +56,7 @@ EMPTY_FINGERPRINT: dict[str, object] = {
     "redaction": None,
     "embedding": None,
 }
+REQUIRED_META = ("created_at", "created_by", "last_written_by", "fingerprint")
 MIGRATION_NAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
 
 
@@ -489,6 +490,38 @@ def sqlite_version() -> str:
 
 def read_meta(connection: sqlite3.Connection) -> dict[str, str]:
     return dict(connection.execute("SELECT key, value FROM meta").fetchall())
+
+
+def _parse_fingerprint(text: str) -> dict[str, object]:
+    document = json.loads(text)
+    if not isinstance(document, dict):
+        raise ValueError("it is not a JSON object")
+    return document
+
+
+def read_fingerprint(connection: sqlite3.Connection, layout: "Layout") -> dict[str, object]:
+    """What the tower was built with, from ``meta.fingerprint``; a damaged row is an error."""
+    text = read_meta(connection).get("fingerprint")
+    if text is None:
+        raise KarazhanError(f"the tower {layout.database} has no 'fingerprint' row in meta")
+    try:
+        return _parse_fingerprint(text)
+    except ValueError as error:
+        raise KarazhanError(
+            f"the tower {layout.database} has a damaged 'fingerprint' row in meta: {error}"
+        ) from error
+
+
+def meta_problems(connection: sqlite3.Connection) -> list[str]:
+    """What is wrong with the ``meta`` rows every tower has; empty when nothing is."""
+    rows = read_meta(connection)
+    problems = [f"no {key!r} row" for key in REQUIRED_META if key not in rows]
+    if "fingerprint" in rows:
+        try:
+            _parse_fingerprint(rows["fingerprint"])
+        except ValueError as error:
+            problems.append(f"the 'fingerprint' row is damaged: {error}")
+    return problems
 
 
 def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
