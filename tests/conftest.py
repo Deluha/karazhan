@@ -13,6 +13,7 @@ the other half of the guard.
 """
 
 import ipaddress
+import os
 import socket  # noqa: TID251 - the offline guard has to patch the socket module itself
 import sys
 from typing import Any
@@ -114,6 +115,18 @@ def _install_guard(patch: pytest.MonkeyPatch) -> None:
     patch.setattr(socket, "gethostbyname_ex", gethostbyname_ex)
     patch.setattr(socket, "gethostbyaddr", gethostbyaddr)
     patch.setattr(socket, "getnameinfo", getnameinfo)
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_git_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git in a test acts on the repository it names, never on the one running the tests.
+
+    A git hook exports ``GIT_DIR`` and related variables (pre-push in a linked worktree does), and a
+    test that runs git in a scratch repository would otherwise commit into the caller's repository.
+    """
+    for name in list(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
 
 
 def pytest_configure(config: pytest.Config) -> None:

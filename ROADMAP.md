@@ -119,8 +119,8 @@ Phase 6 on, not first at release.
 
 | Phase | Status | Pull request |
 |---|---|---|
-| 1 — Foundations: engineering | In review | [#3](https://github.com/Deluha/karazhan/pull/3) |
-| 2 — Foundations: agent guidance | Not started | |
+| 1 — Foundations: engineering | Merged | [#3](https://github.com/Deluha/karazhan/pull/3) |
+| 2 — Foundations: agent guidance | In review | [#4](https://github.com/Deluha/karazhan/pull/4) |
 | 3 — Moroes: the store | Not started | |
 | 4 — The Curator: ingestion | Not started | |
 | 5 — Maiden of Virtue: hygiene | Not started | |
@@ -269,6 +269,28 @@ What the guidance says (owner, 2026-11-25; the final wording is shown at sign-of
 
 Sign-off: the hard rules and the ask-first list as worded above; the agents' tiers and tool lists; the
 contract's budget.
+
+Confirmed at sign-off (owner, 2026-12-11):
+
+- The hard rules as worded above, with two changes: rule 4 also allows the markdown of the guidance
+  machinery, and rule 6 says "before and after". The rule against reading, printing or committing secret
+  values stands beside them.
+- The ask-first list as worded above, with the guidance machinery widened to all of `.claude/`, and three
+  items from the interim `CLAUDE.md` added: an owner decision, a scope rule, the design envelope or a
+  phase's content in this file; the homage notice in `README.md`; repository settings, publishing, tagging
+  or releasing.
+- The agents, by tier alias and effort: `implementer` on `sonnet`, high (Read, Grep, Glob, Edit, Write,
+  Bash); `reader` on `haiku`, low (Read, Grep, Glob); `reviewer` on `opus`, high (Read, Grep, Glob, Bash;
+  Edit, Write and NotebookEdit disallowed); `scribe` on `haiku`, low (Read, Write, with a hook in its
+  frontmatter that refuses a write inside the repository).
+- The contract's budget: at most 80 lines and 8 KiB for each of `AGENTS.md` and `CLAUDE.md`.
+- `CLAUDE.md` names the cloud environment `karazhan-dev` (package registries and
+  `test-files.pythonhosted.org` allowed) and how to install a release from TestPyPI.
+- After the phase review (owner, 2026-12-11): the TestPyPI install takes only Karazhan's wheel from
+  TestPyPI and every dependency from PyPI; deny rules block the known writing flags of the allowed
+  `ruff`, `pytest` and `git` commands, best-effort as allow rules match by prefix; the build job runs
+  the tests from the unpacked sdist; hooks needing `python3` on Windows is accepted and documented.
+  CI also runs the rehearsal's build path on every change (`ci-build-rehearsal`).
 
 ### Phase 3 — Moroes: the store
 

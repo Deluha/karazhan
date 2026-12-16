@@ -1,0 +1,36 @@
+# Architecture
+
+Where code goes and what it is called. The systems and their codenames are defined in `ROADMAP.md`
+(*Codenames*); this file maps them to the tree.
+
+## Module map
+
+| Path | What it holds | Since |
+|---|---|---|
+| `src/karazhan/__init__.py` | The facade: the public Python API, listed in `__all__` | Phase 1 |
+| `src/karazhan/__main__.py` | `python -m karazhan`, which calls the Opera | Phase 1 |
+| `src/karazhan/_cli.py` | The Opera: every command; parses, calls the engine, renders | Phase 1 |
+| `src/karazhan/_*.py` | Engine modules, one per system or concern, private | Phase 3 on |
+| `tests/` | Every test, and `conftest.py` with the offline guard | Phase 1 |
+| `tools/` | Development scripts: set-up, verify, the checkers, the agent hooks' logic | Phase 1 |
+| `.claude/` | The guidance machinery for Claude Code: skill, agents, hooks, rules, settings | Phase 2 |
+| `.github/` | CI workflows, templates, Dependabot, code owners | Phase 1 |
+
+When a phase adds a module, it adds its row here in the same commit.
+
+## Dependencies between modules
+
+- The Opera and, from Phase 10, Netherspite depend on the engine; the engine never imports them.
+- Only Moroes opens a SQLite connection. Every other system asks Moroes.
+- Medivh composes Attumen and Shade of Aran; neither knows about the other.
+- `tools/` and `tests/` may import the package; the package never imports them.
+
+## Naming
+
+- Codenames appear in the docs, in internal module names (`_moroes.py` is fine) and in banners on standard
+  error. Never in a public identifier: command names, flags, configuration keys, names in `__all__`, MCP
+  tool names and output fields use plain words (`search`, `sync`, `serve`).
+- A new system takes a codename from the roadmap's table; a new codename is an ask-first item.
+- Modules and functions are `snake_case`, classes `PascalCase`, constants `UPPER_SNAKE_CASE`. Private means
+  a leading underscore; anything not in `__all__` is private whatever its name.
+- Tests are named for the behaviour they pin: `test_a_second_sync_changes_nothing`, not `test_sync_2`.

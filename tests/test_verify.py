@@ -30,10 +30,13 @@ def test_a_failing_step_fails_the_run_and_shows_its_output(
     assert "broken" in captured.err
 
 
-def test_the_standard_gates_are_lint_format_types_per_platform_and_tests() -> None:
+def test_the_standard_gates_are_lint_format_checkers_types_per_platform_and_tests() -> None:
     assert [step.name for step in verify.STEPS] == [
         "lint",
         "format",
+        "conventions",
+        "guidance",
+        "docs-sync",
         "types",
         "types-windows",
         "types-macos",

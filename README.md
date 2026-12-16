@@ -69,6 +69,7 @@ release may break a public item, with a release-notes entry. Machine-readable ou
 |---|---|
 | `README.md` (this file) | Users: what Karazhan is, how to install and use it, what is public |
 | [`CONTRIBUTING.md`](https://github.com/Deluha/karazhan/blob/main/CONTRIBUTING.md) | Contributors: set-up, QA gates, the pull request flow |
+| [`AGENTS.md`](https://github.com/Deluha/karazhan/blob/main/AGENTS.md) | Coding agents: the contract they follow here; `CLAUDE.md` imports it for Claude Code, and `.claude/` holds the detail |
 | [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md) | What is planned, phase by phase, with the owner's decisions |
 | [`RELEASE_NOTES.md`](https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md) | What changed in each release |
 | [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | How to report a vulnerability, and the supported versions |

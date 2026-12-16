@@ -27,6 +27,9 @@ It runs every gate with the development environment and prints one pass/fail tab
 |---|---|
 | lint | `ruff check` |
 | format | `ruff format --check` |
+| conventions | `tools/check_conventions.py`: the hard rules of `AGENTS.md` that no lint rule covers |
+| guidance | `tools/check_guidance_integrity.py`: the agent guidance's links, budget and routing |
+| docs-sync | `tools/check_docs_sync.py`: a change under `src/karazhan/` moves `README.md` |
 | types | `mypy` in strict mode, for Linux, Windows and macOS |
 | tests | `pytest` with branch coverage of at least 90 % |
 
@@ -34,8 +37,16 @@ Tests run offline: from start-up, `tests/conftest.py` makes any host name lookup
 datagram to an address other than this machine, fail (its docstring names the one known gap). The hooks scan
 staged changes for secrets and run ruff at commit, and run the fast tests at push. CI runs the gates on
 Linux, macOS and Windows with every supported Python version, on the lowest declared dependency versions
-and on the oldest supported SQLite, then scans the history for secrets and audits the workflows. A pull
-request merges only when the `CI gate` check passes.
+and on the oldest supported SQLite, then scans the history for secrets and audits the workflows; on a
+pull request it also checks that the docs moved with the code (`[skip-docs]` on its own line in a commit
+body exempts that commit). A pull request merges only when the `CI gate` check passes.
+
+## Working with a coding agent
+
+[`AGENTS.md`](AGENTS.md) is the contract every coding agent follows here: the hard rules, the workflow
+for a change and what to ask the maintainer first. Claude Code reads it through `CLAUDE.md`, and
+`.claude/` holds the rest: the `karazhan-development` skill, the agents, the hooks and the settings. A
+change to any of them follows the skill's `workflows/changing-guidance.md`.
 
 ## Branches and pull requests
 
