@@ -7,8 +7,8 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
 
 1. **Registries are imported, never hardcoded.** Sources (Phase 4), parsers (Phase 4) and embedders
    (Phase 8) are each looked up in their one registry by name. No `if kind == "markdown"` chain outside the
-   registry; adding one means one registration, not edits in several places. The guard arrives with the
-   first registry.
+   registry; adding one means one registration, not edits in several places. Guarded by
+   `tools/check_conventions.py` (`registry`).
 2. **Shared helpers are reused.** Before writing a helper, grep for one (see
    [recipes.md](recipes.md#grep-before-coding)); extend the canonical one rather than copy it. The engine
    never prints and never writes to `sys.stdout`: it logs through `logging.getLogger(__name__)` and returns

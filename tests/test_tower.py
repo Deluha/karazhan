@@ -36,7 +36,17 @@ from karazhan._tower import (
     find_layout,
     load_config,
 )
-from tests._towers import FIXTURES, add_next_migration, fresh_tower, old_tower, writing
+from tests._towers import (
+    INSERT_DOCUMENT,
+    LATEST_FIXTURE,
+    NEXT_SCHEMA,
+    SCHEMA,
+    add_next_migration,
+    damaged_tower,
+    fresh_tower,
+    old_tower,
+    writing,
+)
 
 
 def make_tower(root: Path) -> Layout:
@@ -173,8 +183,13 @@ def test_a_named_directory_is_not_searched_upwards(tmp_path: Path) -> None:
 def test_the_template_is_the_default_configuration(tmp_path: Path) -> None:
     layout = create_layout(tmp_path, {})
 
-    assert tomllib.loads(CONFIG_TEMPLATE) == {"store": {"journal_mode": "auto"}}
+    assert tomllib.loads(CONFIG_TEMPLATE) == {
+        "store": {"journal_mode": "auto"},
+        "sync": {"max_file_size": 1024**2},
+    }
+    assert load_config(layout, {}) == load_config(Layout(tmp_path / "none"), {})
     assert load_config(layout, {}).journal_mode == "auto"
+    assert load_config(layout, {}).max_file_size == 1024**2
 
 
 def test_without_a_file_the_default_applies(tmp_path: Path) -> None:
@@ -202,6 +217,7 @@ def test_an_empty_file_or_table_means_the_default(tmp_path: Path) -> None:
     ("text", "key"),
     [
         ("[store]\nsize = 3\n", "store.size"),
+        ("[sync]\nlimit = 3\n", "sync.limit"),
         ('[index]\nmode = "x"\n', "index"),
         ('journal_mode = "wal"\n', "journal_mode"),
     ],
@@ -220,6 +236,39 @@ def test_a_bad_file_is_an_error_even_when_the_environment_overrides_it(tmp_path:
 
     with pytest.raises(ConfigError, match="not valid TOML"):
         load_config(layout, {"KARAZHAN_JOURNAL_MODE": "wal"})
+
+
+def test_the_size_limit_is_a_megabyte_unless_the_file_or_the_environment_says_otherwise(
+    tmp_path: Path,
+) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text("[sync]\nmax_file_size = 2048\n", encoding="utf-8")
+
+    assert load_config(Layout(tmp_path / "none"), {}).max_file_size == 1_048_576
+    assert load_config(layout, {}).max_file_size == 2048
+    assert load_config(layout, {"KARAZHAN_MAX_FILE_SIZE": "4096"}).max_file_size == 4096
+    assert load_config(layout, {"KARAZHAN_MAX_FILE_SIZE": ""}).max_file_size == 2048
+
+
+@pytest.mark.parametrize("value", ["0", "-5", '"big"', "1.5", "true"])
+def test_a_bad_size_limit_in_the_file_names_the_key_and_the_file(
+    tmp_path: Path, value: str
+) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text(f"[sync]\nmax_file_size = {value}\n", encoding="utf-8")
+
+    with pytest.raises(
+        ConfigError, match=r"max_file_size in .*config.toml is .*; use a whole number of bytes"
+    ):
+        load_config(layout, {})
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "big", "1.5", "1_0", "١٢"])
+def test_a_bad_size_limit_in_the_environment_names_the_variable(value: str) -> None:
+    with pytest.raises(
+        ConfigError, match=rf"KARAZHAN_MAX_FILE_SIZE is {value!r}; use a whole number of bytes"
+    ):
+        load_config(Layout(Path("nowhere")), {"KARAZHAN_MAX_FILE_SIZE": value})
 
 
 def test_a_store_that_is_not_a_table_is_an_error(tmp_path: Path) -> None:
@@ -271,7 +320,12 @@ def test_the_public_names_are_the_ones_the_facade_lists() -> None:
         "ExportResult",
         "KarazhanError",
         "MigrateResult",
+        "SkippedFile",
+        "SourceInfo",
+        "SourceNotFoundError",
+        "SourceSync",
         "Status",
+        "SyncReport",
         "Tower",
         "TowerBusyError",
         "TowerNeedsMigrationError",
@@ -340,7 +394,7 @@ def test_the_status_of_a_new_tower(tmp_path: Path) -> None:
 
     assert isinstance(status, Status)
     assert status.tower == tower.path
-    assert (status.tower_schema_version, status.sources, status.documents) == (1, 0, 0)
+    assert (status.tower_schema_version, status.sources, status.documents) == (SCHEMA, 0, 0)
     assert status.passages == status.stale_documents == 0
     assert status.size_bytes >= tower.path.stat().st_size > 0
     assert status.fingerprint == {
@@ -353,7 +407,7 @@ def test_the_status_of_a_new_tower(tmp_path: Path) -> None:
     assert status.to_dict() == {
         "schema_version": 1,
         "tower": str(tower.path),
-        "tower_schema_version": 1,
+        "tower_schema_version": SCHEMA,
         "size_bytes": status.size_bytes,
         "sources": 0,
         "documents": 0,
@@ -487,9 +541,7 @@ def test_the_location_is_not_checked_on_macos(
 
 def test_a_row_without_a_parent_fails_the_doctor(tmp_path: Path) -> None:
     with Tower.create(tmp_path) as tower, closing(sqlite3.connect(tower.path)) as raw:
-        raw.execute(
-            "INSERT INTO documents VALUES (2, 99, 'y.md', 'h', 1, 1, 'markdown', 1, 1, 't')"
-        )
+        raw.execute(INSERT_DOCUMENT, (2, 99, "y.md"))
         raw.commit()
 
         report = tower.doctor()
@@ -503,11 +555,7 @@ def test_a_row_without_a_parent_fails_the_doctor(tmp_path: Path) -> None:
 def test_a_damaged_tower_fails_the_integrity_check_and_skips_the_orphan_scan(
     tmp_path: Path,
 ) -> None:
-    layout = create_layout(tmp_path, {})
-    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
-    data = bytearray(layout.database.read_bytes())
-    data[7 * 1024 : 7 * 1024 + 16] = b"\xff" * 16  # the passages table's page
-    layout.database.write_bytes(bytes(data))
+    damaged_tower(tmp_path)
 
     with Tower.open(tmp_path) as tower:
         report = tower.doctor()
@@ -524,7 +572,7 @@ def test_an_export_is_a_tower_and_the_source_keeps_going(tmp_path: Path) -> None
     with Tower.create(tmp_path / "source") as tower:
         result = tower.export(destination)
 
-        assert tower.status().tower_schema_version == 1
+        assert tower.status().tower_schema_version == SCHEMA
 
     assert isinstance(result, ExportResult)
     assert result.path == destination
@@ -537,7 +585,7 @@ def test_an_export_is_a_tower_and_the_source_keeps_going(tmp_path: Path) -> None
     other = create_layout(tmp_path / "other", {})
     destination.replace(other.database)
     with Tower.open(tmp_path / "other") as copy:
-        assert copy.status().tower_schema_version == 1
+        assert copy.status().tower_schema_version == SCHEMA
 
 
 def test_an_export_does_not_overwrite(tmp_path: Path) -> None:
@@ -552,7 +600,7 @@ def test_an_export_does_not_overwrite(tmp_path: Path) -> None:
 
 def test_a_second_writer_is_told_to_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     layout = create_layout(tmp_path, {})
-    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
+    layout.database.write_bytes(LATEST_FIXTURE.read_bytes())
     add_next_migration(monkeypatch)
     monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.05)
 
@@ -563,7 +611,7 @@ def test_a_second_writer_is_told_to_wait(tmp_path: Path, monkeypatch: pytest.Mon
         ):
             tower.migrate()
 
-        assert tower.migrate().to_version == 2
+        assert tower.migrate().to_version == NEXT_SCHEMA
 
 
 def test_an_export_does_not_wait_for_a_writer(tmp_path: Path) -> None:
@@ -608,12 +656,12 @@ def test_a_tower_that_is_current_is_not_migrated(tmp_path: Path) -> None:
         result = tower.migrate()
 
     assert isinstance(result, MigrateResult)
-    assert (result.from_version, result.to_version, result.backup) == (1, 1, None)
+    assert (result.from_version, result.to_version, result.backup) == (SCHEMA, SCHEMA, None)
     assert result.to_dict() == {
         "schema_version": 1,
         "tower": str(tower.path),
-        "from_version": 1,
-        "to_version": 1,
+        "from_version": SCHEMA,
+        "to_version": SCHEMA,
         "backup": None,
         "journal_switch": None,
     }
@@ -624,7 +672,7 @@ def test_an_older_tower_opens_and_only_migrates_until_it_is_migrated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     layout = create_layout(tmp_path, {})
-    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
+    layout.database.write_bytes(LATEST_FIXTURE.read_bytes())
     add_next_migration(monkeypatch)
 
     with Tower.open(tmp_path) as tower:
@@ -632,9 +680,9 @@ def test_an_older_tower_opens_and_only_migrates_until_it_is_migrated(
             with pytest.raises(TowerNeedsMigrationError, match='"karazhan migrate"'):
                 call()
         result = tower.migrate()
-        assert tower.status().tower_schema_version == 2
+        assert tower.status().tower_schema_version == NEXT_SCHEMA
 
-    assert (result.from_version, result.to_version) == (1, 2)
+    assert (result.from_version, result.to_version) == (SCHEMA, NEXT_SCHEMA)
     assert result.backup is not None
     assert result.backup.is_file()
     assert result.to_dict()["backup"] == str(result.backup)
@@ -655,7 +703,7 @@ def test_an_explicit_delete_mode_switches_a_wal_tower_on_the_towers_own_connecti
     monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
 
     with Tower.open(tmp_path) as tower:
-        assert tower.migrate().to_version == 2
+        assert tower.migrate().to_version == NEXT_SCHEMA
 
     assert mode_of(layout) == "delete"
 
@@ -689,7 +737,7 @@ def test_auto_keeps_the_mode_and_warns_when_another_process_prevents_a_switch(
         other.execute("SELECT count(*) FROM meta").fetchall()
         result = tower.migrate()
 
-    assert result.to_version == 2
+    assert result.to_version == NEXT_SCHEMA
     assert mode_of(layout) == "wal"
     assert [record.getMessage() for record in caplog.records] == [
         "the tower stays in wal mode: another process has it open"
@@ -705,7 +753,7 @@ def test_a_migrated_tower_still_has_its_meta_rows(
         tower.migrate()
         status = tower.status()
 
-    assert status.tower_schema_version == 2
+    assert status.tower_schema_version == NEXT_SCHEMA
     with closing(sqlite3.connect(tower.path)) as raw:
         keys = {row[0] for row in raw.execute("SELECT key FROM meta")}
     assert keys == {"created_at", "created_by", "last_written_by", "fingerprint"}
@@ -738,7 +786,11 @@ def test_a_changed_journal_mode_reaches_an_existing_tower_through_migrate(
         'wal, but the configuration asks for delete; run "karazhan migrate" to switch'
     )
     assert warned.ok
-    assert (migrated.from_version, migrated.to_version, migrated.backup) == (1, 1, None)
+    assert (migrated.from_version, migrated.to_version, migrated.backup) == (
+        SCHEMA,
+        SCHEMA,
+        None,
+    )
     assert migrated.journal_switch == ("wal", "delete")
     assert migrated.to_dict()["journal_switch"] == {"from": "wal", "to": "delete"}
     assert (check_named(after, "journal").status, check_named(after, "journal").detail) == (
@@ -842,11 +894,7 @@ def test_a_damaged_fingerprint_is_an_error_naming_the_tower_not_a_crash(
 
 
 def test_the_meta_check_is_skipped_after_a_failed_integrity_check(tmp_path: Path) -> None:
-    layout = create_layout(tmp_path, {})
-    layout.database.write_bytes((FIXTURES / "schema-0001.db").read_bytes())
-    data = bytearray(layout.database.read_bytes())
-    data[7 * 1024 : 7 * 1024 + 16] = b"\xff" * 16
-    layout.database.write_bytes(bytes(data))
+    damaged_tower(tmp_path)
 
     with Tower.open(tmp_path) as tower:
         report = tower.doctor()

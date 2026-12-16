@@ -1,0 +1,186 @@
+"""Hypothesis generators of documents in each parser syntax, shared by the parser, chunker and
+curator property tests."""
+
+import re
+import string
+
+from hypothesis import strategies as st
+
+WORD = st.text(alphabet=string.ascii_lowercase, min_size=1, max_size=8)
+SENTENCE = st.lists(WORD, min_size=1, max_size=5).map(" ".join)
+# A heading title that often repeats, as "Notes" or "Usage" does in a real document.
+TITLE = st.one_of(SENTENCE, st.sampled_from(["Notes", "Setup", "Usage"]))
+LINES = st.lists(SENTENCE, min_size=1, max_size=3).map("\n".join)
+CODE_LINE = st.one_of(SENTENCE, SENTENCE.map("# ".join), st.just(""), st.just("    "))
+GAPS = st.sampled_from(["\n\n", "\n\n\n", "\n \n", "\n"])
+ENDINGS = st.sampled_from(["", "\n", "\n\n"])
+
+
+def document_of(elements: st.SearchStrategy[str], max_elements: int = 8) -> st.SearchStrategy[str]:
+    return st.tuples(st.lists(elements, max_size=max_elements), GAPS, ENDINGS).map(
+        lambda parts: parts[1].join(parts[0]) + parts[2]
+    )
+
+
+MARKDOWN_ELEMENTS = st.one_of(
+    LINES,
+    st.tuples(st.integers(1, 6), TITLE).map(lambda t: "#" * t[0] + " " + t[1]),
+    st.tuples(TITLE, st.sampled_from(["===", "---", "-----"])).map("\n".join),
+    st.tuples(st.sampled_from(["```", "~~~", "````"]), st.lists(CODE_LINE, max_size=4)).map(
+        lambda t: "\n".join([t[0], *t[1], t[0]])
+    ),
+    st.tuples(st.sampled_from(["- ", "* ", "+ ", "1. ", "2) "]), LINES, st.booleans()).map(
+        lambda t: t[0] + t[1].replace("\n", "\n  ") + ("\n\n  more" if t[2] else "")
+    ),
+    st.tuples(WORD, WORD).map(lambda t: f"| {t[0]} | {t[1]} |\n|---|---|\n| 1 | 2 |"),
+    st.sampled_from(["***", "- - -", "> quote", "<div>html</div>"]),
+)
+RST_ELEMENTS = st.one_of(
+    LINES,
+    st.tuples(TITLE, st.sampled_from("=-~^"), st.booleans(), st.integers(0, 3)).map(
+        lambda t: (
+            (t[1] * (len(t[0]) + t[3]) + "\n" if t[2] else "")
+            + t[0]
+            + "\n"
+            + t[1] * (len(t[0]) + t[3])
+        )
+    ),
+    st.tuples(SENTENCE, st.lists(CODE_LINE, min_size=1, max_size=3)).map(
+        lambda t: t[0] + "::\n\n" + "\n".join("    " + line for line in t[1]) + "\n    end"
+    ),
+    st.tuples(WORD, LINES).map(lambda t: f".. {t[0]}:: arg\n\n   " + t[1].replace("\n", "\n   ")),
+    SENTENCE.map(lambda s: ".. " + s),
+    st.tuples(st.sampled_from(["- ", "* ", "#. ", "1. "]), LINES).map(
+        lambda t: t[0] + t[1].replace("\n", "\n" + " " * len(t[0]))
+    ),
+    st.just("+---+---+\n| a | b |\n+---+---+"),
+    st.just("=== ===\na   b\n=== ==="),
+    st.just("-------"),
+)
+TEXT_ELEMENTS = st.one_of(LINES, SENTENCE.map(lambda s: "# " + s), st.just("   "))
+
+HTML_ELEMENTS = st.one_of(
+    LINES.map(lambda s: f"<p>{s}</p>"),
+    st.tuples(st.integers(1, 6), TITLE).map(lambda t: f"<h{t[0]}>{t[1]}</h{t[0]}>"),
+    LINES.map(lambda s: f"<pre>\n{s}\n</pre>"),
+    st.tuples(WORD, WORD).map(
+        lambda t: f"<table>\n<tr><td>{t[0]}</td><td>{t[1]}</td></tr>\n</table>"
+    ),
+    st.lists(SENTENCE, min_size=1, max_size=3).map(
+        lambda items: "<ul>\n" + "\n".join(f"<li>{item}</li>" for item in items) + "\n</ul>"
+    ),
+    SENTENCE.map(lambda s: f"<script>\n{s}\n</script>"),
+    LINES,
+)
+# Elements with no line break, to be joined with none: a page minified onto one line.
+MINIFIED_HTML_ELEMENTS = st.one_of(
+    SENTENCE.map(lambda s: f"<p>{s}</p>"),
+    st.lists(SENTENCE, min_size=1, max_size=40).map(lambda s: f"<div>{'<br>'.join(s)}</div>"),
+    st.tuples(st.integers(1, 6), TITLE).map(lambda t: f"<h{t[0]}>{t[1]}</h{t[0]}>"),
+    st.lists(SENTENCE, min_size=1, max_size=3).map(
+        lambda items: "<ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>"
+    ),
+    SENTENCE.map(lambda s: f"<pre>{s}</pre>"),
+    st.tuples(WORD, WORD).map(lambda t: f"<table><tr><td>{t[0]}</td><td>{t[1]}</td></tr></table>"),
+)
+# Pages that may be torn: end tags left out or wrong, furniture never closed, a head left open.
+_MALFORMED_TAGS = [
+    "div", "p", "main", "article", "section", "nav", "aside", "header", "footer", "h1", "h2",
+    "ul", "li", "pre", "table", "tr", "td", "script", "title", "span", "noscript", "template",
+    "style",
+]  # fmt: skip
+# Each word is numbered, so a word lost from a page is told from another one that remains. No page
+# has two words run together, so ``GLUED_WORDS`` (as in ``w1w2``) finds a merge the reader made.
+WORDS_IN_HTML = re.compile(r"w\d+")
+GLUED_WORDS = re.compile(r"\dw\d")
+_HTML_WORD = st.integers(0, 10**6).map(lambda n: f"w{n}")
+# A leaf ends in a space, so no two leaves run together in the page itself.
+_HTML_LEAF = st.one_of(
+    _HTML_WORD.map(lambda w: f"{w} "),
+    st.tuples(_HTML_WORD, _HTML_WORD).map(lambda t: f"{t[0]} &amp; {t[1]} "),
+    st.just("\n"),
+    st.just("<br>"),
+)
+# None closes an element rightly; "" leaves it open; a tag name closes another element instead.
+_HTML_CLOSING = st.one_of(*[st.none()] * 6, *[st.just("")] * 3, st.sampled_from(_MALFORMED_TAGS))
+# The page's furniture is torn more often than the rest, as a reader of it must meet.
+_FURNITURE_TAGS = ["nav", "aside", "header", "footer", "article", "main"]
+
+
+def _torn(tag: str, inner: list[str], closing: str | None) -> str:
+    end = f"</{tag if closing is None else closing}>" if closing != "" else ""
+    return f"<{tag}>{''.join(inner)}{end}"
+
+
+def _torn_element(children: st.SearchStrategy[str]) -> st.SearchStrategy[str]:
+    return st.tuples(
+        st.sampled_from(_MALFORMED_TAGS + _FURNITURE_TAGS * 2),
+        st.lists(children, max_size=3),
+        _HTML_CLOSING,
+    ).map(lambda t: _torn(*t))
+
+
+# A run of pieces where the furniture is opened and often never closed, so what follows lies in it.
+_HTML_PIECE = st.one_of(
+    _HTML_WORD.map(lambda w: f"<p>{w}</p>"),
+    _HTML_WORD.map(lambda w: f"<h1>{w}</h1>"),
+    st.tuples(st.sampled_from(["article", "main", "div"]), _HTML_WORD).map(
+        lambda t: f"<{t[0]}><p>{t[1]}</p></{t[0]}>"
+    ),
+    st.tuples(st.sampled_from(_FURNITURE_TAGS[:4]), _HTML_WORD).map(
+        lambda t: f"<{t[0]}>{t[1]}</{t[0]}>"
+    ),
+    st.sampled_from([*_FURNITURE_TAGS[:4], "article"]).map(lambda t: f"<{t}>"),
+)
+HTML_RUN = st.lists(_HTML_PIECE, max_size=8).map("".join)
+# Furniture opened one inside another and never closed, each holding some text or a root element.
+_HTML_LAYER = st.tuples(
+    st.sampled_from(_FURNITURE_TAGS[:4]),
+    st.sampled_from(["<p>{}</p>", "<article><p>{}</p></article>", "<main><p>{}</p></main>"]),
+    _HTML_WORD,
+).map(lambda t: f"<{t[0]}>{t[1].format(t[2])}")
+_HTML_LAYERS = st.lists(_HTML_LAYER, min_size=2, max_size=4).map("".join)
+# Closed furniture side by side: the whole of a page, of an article or of a main.
+_HTML_NEIGHBOURS = st.tuples(
+    st.lists(
+        st.tuples(st.sampled_from(_FURNITURE_TAGS[:4]), _HTML_WORD).map(
+            lambda t: f"<{t[0]}>{t[1]}</{t[0]}>"
+        ),
+        min_size=2,
+        max_size=4,
+    ).map("".join),
+    st.sampled_from(["{}", "<article>{}</article>", "<main><header>{}</header>w1000001 </main>"]),
+).map(lambda t: t[1].format(t[0]))
+
+# The head a page may start with, closed or not; a holder (noscript, template) may be left open.
+HTML_HEADS = [
+    "",
+    "<head><title>T</title></head>",
+    "<head><meta charset=utf-8><title>T</title>",
+    "<head><title>T</title><noscript><img src=x></noscript></head>",
+    "<head><title>T</title><noscript><img src=x>",
+    "<head><title>T</title><template><div>x</div>",
+    "<head><title>T</title><template><body></body></template></head>",
+    "<head><title>T</title><noscript><body></body></noscript></head>",
+]
+HTML_BODIES = st.one_of(HTML_RUN, _HTML_LAYERS, _HTML_NEIGHBOURS)
+MALFORMED_HTML = st.tuples(
+    st.sampled_from(HTML_HEADS),
+    st.one_of(st.recursive(_HTML_LEAF, _torn_element, max_leaves=12), HTML_BODIES),
+    st.sampled_from(["body", "html", "bare"]),
+).map(
+    lambda t: {
+        "body": f"<html>{t[0]}<body>{t[1]}</body></html>",
+        "html": f"<html>{t[0]}{t[1]}</html>",
+        "bare": t[0] + t[1],
+    }[t[2]]
+)
+PYTHON_ELEMENTS = st.one_of(
+    SENTENCE.map(lambda s: "# " + s),
+    st.lists(SENTENCE, min_size=1, max_size=3).map(lambda s: "# " + "\n# ".join(s)),
+    st.tuples(WORD, LINES).map(
+        lambda t: f'def {t[0]}():\n    """{t[1]}"""\n    # {t[1].splitlines()[0]}\n    return 1'
+    ),
+    st.tuples(WORD, SENTENCE).map(lambda t: f'class {t[0].capitalize()}:\n    """{t[1]}"""'),
+    WORD.map(lambda w: f"{w} = 1  # inline"),
+)

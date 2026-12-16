@@ -9,8 +9,8 @@ git grep -n "def <verb>_" -- src tools tests
 git grep -n "<CONSTANT_NAME>\|<literal value>"
 ```
 
-Reuse what you find, or extend it in place. If the established pattern conflicts with the request, stop
-and say so, with both options, before writing code.
+Reuse what you find, or extend it in place. If the established pattern conflicts with the request, flag
+it and say so, with both options, before writing code; stop only for an ask-first item.
 
 ## The Implementation Decision format
 

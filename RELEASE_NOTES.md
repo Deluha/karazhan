@@ -20,7 +20,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - Guidance for coding agents: `AGENTS.md`, the contract every agent follows, imported by `CLAUDE.md`; for
   Claude Code, a development skill that routes each task to its detail, four agents (implementer, reader,
   reviewer, scribe), hooks that set up cloud sessions and check each edit, path rules, a workflow for
-  changing what a tower stores, and the `/verify`, `/review-diff` and `/guidance-change` commands.
+  changing what a tower stores, one for adding a source and one for adding a parser, and the `/verify`,
+  `/review-diff` and `/guidance-change` commands.
 - Checkers run by `tools/verify.py`: the hard rules no lint rule covers, the guidance's integrity, and docs
   that move with the code (also run in CI against a pull request's base). The pull request template gains
   sections for review, lessons, schema changes, retrieval scores and ask-first items.
@@ -32,6 +33,58 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - The commands `karazhan init`, `status`, `doctor`, `export` and `migrate`, each with `--tower` and `--json`,
   and the Python API `karazhan.Tower` with its results. Exit codes: 0 success, 1 failure, 2 usage error,
   3 the tower needs `karazhan migrate`.
+- Sources: `karazhan source add PATH [--name NAME] [--kind auto|directory|git]`, `source list` and `source
+  remove NAME`, each with `--tower` and `--json`, and `Tower.add_source`, `Tower.sources` and
+  `Tower.remove_source` with `SourceInfo` and `SourceNotFoundError`. A source is a directory or an
+  already cloned git work tree; `auto` picks git at the top of a work tree. Adding a source reads
+  nothing from it; `karazhan sync` does.
+- `karazhan sync [NAME ...] [--dry-run] [--verbose]`, with `--tower` and `--json`, and `Tower.sync` with
+  `SyncReport`, `SourceSync` and `SkippedFile`: the Curator reads each source and keeps documents and
+  passages up to date. Files are told apart by size and modification time, then by content hash, so an
+  unchanged file is not parsed again; a renamed file is re-pointed with its passages, a deleted one is
+  removed, and a passage that did not change keeps its row. Each document is written in its own
+  transaction, so an interrupted sync leaves a consistent tower and resumes. The ignore rules
+  (`.gitignore`, `.karazhanignore`, built-in exclusions) and the parsers (Markdown, plain text,
+  reStructuredText, HTML, Python docstrings and comments) apply, with a reported fallback for text that is
+  not UTF-8. A summary of added, changed, renamed, removed and skipped documents per source, and `--json`
+  with `schema_version`. A file that is too large, unreadable or binary is reported on standard error and
+  skipped, never fatal, and a document already indexed from it stays. A file or folder whose name is not
+  valid UTF-8 is skipped the same way, and so is a folder that can be listed but not searched. A git
+  source whose `.git` is gone is skipped as a whole, not read as the repository around it. A git source
+  that git refuses for any other reason stops the sync with git's own message and exit code 1; the sources
+  before it keep what they synced and the ones after it are not synced. Git runs in the C locale, so its
+  messages are English. A Windows junction is never followed, as a symbolic link is not. `--dry-run`
+  reports what would change and writes nothing. Passages hold at most 300 words, the heading that goes
+  with a block counted, except a fence, table or list item (never cut), a single over-long line of
+  Markdown, text or reStructuredText, or a heading, or a chain of headings, that leaves no room under the
+  cap. The text of HTML and Python is cut at the boundaries of its blocks, and a block that would pass the
+  cap with its heading is cut at word boundaries (at a sentence end where one falls in range); such a
+  passage cites its block's lines, so a minified page, a long docstring, a long comment line or a long
+  run of `<br>` lines gives several passages that may cite the same lines, and a heading of level 1 or 2
+  starts a passage on one line of HTML as on many.
+- HTML: a page with a `<main>` is read from `<main>` only; one without reads every top-level `<article>`,
+  in document order, and leaves out the site's `<header>`, `<footer>`, `<nav>` and `<aside>` between
+  them, with any article inside them; one with neither reads the body. An article's own header and
+  footer are kept, and each is a block of its own, so its text does not run into the text beside it;
+  inside a heading, though, it is part of the heading.
+  A `<nav>`, `<aside>`, `<header>` or `<footer>` that is never closed is read as content, with the
+  elements of its name after it, since the rest of the page is inside it; the page is still read from
+  the `<main>`, `<article>` or body the first reading that has text chose, so a `<main>` or an
+  `<article>` inside it never replaces the text already read (when the root is an `<article>`, the
+  ones inside it are read as well). A `<head>` never closed ends at the first tag that cannot be in a
+  head, not counting those inside its `<noscript>` or `<template>`; a `<body>` inside one does not
+  end it, unless every other reading of the page has no text. A page with no text left, because its
+  `<main>` or `<article>` is empty, is read from its body; failing that, with its header and footer
+  kept; and one whose text is all in its furniture is read with all of it kept, its `<nav>` and
+  `<aside>` last.
+- The built-in exclusions (dependency and build directories, `.env`, key and certificate files) match
+  without regard to case, so `.ENV`, `ID_RSA`, `SERVER.PEM` and `Node_Modules/` are left out on every
+  platform; the rules of a `.gitignore` or `.karazhanignore` file stay case-sensitive.
+- Configuration: `[sync] max_file_size` and `KARAZHAN_MAX_FILE_SIZE` (default 1 MiB).
+- Schema 2 (`0002_document_title.sql`): `documents.title` and `documents.encoding`; `karazhan migrate`
+  upgrades a tower made by an earlier build, after a backup. `status` now counts the documents built by
+  an older parser or chunker as stale, and `meta.fingerprint` records the parsers' versions and the
+  chunker's settings.
 
 ### Changed
 

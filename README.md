@@ -4,9 +4,10 @@ A local-first knowledge library: it indexes the documents you already have into 
 questions with ranked, cited passages, from a command line, a Python API and an MCP server, so that AI coding
 agents can consult your library instead of guessing.
 
-**Status: pre-alpha.** The engineering base and the store are in place; ingestion and search arrive phase
-by phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today
-you can create a tower, look at it, check it, copy it and migrate it; nothing indexes yet.
+**Status: pre-alpha.** The engineering base, the store and ingestion are in place; search arrives phase by
+phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can
+create a tower, look at it, check it, copy it, migrate it, register the folders it will index and sync
+them into passages; nothing searches yet.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -41,6 +42,11 @@ karazhan doctor            # integrity, orphan and meta rows, journal, permissio
                            # (add --verbose to list SQLite's compile options)
 karazhan export notes.db   # one compacted, self-contained copy: the supported way to copy a tower
 karazhan migrate           # bring a tower up to this version and its configuration, after a backup
+karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
+karazhan source list       # the sources, with their document counts and when each was last synced
+karazhan source remove docs  # forget a source and its indexed text; the files are not touched
+karazhan sync              # read the sources and bring the index up to date
+karazhan sync docs --dry-run  # what a sync would do, without writing anything
 ```
 
 Every command takes `--tower DIR` (the directory that holds `.karazhan/`) and `--json` (one JSON document
@@ -53,6 +59,117 @@ from karazhan import Tower
 with Tower.create("notes") as tower:  # or Tower.open(): the same discovery as the command line
     print(tower.status().to_dict())  # the same document as `karazhan status --json`
 ```
+
+### Sources
+
+A source is a place documents come from. `karazhan source add PATH [--name NAME] [--kind KIND]` registers
+a directory: its name is the folder's name unless `--name` says otherwise, and its location is stored as an
+absolute path, so a name and a location are each registered once. The kind is `directory` (every file
+below the folder) or `git` (the tracked files of a git work tree that is already cloned, which needs `git`
+installed); `--kind auto`, the default, picks `git` at the top of a work tree and `directory` anywhere else.
+`source remove NAME` deletes the source's rows, with its documents and passages, from the tower and asks no
+question; it never touches a file on disk. From Python: `Tower.add_source`, `Tower.sources` and
+`Tower.remove_source`, which return `SourceInfo`; an unknown name raises `SourceNotFoundError`.
+
+### Syncing
+
+`karazhan sync [NAME ...] [--dry-run] [--verbose]` reads every source, or the ones named, in name order,
+and brings the tower up to date. A source is scanned for files; each file is skipped, ignored, read as a
+document, or counted as unsupported, as below.
+
+- **Change detection.** A file whose size and modification time match what the tower stored, and that
+  its current parser and chunker built, is not read. Otherwise it is read and hashed (SHA-256): the same
+  hash means the document is unchanged and is not parsed again. A file modified within two seconds of the
+  last sync is always read, as the clock may not tell a second edit apart. A document is parsed again when
+  its parser or the chunker has a new version, which `status` reports as stale.
+- **Renames and deletions.** A new path whose content equals that of a path that left the source is the
+  same document, re-pointed with its passages kept; documents whose path is gone are removed. A file
+  that is skipped is never taken for gone: a document already indexed stays.
+- **Passages.** A document is cut into passages along its headings (about 200 words, 300 at most, the
+  heading that goes with a block counted; a fenced code block, table or list item is never cut), each
+  with its heading path and 1-based line range. A passage of Markdown, plain text or reStructuredText is
+  its source lines, cut between lines, so one line over the cap, with its heading, stays whole, and so
+  does a heading, or a chain of headings, that leaves no room under the cap. The text
+  of HTML and of Python docstrings and comments is extracted, so it is cut at the boundaries of its
+  blocks, and a block that would pass the cap, with its heading, is cut at word boundaries, at a sentence
+  end where one falls in range; every such passage cites the lines of its block, so two passages of one
+  page, one docstring or one long comment line may cite the same lines, as they do when a page is
+  minified onto one line.
+  A passage whose heading path and text are unchanged keeps its row when the document changes, so
+  anything that points at it keeps working.
+- **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
+  leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
+  lock as the other commands that write, and `--dry-run` takes none and writes nothing.
+- **File types.** Markdown (`.md`, `.markdown`), plain text (`.txt`, `.text`), reStructuredText (`.rst`),
+  HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). Of an HTML page,
+  with a `<main>` only `<main>` is read, else every top-level `<article>` (one inside another is read with
+  it), else the body; a page's navigation, aside, header and footer outside the article (with any article
+  inside them), and its scripts, are left out. A `<nav>`, `<aside>`, `<header>` or `<footer>` that is never
+  closed is read as content, with the ones of its name after it, since the rest of the page is inside
+  it; the page is still read from the `<main>`, `<article>` or body the first reading that has text
+  chose, so a `<main>` or an `<article>` inside it never replaces the text already read (when the root
+  is an `<article>`, the ones inside it are read as well). A page with no text left, because its
+  `<main>` or `<article>` is empty, is read from its body; failing that, with its header and footer
+  kept; and one whose text is all in its furniture is read with all of it kept, its navigation and
+  aside last. A `<head>` that is never closed ends at the first tag that cannot be in a head, not
+  counting those inside its `<noscript>` or `<template>`; a `<body>` inside one does not end it, unless
+  every other reading of the page has no text. Any other suffix is counted as unsupported and not
+  indexed.
+  Text is UTF-8 (a byte-order mark is dropped), or UTF-16 when it starts with that mark; failing both it
+  is read as cp1252, then latin-1, and the file is listed as a fallback encoding.
+- **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set it;
+  checked before the file is read), one that cannot be read (the reason is the operating system's) and one
+  with a NUL byte in its first 8 KiB (a binary file; UTF-16 text is told by its byte-order mark) are
+  skipped and reported, never fatal: the sync goes on and exits 0. A document already indexed from a file
+  that is skipped now stays in the tower. A source whose folder is gone or cannot be opened, or a git
+  source that is no longer the top of a work tree, is skipped as a whole: its documents stay and it is not
+  marked as synced. A git source that git refuses for any other reason (a work tree another user owns,
+  say) is not skipped: the sync stops with git's own message, one line on standard error, and exit code 1;
+  the sources before it in that sync keep what they synced and the ones after it are not synced. A folder
+  inside a source that can be listed but not searched is skipped, and so is a file or folder whose name is
+  not valid UTF-8; a folder whose path is not valid UTF-8 cannot be added as a source.
+- **What is left out.** A source honours `.gitignore` at every level of a directory (a git source uses
+  git's tracked files instead) and a `.karazhanignore` file in the same syntax, at every level of both.
+  Some things are never indexed, whatever an ignore file says and whatever the case of their names (`.ENV`
+  and `Node_Modules` too; the rules of your own ignore files still tell cases apart): the directories
+  `.git`, `.hg`, `.svn`, `.karazhan`, `node_modules`, `bower_components`, `vendor`, `__pycache__`,
+  `.venv`, `venv` (and any directory with a `pyvenv.cfg`), `.tox`, `.nox`, `.mypy_cache`,
+  `.pytest_cache`, `.ruff_cache`, `build`, `dist`, `_build`, `target`, `site-packages`, `*.egg-info`,
+  `.next`, `.nuxt`, `htmlcov`, `.idea` and `.vscode`, and the files `.env`, `.env.*`, `*.pem`, `*.key`,
+  `*.p12`, `*.pfx`, `*.crt`, `*.cer`, `*.der`, `*.jks`, `*.keystore`, `*.kdbx`, `id_rsa`, `id_dsa`,
+  `id_ecdsa`, `id_ed25519`, `.netrc` and
+  `.pgpass`. A directory link, or a Windows junction, is never followed, and a file link only when it
+  points inside the source to a file the rules keep; a git source skips tracked links.
+
+The summary has one row per source and a total:
+
+```text
+source    added  changed  renamed  removed  unchanged  skipped  passages  revision
+docs         41        2        1        0        118        2      1204  -
+karazhan     63        0        0        3        210        0      2311  6651d2e (dirty)
+total       104        2        1        3        328        2      3515
+```
+
+`--dry-run` does the same work, reads the same files and reports what would change, passage counts
+included, but writes nothing: no document, no fingerprint, no stamp, and no lock is taken (the report
+says `dry_run`, and a line on standard error says `dry run: nothing was written`).
+
+`revision` is the commit a git source was read at, with `(dirty)` when tracked files differ from it, and
+`-` for a directory. `--verbose` adds, below the table, each source's counts of ignored files,
+unsupported files, symbolic links skipped, fallback encodings and oversized passages (a fence, table
+or list item, one line of Markdown, text or reStructuredText, or a heading, or a chain of headings,
+that leaves no room under the cap, which stays one passage). Each skipped file is one line on standard error,
+`karazhan: skipped docs/dump.md: <why>`, and the exit code stays 0. At a terminal a line on standard error
+shows the progress; piped, or with `--json`, there is none. With no sources `sync` says
+`no sources; add one with "karazhan source add PATH"`.
+
+`--json` prints one document: `schema_version`, `dry_run`, `sources` and `totals`. Each source has `name`,
+`kind`, `revision`, `revision_dirty`, the counts `added`, `changed`, `renamed`, `removed` and
+`unchanged`, `skipped` (a list of `path`, `reason` and `detail`, the reason being `too_large`,
+`unreadable`, `binary` or `symlink_outside`), `ignored`, `unsupported`, `fallback_encoding` (a list of
+paths), `oversized_passages` and `passages`. From Python: `Tower.sync(names=None, *, dry_run=False)`
+returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s; an unknown name raises
+`SourceNotFoundError` before anything is written.
 
 ### Where a tower lives
 
@@ -67,9 +184,10 @@ with `karazhan export`, not with `cp`.
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
-A command that writes (`init`, `migrate`) holds a lock on `.karazhan/write.lock`; a second one
-waits five seconds and then fails with a message. `export` only reads: it takes no lock and copies one
-consistent snapshot, even while another command writes.
+A command that writes (`init`, `migrate`, `source add`, `source remove`, `sync`) holds a lock on
+`.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export` and
+`sync --dry-run` only read and take no lock; `export` copies one consistent snapshot, even while
+another command writes.
 
 A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in
 write-ahead logging (or in a rollback journal where SQLite refuses it) and moves it to a rollback journal
@@ -89,12 +207,13 @@ an explicit `wal` or `delete` fails.
 
 ### Configuration
 
-`.karazhan/config.toml` has one key; an environment variable overrides the file, and an unknown key is an
-error.
+`.karazhan/config.toml` has two keys; an environment variable overrides the file, and an unknown key is
+an error. A value that is not accepted is an error that names the key and the file, or the variable.
 
 | Key | Values | Environment variable | Default |
 |---|---|---|---|
 | `[store] journal_mode` | `auto`, `wal`, `delete` | `KARAZHAN_JOURNAL_MODE` | `auto` |
+| `[sync] max_file_size` | a whole number of bytes above 0 | `KARAZHAN_MAX_FILE_SIZE` | `1048576` (1 MiB) |
 
 `auto` starts a tower in write-ahead logging and moves it to a rollback journal on a detected network
 drive; it does not move it back, so set `journal_mode = "wal"` and run `karazhan migrate` for that. `wal`
@@ -105,7 +224,7 @@ and `delete` set the mode by hand.
 | Code | Meaning |
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
-| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, or a failed `doctor` check |
+| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, or a failed `doctor` check |
 | 2 | Usage error |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command but `migrate` stops with this) |
 

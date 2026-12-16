@@ -121,8 +121,8 @@ Phase 6 on, not first at release.
 |---|---|---|
 | 1 — Foundations: engineering | Merged | [#3](https://github.com/Deluha/karazhan/pull/3) |
 | 2 — Foundations: agent guidance | Merged | [#4](https://github.com/Deluha/karazhan/pull/4) |
-| 3 — Moroes: the store | In review | [#5](https://github.com/Deluha/karazhan/pull/5) |
-| 4 — The Curator: ingestion | Not started | |
+| 3 — Moroes: the store | Merged | [#5](https://github.com/Deluha/karazhan/pull/5) |
+| 4 — The Curator: ingestion | In review | [#6](https://github.com/Deluha/karazhan/pull/6) |
 | 5 — Maiden of Virtue: hygiene | Not started | |
 | 6 — Attumen: lexical search | Not started | |
 | 7 — Chess Event: evaluation | Not started | |
@@ -365,6 +365,79 @@ Confirmed at sign-off (owner, 2026-12-16):
 Sign-off: the source and parser protocols, the file types and size limit, the built-in exclusion list, the
 unit of the chunk size target (it must fit the embedding model's input limit chosen in Phase 8, so it is
 provisional until then), the overlap, the passage identity across syncs, the `sync` summary layout.
+
+Confirmed at sign-off (owner, 2026-12-16):
+
+- No new dependency. Modules `_sources.py` (protocol, `SOURCES` registry, directory and git sources),
+  `_ignore.py`, `_parsers/` (`PARSERS` registry, one module per parser), `_chunker.py`, `_curator.py` (the
+  sync flow); SQL stays in `_moroes.py`.
+- A source scans its root into files (relative POSIX path, size, modification time) after the ignore
+  rules; a git source lists `git ls-files`, reads them from the working tree, and records `HEAD` and a
+  dirty flag (`git status --porcelain --untracked-files=no`). `--kind auto` picks git at a worktree root.
+- A parser returns a title and a flat list of blocks (kind, 1-based inclusive line range, text, heading
+  path, level). Markdown, plain text and reStructuredText passages are their source lines verbatim; HTML and
+  Python passages are the extracted text and cite their blocks' lines; for the three verbatim parsers,
+  re-parsing a passage's line range reproduces its text. Parsers:
+  markdown (`.md`, `.markdown`), text (`.txt`, `.text`), rst (`.rst`), html (`.html`, `.htm`), python
+  (`.py`, `.pyi`), all on the standard library. Other suffixes are counted, not indexed.
+- UTF-8 (byte-order mark removed), UTF-16 by its byte-order mark, then cp1252 and latin-1 as a reported
+  fallback. A NUL byte in the first 8 KiB skips the file as binary. Size limit 1 MiB, set by
+  `[sync] max_file_size` (bytes) or `KARAZHAN_MAX_FILE_SIZE`, no flag.
+- Ignore rules: `.gitignore` at every level of a directory source (a git source uses git's tracked set),
+  `.karazhanignore` at every level for both, a standard-library matcher tested against `git check-ignore`.
+  Built-in exclusions, never re-included: the directories `.git`, `.hg`, `.svn`, `.karazhan`,
+  `node_modules`, `bower_components`, `vendor`, `__pycache__`, `.venv`, `venv` and any directory holding
+  `pyvenv.cfg`, `.tox`, `.nox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `build`, `dist`, `_build`,
+  `target`, `site-packages`, `*.egg-info`, `.next`, `.nuxt`, `htmlcov`, `.idea`, `.vscode`; the files
+  `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.crt`, `*.cer`, `*.der`, `*.jks`, `*.keystore`,
+  `*.kdbx`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.netrc`, `.pgpass`. Directory links are never
+  followed; a file link only when it resolves inside the source root; a git source skips tracked links.
+- Chunking in whitespace-separated words, provisional until Phase 8: target 200, cap 300, overlap up to 40
+  words of whole trailing lines when a section is split. A passage never crosses a level 1 or 2 heading;
+  smaller sections merge up to the target; a heading stays with the block after it; the heading path is
+  the common prefix of the passage's blocks. A fence, table or list item over the cap is one oversized
+  passage, counted. The fingerprint's `chunker` holds version, unit, target, max and overlap; `parsers`
+  holds each parser's version.
+- Identity: a document is `(source_id, path)`; size and modification time unchanged with current versions
+  means not read; an equal content hash means not re-parsed; a removed path with the content hash of a new
+  one in the same source is re-pointed. A passage is matched by `sha256(heading_path JSON + "\n" + text)`
+  and keeps its row id. One transaction per document, then one for removals and the source's revision.
+- Migration `0002_document_title.sql` adds `documents.title` (text, default `''`) and
+  `documents.encoding` (text, default `'utf-8'`).
+- Commands `karazhan source add PATH [--name] [--kind auto|directory|git]`, `source list`, `source remove
+  NAME` (index rows only, no prompt), `karazhan sync [NAME ...] [--dry-run] [--verbose]`, each with
+  `--tower` and `--json`; progress on standard error at a terminal only. Python API `Tower.add_source`,
+  `Tower.sources`, `Tower.remove_source`, `Tower.sync`; `SourceInfo`, `SyncReport`, `SourceSync`,
+  `SkippedFile`, `SourceNotFoundError`. The `sync` table (source, added, changed, renamed, removed,
+  unchanged, skipped, passages, revision, and a total row) on standard output, each skipped file as one
+  line on standard error, exit 0 with skips; `--json` with `schema_version`, per source the counts,
+  `skipped` (`path`, `reason`: `too_large`, `unreadable`, `binary`, `symlink_outside`; `detail`),
+  `ignored`, `fallback_encoding`, `oversized_passages`, and `totals`.
+- During implementation (owner, 2026-12-16): the public details filled in stand: `SourceInfo` and the
+  JSON of `source add`, `list` and `remove` (`location`, `documents`, `passages`, `added_at`, `synced_at`,
+  `revision`, `revision_dirty`; `list` as `sources`), the `source` output lines, the `SyncReport` total
+  properties and `SourceSync.to_dict`, the `sync` JSON's `dry_run`, per-source `name`, `kind`,
+  `revision_dirty`, `unsupported` and `passages`, the skip lines and their details (sizes as `size_text`
+  renders them, e.g. `1.0 MiB`), the `--verbose` line, `karazhan: dry run: nothing was written`, the
+  no-sources message, the `max_file_size` errors, the progress line, and the skip detail `grew past the
+  1.0 MiB limit since it was scanned`. Also confirmed: the module-map rows of `_sources.py`, `_ignore.py`,
+  `_parsers/`, `_chunker.py` and `_curator.py`, the `registry` row of `checkers.md`,
+  `workflows/adding-a-source.md` and `workflows/adding-a-parser.md` as drafted, and the two wording fixes
+  the routing evals asked for (`AGENTS.md` principle 1, the `recipes.md` row of the skill), with the
+  evals `route-new-parser` and `route-new-source-kind`.
+- After the second phase review (owner, 2026-12-16): extracted text (HTML, Python) is cut at block
+  boundaries, and a block still over the cap at word boundaries, each piece citing its block's lines, so
+  such passages may cite the same lines; with no `<main>`, every top-level `<article>` is read; the
+  built-in exclusions ignore case, the rules of ignore files do not. The messages filled in during the
+  fixes stand as a group: the `source add` errors, `no source named …`, `cannot read the ignore file …`,
+  the two git failure lines, `skipped[].path` as `""` for a whole source, the skip details `the file name
+  is not valid UTF-8`, the operating system's reason for a folder that cannot be searched and `no longer
+  the top of a git work tree`, and the Python parser's two warnings.
+- At the pull request's review (owner, 2026-12-16): *Grep before coding* in the skill's `recipes.md` says
+  to flag a conflicting pattern and stop only for an ask-first item, matching `AGENTS.md` principle 1. When
+  a page tears its chrome, the root of the first reading that has text stands, so a torn menu after a
+  skip link is indexed with the post rather than the post lost. A malformed-markup case found after this
+  phase's last review goes to the known limitations in the pull request, not to another review round.
 
 ### Phase 5 — Maiden of Virtue: hygiene
 

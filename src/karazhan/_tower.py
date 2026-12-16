@@ -4,19 +4,22 @@ import os
 import stat
 import sys
 import tomllib
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from karazhan import _moroes
+from karazhan import _curator, _moroes, _sources
+from karazhan._curator import SourceSync
 from karazhan._errors import (
     ConfigError,
     KarazhanError,
     TowerExistsError,
     TowerNotFoundError,
+    is_utf8,
+    printable,
     reason,
 )
 
@@ -27,18 +30,24 @@ TOWER_ENV = "KARAZHAN_TOWER"
 JOURNAL_MODE_ENV = "KARAZHAN_JOURNAL_MODE"
 JOURNAL_MODES = ("auto", "wal", "delete")
 DEFAULT_JOURNAL_MODE = "auto"
+MAX_FILE_SIZE_ENV = "KARAZHAN_MAX_FILE_SIZE"
+DEFAULT_MAX_FILE_SIZE = 1024**2
 
 GITIGNORE = """\
 # A tower holds the text of the files it indexes, which can be private: never commit it.
 *
 """
 
-CONFIG_TEMPLATE = """\
+CONFIG_TEMPLATE = f"""\
 # Karazhan tower configuration. An environment variable or a flag overrides a key set here.
 [store]
 # "auto" starts in write-ahead logging and moves to a rollback journal on a network drive, not back.
 # Set "wal" or "delete" by hand; "karazhan migrate" applies a change.
 journal_mode = "auto"
+
+[sync]
+# The largest file, in bytes, that a sync reads; a larger one is skipped and reported.
+max_file_size = {DEFAULT_MAX_FILE_SIZE}
 """
 
 
@@ -149,30 +158,59 @@ class Config:
     """The settings of a tower, after the flag, the environment, the file and the defaults."""
 
     journal_mode: str
+    max_file_size: int = DEFAULT_MAX_FILE_SIZE
 
 
-def _read_file(layout: Layout) -> str | None:
-    """The ``journal_mode`` the file sets, None when it sets none; an unknown key is an error."""
+@dataclass(frozen=True)
+class _FileSettings:
+    """What ``config.toml`` sets: None for a key it leaves out."""
+
+    journal_mode: str | None = None
+    max_file_size: int | None = None
+
+
+def _table(
+    document: Mapping[str, object], name: str, keys: tuple[str, ...], config: Path
+) -> dict[str, object]:
+    """The table ``name`` of the file; a key not among ``keys`` is an error."""
+    table = document.get(name, {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"{config}: {name!r} must be a table")
+    for key in table:
+        if key not in keys:
+            raise ConfigError(f"unknown configuration key '{name}.{key}' in {config}")
+    return table
+
+
+def _read_file(layout: Layout) -> _FileSettings:
+    """The settings the file makes; an unknown key is an error."""
     try:
         text = layout.config.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return None
+        return _FileSettings()
     except (OSError, UnicodeDecodeError) as error:
         raise ConfigError(f"cannot read {layout.config}: {error}") from error
     try:
         document = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"{layout.config} is not valid TOML: {error}") from error
-    unknown = [key for key in document if key != "store"]
-    store = document.get("store", {})
-    if not isinstance(store, dict):
-        raise ConfigError(f"{layout.config}: 'store' must be a table")
-    unknown += [f"store.{key}" for key in store if key != "journal_mode"]
-    if unknown:
-        raise ConfigError(f"unknown configuration key {unknown[0]!r} in {layout.config}")
-    if "journal_mode" not in store:
-        return None
-    return _journal_mode(store["journal_mode"], f"journal_mode in {layout.config}")
+    for key in document:
+        if key not in ("store", "sync"):
+            raise ConfigError(f"unknown configuration key {key!r} in {layout.config}")
+    store = _table(document, "store", ("journal_mode",), layout.config)
+    sync = _table(document, "sync", ("max_file_size",), layout.config)
+    return _FileSettings(
+        journal_mode=(
+            _journal_mode(store["journal_mode"], f"journal_mode in {layout.config}")
+            if "journal_mode" in store
+            else None
+        ),
+        max_file_size=(
+            _max_file_size(sync["max_file_size"], f"max_file_size in {layout.config}")
+            if "max_file_size" in sync
+            else None
+        ),
+    )
 
 
 def _journal_mode(value: object, where: str) -> str:
@@ -182,17 +220,35 @@ def _journal_mode(value: object, where: str) -> str:
     return str(value)
 
 
+def _max_file_size(value: object, where: str) -> int:
+    """A whole number of bytes above 0, from the file (an integer) or the environment (digits)."""
+    number = int(value) if isinstance(value, str) and value.isascii() and value.isdigit() else value
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        raise ConfigError(f"{where} is {value!r}; use a whole number of bytes above 0")
+    return number
+
+
 def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
     """Read the configuration: the environment overrides the file, the file the defaults.
 
-    Phase 3 has one key and, as decided at its sign-off, no flag for it; a flag would come first.
+    The keys have no flag, as decided at the sign-offs of Phases 3 and 4; a flag would come first.
     """
     # Read the file first: a bad file is an error whatever the environment says.
     from_file = _read_file(layout)
-    from_environment = environ.get(JOURNAL_MODE_ENV)
-    if from_environment:
-        return Config(journal_mode=_journal_mode(from_environment, JOURNAL_MODE_ENV))
-    return Config(journal_mode=from_file or DEFAULT_JOURNAL_MODE)
+    journal_mode = environ.get(JOURNAL_MODE_ENV)
+    max_file_size = environ.get(MAX_FILE_SIZE_ENV)
+    return Config(
+        journal_mode=(
+            _journal_mode(journal_mode, JOURNAL_MODE_ENV)
+            if journal_mode
+            else from_file.journal_mode or DEFAULT_JOURNAL_MODE
+        ),
+        max_file_size=(
+            _max_file_size(max_file_size, MAX_FILE_SIZE_ENV)
+            if max_file_size
+            else from_file.max_file_size or DEFAULT_MAX_FILE_SIZE
+        ),
+    )
 
 
 JSON_SCHEMA_VERSION = 1  # of the --json documents and the to_dict() of every result
@@ -309,6 +365,115 @@ class MigrateResult:
                 else {"from": self.journal_switch[0], "to": self.journal_switch[1]}
             ),
         }
+
+
+@dataclass(frozen=True)
+class SourceInfo:
+    """A source registered in a tower, with what it holds; ``to_dict()`` is its ``--json`` document.
+
+    ``revision`` and ``revision_dirty`` are what the last sync read from a git source, None before
+    one and for a directory.
+    """
+
+    name: str
+    kind: str
+    location: Path
+    documents: int
+    passages: int
+    added_at: str
+    synced_at: str | None
+    revision: str | None
+    revision_dirty: bool | None
+
+    def _fields(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "location": str(self.location),
+            "documents": self.documents,
+            "passages": self.passages,
+            "added_at": self.added_at,
+            "synced_at": self.synced_at,
+            "revision": self.revision,
+            "revision_dirty": self.revision_dirty,
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {"schema_version": JSON_SCHEMA_VERSION, **self._fields()}
+
+
+@dataclass(frozen=True)
+class SyncReport:
+    """What ``sync`` did, source by source; ``to_dict()`` is its ``--json`` document.
+
+    The totals add up the sources; ``skipped`` counts files. A dry run reports what a sync would do.
+    """
+
+    dry_run: bool
+    sources: tuple[SourceSync, ...]
+
+    @property
+    def added(self) -> int:
+        return sum(source.added for source in self.sources)
+
+    @property
+    def changed(self) -> int:
+        return sum(source.changed for source in self.sources)
+
+    @property
+    def renamed(self) -> int:
+        return sum(source.renamed for source in self.sources)
+
+    @property
+    def removed(self) -> int:
+        return sum(source.removed for source in self.sources)
+
+    @property
+    def unchanged(self) -> int:
+        return sum(source.unchanged for source in self.sources)
+
+    @property
+    def skipped(self) -> int:
+        return sum(len(source.skipped) for source in self.sources)
+
+    @property
+    def passages(self) -> int:
+        return sum(source.passages for source in self.sources)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "dry_run": self.dry_run,
+            "sources": [source.to_dict() for source in self.sources],
+            "totals": {
+                "added": self.added,
+                "changed": self.changed,
+                "renamed": self.renamed,
+                "removed": self.removed,
+                "unchanged": self.unchanged,
+                "skipped": self.skipped,
+                "passages": self.passages,
+            },
+        }
+
+
+def sources_to_dict(sources: list[SourceInfo]) -> dict[str, object]:
+    """The ``--json`` document of ``source list``: the sources, each without its own version."""
+    return {"schema_version": JSON_SCHEMA_VERSION, "sources": [s._fields() for s in sources]}
+
+
+def _source_info(row: _moroes.SourceRow) -> SourceInfo:
+    return SourceInfo(
+        name=row.name,
+        kind=row.kind,
+        location=Path(row.location),
+        documents=row.documents,
+        passages=row.passages,
+        added_at=row.added_at,
+        synced_at=row.synced_at,
+        revision=row.revision,
+        revision_dirty=row.revision_dirty,
+    )
 
 
 def _orphans_check(connection: _moroes.Connection) -> DoctorCheck:
@@ -439,7 +604,7 @@ class Tower:
                 documents=documents,
                 passages=passages,
                 fingerprint=_moroes.read_fingerprint(connection, self._layout),
-                stale_documents=_moroes.stale_documents(connection),
+                stale_documents=_curator.stale_documents(connection),
             )
 
     def doctor(self) -> DoctorReport:
@@ -509,3 +674,76 @@ class Tower:
             return MigrateResult(
                 database, moved.from_version, moved.to_version, moved.backup, switch
             )
+
+    def sources(self) -> list[SourceInfo]:
+        """The registered sources, by name, with the documents and passages each holds."""
+        with self._working("read") as connection:
+            return [_source_info(row) for row in _moroes.list_sources(connection)]
+
+    def add_source(
+        self, path: PathLike, *, name: str | None = None, kind: str = _sources.AUTO
+    ) -> SourceInfo:
+        """Register the directory ``path`` as a source; nothing is read from it until a sync.
+
+        ``name`` defaults to the folder's name. ``kind`` is ``"auto"``, which picks the first
+        registered kind that fits the folder (a git work tree is a ``"git"`` source), or a kind.
+        A name or a location already registered is an error.
+        """
+        with self._working("write") as connection:
+            root = Path(path).resolve()
+            if not root.exists():
+                raise KarazhanError(f"{root} does not exist")
+            if not root.is_dir():
+                raise KarazhanError(f"{root} is not a directory")
+            if not is_utf8(str(root)):
+                shown = printable(str(root))
+                raise KarazhanError(
+                    f"{shown} is not a valid UTF-8 path; rename it to add it as a source"
+                )
+            name = root.name if name is None else name
+            if not name:
+                raise KarazhanError("a source needs a name; give one with --name")
+            if kind == _sources.AUTO:
+                kind = _sources.detect_kind(root)
+            elif kind not in _sources.SOURCES:
+                known = ", ".join([_sources.AUTO, *sorted(_sources.SOURCES)])
+                raise KarazhanError(f"unknown source kind {kind!r}; use one of {known}")
+            elif not _sources.SOURCES[kind].detect(root):
+                needs = _sources.SOURCES[kind].needs
+                raise KarazhanError(f"{root} is not {needs}; use --kind auto to pick one that fits")
+            with _moroes.write_session(self._layout, connection, self._config.journal_mode):
+                return _source_info(_moroes.add_source(connection, name, kind, root))
+
+    def remove_source(self, name: str) -> SourceInfo:
+        """Remove the source and the documents and passages it holds; files on disk are not touched.
+
+        Raises ``SourceNotFoundError`` for a name that is not registered. The result says what the
+        source held.
+        """
+        with (
+            self._working("write") as connection,
+            _moroes.write_session(self._layout, connection, self._config.journal_mode),
+        ):
+            return _source_info(_moroes.remove_source(connection, name))
+
+    def sync(self, names: Sequence[str] | None = None, *, dry_run: bool = False) -> SyncReport:
+        """Bring the index up to date with the sources: all of them, or the ones ``names`` give.
+
+        Each document is written in a transaction of its own, so an interrupted sync leaves a
+        consistent tower and the next one resumes. A file that cannot be indexed is skipped and
+        reported, never fatal. An unknown name raises ``SourceNotFoundError`` before anything is
+        written. With ``dry_run`` the report says what would happen and the tower is not written
+        to: no lock is taken.
+        """
+        limit = self._config.max_file_size
+        with self._working("sync") as connection:
+            if dry_run:
+                found = _curator.sync(
+                    connection, self._layout, names, dry_run=True, max_file_size=limit
+                )
+            else:
+                with _moroes.write_session(self._layout, connection, self._config.journal_mode):
+                    found = _curator.sync(
+                        connection, self._layout, names, dry_run=False, max_file_size=limit
+                    )
+            return SyncReport(dry_run, tuple(found))
