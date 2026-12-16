@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 import click
 
 from karazhan import (
+    CreateResult,
     DoctorReport,
     ExportResult,
     KarazhanError,
@@ -20,7 +21,6 @@ from karazhan import (
     TowerNeedsMigrationError,
     __version__,
 )
-from karazhan._tower import CreateResult
 
 EXIT_FAILURE = 1
 EXIT_NEEDS_MIGRATION = 3

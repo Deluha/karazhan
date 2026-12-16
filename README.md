@@ -38,8 +38,9 @@ pip install .
 karazhan init              # create a tower in the current directory
 karazhan status            # what it holds: counts, size, how it was built, what is stale
 karazhan doctor            # integrity, orphan and meta rows, journal, permissions and location checks
+                           # (add --verbose to list SQLite's compile options)
 karazhan export notes.db   # one compacted, self-contained copy: the supported way to copy a tower
-karazhan migrate           # bring a tower of an older version up, after a backup
+karazhan migrate           # bring a tower up to this version and its configuration, after a backup
 ```
 
 Every command takes `--tower DIR` (the directory that holds `.karazhan/`) and `--json` (one JSON document

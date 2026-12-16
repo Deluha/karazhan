@@ -14,6 +14,7 @@ import pytest
 
 import karazhan
 from karazhan import (
+    CreateResult,
     DoctorCheck,
     DoctorReport,
     ExportResult,
@@ -30,7 +31,6 @@ from karazhan._errors import ConfigError, TowerExistsError
 from karazhan._tower import (
     CONFIG_TEMPLATE,
     GITIGNORE,
-    CreateResult,
     Layout,
     create_layout,
     find_layout,
@@ -266,6 +266,7 @@ def checks_of(report: DoctorReport) -> dict[str, str]:
 
 def test_the_public_names_are_the_ones_the_facade_lists() -> None:
     assert set(karazhan.__all__) == {
+        "CreateResult",
         "DoctorCheck",
         "DoctorReport",
         "ExportResult",
