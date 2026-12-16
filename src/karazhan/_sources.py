@@ -18,7 +18,8 @@ UNREADABLE = "unreadable"
 TOO_LARGE = "too_large"
 BINARY = "binary"
 NOT_A_TOP = "no longer the top of a git work tree"
-_NOT_A_REPOSITORY = b"not a git repository"  # what git says in a folder that is in none
+# What git says in a folder that is in none; ``_git`` runs git in the C locale, so in English.
+_NOT_A_REPOSITORY = b"not a git repository"
 NOT_UTF8 = "the file name is not valid UTF-8"  # SQLite cannot store such a path
 GIT_LINK_MODE = b"120000"  # a tracked symbolic link, in the index
 GIT_SUBMODULE_MODE = b"160000"  # a tracked commit of another repository: a directory on disk
@@ -237,10 +238,13 @@ def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
     """Run git in ``root`` with a fixed argument list and no shell.
 
     ``--no-optional-locks`` keeps ``git status`` from refreshing the index: a source is only read.
+    ``LC_ALL=C`` keeps git's messages in English, which ``_toplevel`` matches (gettext ignores
+    ``LANGUAGE`` in the C locale); it changes no path, as git does not re-encode them.
     """
     return subprocess.run(  # noqa: S603
         ["git", "--no-optional-locks", "-c", "core.quotepath=off", *arguments],  # noqa: S607
         cwd=root,
+        env={**os.environ, "LC_ALL": "C"},
         capture_output=True,
         check=False,
     )
@@ -258,7 +262,7 @@ def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def _failed(root: Path, done: subprocess.CompletedProcess[bytes]) -> KarazhanError:
-    lines = os.fsdecode(done.stderr).strip().splitlines()
+    lines = [line.strip() for line in os.fsdecode(done.stderr).splitlines() if line.strip()]
     return KarazhanError(f"git failed in the source {root}: {lines[-1] if lines else 'no message'}")
 
 

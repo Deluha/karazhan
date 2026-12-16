@@ -835,9 +835,34 @@ def test_a_git_failure_other_than_no_repository_is_git_s_own_error_not_a_skip(
 
     assert str(caught.value) == (
         f"git failed in the source {repo.resolve()}:"
-        f" \tgit config --global --add safe.directory {repo}"
+        f" git config --global --add safe.directory {repo}"
     )
     assert "\n" not in str(caught.value)
+
+
+@pytest.mark.parametrize("call", ["detect", "scan"])
+def test_git_runs_in_the_c_locale_so_its_messages_can_be_matched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    repo = repository(tmp_path).resolve()
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setenv("KARAZHAN_TEST_KEPT", "yes")
+    run = subprocess.run
+    seen: list[dict[str, str]] = []
+
+    def spy(*arguments: Any, **keywords: Any) -> Any:
+        seen.append(keywords["env"])
+        return run(*arguments, **keywords)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+
+    if call == "detect":
+        assert GitSource.detect(repo)
+    else:
+        git_scan(repo)
+
+    assert seen
+    assert all(env["LC_ALL"] == "C" and env["KARAZHAN_TEST_KEPT"] == "yes" for env in seen)
 
 
 def test_a_git_scan_of_a_folder_inside_another_repository_is_skipped_not_read_as_it(

@@ -108,15 +108,17 @@ document, or counted as unsupported, as below.
   never closed or holds all its text, is read with them kept. Any other suffix is counted as unsupported
   and not indexed. Text is UTF-8 (a byte-order mark is dropped), or UTF-16 when it starts with that mark;
   failing both it is read as cp1252, then latin-1, and the file is listed as a fallback encoding.
-- **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set
-  it; checked before the file is read), one that cannot be read (the reason is the operating system's)
-  and one with a NUL byte in its first 8 KiB (a binary file; UTF-16 text is told by its byte-order mark)
-  are skipped and reported, never fatal: the sync goes on and exits 0. A document already indexed from
-  a file that is skipped now stays in the tower. A source whose folder is gone or cannot be opened, or
-  a git source that is no longer the top of a work tree, is skipped as a whole: its documents stay and it
-  is not marked as synced. A folder inside a source that can be listed but not searched is skipped, and
-  so is a file or folder whose name is not valid UTF-8; a folder whose path is not valid UTF-8 cannot be
-  added as a source.
+- **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set it;
+  checked before the file is read), one that cannot be read (the reason is the operating system's) and one
+  with a NUL byte in its first 8 KiB (a binary file; UTF-16 text is told by its byte-order mark) are
+  skipped and reported, never fatal: the sync goes on and exits 0. A document already indexed from a file
+  that is skipped now stays in the tower. A source whose folder is gone or cannot be opened, or a git
+  source that is no longer the top of a work tree, is skipped as a whole: its documents stay and it is not
+  marked as synced. A git source that git refuses for any other reason (a work tree another user owns,
+  say) is not skipped: the sync stops with git's own message, one line on standard error, and exit code 1;
+  the sources before it in that sync keep what they synced and the ones after it are not synced. A folder
+  inside a source that can be listed but not searched is skipped, and so is a file or folder whose name is
+  not valid UTF-8; a folder whose path is not valid UTF-8 cannot be added as a source.
 - **What is left out.** A source honours `.gitignore` at every level of a directory (a git source uses
   git's tracked files instead) and a `.karazhanignore` file in the same syntax, at every level of both.
   Some things are never indexed, whatever an ignore file says and whatever the case of their names (`.ENV`
