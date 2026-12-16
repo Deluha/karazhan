@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from karazhan import _moroes
+from karazhan._errors import reason
 from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
 
@@ -40,6 +41,19 @@ def refuse_stat(monkeypatch: pytest.MonkeyPatch, name: str, *, lstat: bool = Fal
         return real(path, *arguments, **keywords)
 
     monkeypatch.setattr(os, function, refuse)
+
+
+def reason_for_missing(path: Path) -> str:
+    """The operating system's own words for a folder that is not there, as the engine reports them.
+
+    They differ by system ("No such file or directory" on Linux and macOS, "The system cannot find
+    the path specified" on Windows), so a test asks the system rather than spell one out.
+    """
+    try:
+        os.scandir(path).close()
+    except OSError as error:
+        return reason(error)
+    raise AssertionError(f"{path} exists")
 
 
 def make_undecodable(parent: Path, name: bytes, *, directory: bool = False) -> None:

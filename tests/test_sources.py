@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import sqlite3  # noqa: TID251 - plants documents and passages, which only a sync will write
 import subprocess
 import sys
@@ -28,7 +27,7 @@ from karazhan._sources import (
     detect_kind,
 )
 from karazhan._tower import sources_to_dict
-from tests._git import commit, git
+from tests._git import commit, git, remove_git_folder, write_files
 from tests._towers import RUNNING_AS_ROOT, make_undecodable, refuse_stat
 
 
@@ -312,13 +311,6 @@ def test_a_source_survives_closing_the_tower(
 # Scanning: what a source offers once the ignore rules have had their say.
 
 
-def write(root: Path, files: dict[str, str]) -> None:
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-
 def link(path: Path, target: Path, *, directory: bool = False) -> None:
     try:
         path.symlink_to(target, target_is_directory=directory)
@@ -333,7 +325,9 @@ def paths_of(scan_files: tuple[SourceFile, ...]) -> list[str]:
 def test_a_directory_scan_offers_its_files_in_path_order_with_their_size_and_time(
     tmp_path: Path,
 ) -> None:
-    write(tmp_path, {"z.md": "# Z\n", "a.md": "# A\n", "sub/deeper/c.txt": "abc", "sub/b.md": "b"})
+    write_files(
+        tmp_path, {"z.md": "# Z\n", "a.md": "# A\n", "sub/deeper/c.txt": "abc", "sub/b.md": "b"}
+    )
 
     scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
 
@@ -348,7 +342,7 @@ def test_a_directory_scan_offers_its_files_in_path_order_with_their_size_and_tim
 
 
 def test_a_directory_scan_leaves_out_what_the_ignore_rules_name(tmp_path: Path) -> None:
-    write(
+    write_files(
         tmp_path,
         {
             "kept.md": "",
@@ -389,7 +383,7 @@ def test_an_empty_directory_scans_to_nothing(tmp_path: Path) -> None:
 def test_a_scan_does_not_walk_below_an_excluded_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(tmp_path, {"build/a/b/c.md": "", "ok.md": ""})
+    write_files(tmp_path, {"build/a/b/c.md": "", "ok.md": ""})
     listed: list[str] = []
     real_scandir = os.scandir
 
@@ -406,7 +400,7 @@ def test_a_scan_does_not_walk_below_an_excluded_directory(
 
 
 def test_a_name_that_is_not_utf8_is_skipped_once_and_never_walked(tmp_path: Path) -> None:
-    write(tmp_path, {"ok.md": ""})
+    write_files(tmp_path, {"ok.md": ""})
     make_undecodable(tmp_path, b"bad\xff.md")
     make_undecodable(tmp_path, b"dir\xff", directory=True)
     make_undecodable(tmp_path / os.fsdecode(b"dir\xff"), b"inner.md")
@@ -421,7 +415,7 @@ def test_a_name_that_is_not_utf8_is_skipped_once_and_never_walked(tmp_path: Path
 
 
 def test_a_name_that_is_not_utf8_but_is_ignored_is_ignored_not_skipped(tmp_path: Path) -> None:
-    write(tmp_path, {".gitignore": "*.tmp\n", "ok.md": ""})
+    write_files(tmp_path, {".gitignore": "*.tmp\n", "ok.md": ""})
     make_undecodable(tmp_path, b"bad\xff.tmp")
 
     scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
@@ -436,7 +430,7 @@ def test_a_name_that_is_not_utf8_but_is_ignored_is_ignored_not_skipped(tmp_path:
 def test_a_directory_that_cannot_be_listed_is_skipped_not_fatal(tmp_path: Path) -> None:
     if os.name == "nt" or RUNNING_AS_ROOT:
         pytest.skip("needs a permission bit that stops this user")
-    write(tmp_path, {"locked/a.md": "", "ok.md": ""})
+    write_files(tmp_path, {"locked/a.md": "", "ok.md": ""})
     (tmp_path / "locked").chmod(0o000)
 
     try:
@@ -452,7 +446,7 @@ def test_a_directory_that_cannot_be_listed_is_skipped_not_fatal(tmp_path: Path) 
 def test_a_folder_that_cannot_be_examined_for_a_virtual_environment_mark_does_not_abort_the_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(tmp_path, {"locked/a.md": "", "ok.md": ""})
+    write_files(tmp_path, {"locked/a.md": "", "ok.md": ""})
     refuse_stat(monkeypatch, "pyvenv.cfg")  # Path.is_file raised on this on Python 3.11 to 3.13
 
     scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
@@ -463,7 +457,7 @@ def test_a_folder_that_cannot_be_examined_for_a_virtual_environment_mark_does_no
 def test_a_folder_that_can_be_listed_but_not_searched_is_skipped_not_fatal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(tmp_path, {"locked/a.md": "", "ok.md": ""})
+    write_files(tmp_path, {"locked/a.md": "", "ok.md": ""})
     refuse_stat(monkeypatch, "locked/.gitignore", lstat=True)  # mode r--: no search bit
     refuse_stat(monkeypatch, "locked/.karazhanignore", lstat=True)
 
@@ -476,7 +470,7 @@ def test_a_folder_that_can_be_listed_but_not_searched_is_skipped_not_fatal(
 def test_a_link_to_a_file_that_cannot_be_examined_is_skipped_as_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(tmp_path, {"locked/a.md": "", "ok.md": ""})
+    write_files(tmp_path, {"locked/a.md": "", "ok.md": ""})
     link(tmp_path / "via.md", tmp_path / "locked" / "a.md")
     refuse_stat(monkeypatch, "via.md")  # as when "locked" has no search bit for this user
 
@@ -490,8 +484,8 @@ def test_a_file_link_inside_the_source_is_followed_and_one_that_leaves_it_is_ski
     tmp_path: Path,
 ) -> None:
     root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
-    write(root, {"real.md": "# Real\n"})
-    write(elsewhere, {"secret.md": "# Secret\n"})
+    write_files(root, {"real.md": "# Real\n"})
+    write_files(elsewhere, {"secret.md": "# Secret\n"})
     link(root / "inside.md", root / "real.md")
     link(root / "outside.md", elsewhere / "secret.md")
 
@@ -507,7 +501,7 @@ def test_a_file_link_inside_the_source_is_followed_and_one_that_leaves_it_is_ski
 
 
 def test_a_file_link_to_something_the_rules_exclude_is_ignored_not_indexed(tmp_path: Path) -> None:
-    write(
+    write_files(
         tmp_path,
         {
             ".gitignore": "drafts/\n*.tmp\n",
@@ -542,7 +536,9 @@ def test_a_file_link_to_something_the_rules_exclude_is_ignored_not_indexed(tmp_p
 def test_a_file_link_to_a_target_the_built_in_rules_exclude_by_another_case_is_ignored(
     tmp_path: Path,
 ) -> None:
-    write(tmp_path, {".ENV": "KEY=1", "Node_Modules/x.md": "# Dependency\n", "real.md": "# Real\n"})
+    write_files(
+        tmp_path, {".ENV": "KEY=1", "Node_Modules/x.md": "# Dependency\n", "real.md": "# Real\n"}
+    )
     link(tmp_path / "settings.txt", tmp_path / ".ENV")
     link(tmp_path / "dep.md", tmp_path / "Node_Modules" / "x.md")
 
@@ -554,8 +550,8 @@ def test_a_file_link_to_a_target_the_built_in_rules_exclude_by_another_case_is_i
 
 def test_a_directory_link_is_never_followed(tmp_path: Path) -> None:
     root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
-    write(root, {"real/a.md": "", "b.md": ""})
-    write(elsewhere, {"secret.md": ""})
+    write_files(root, {"real/a.md": "", "b.md": ""})
+    write_files(elsewhere, {"secret.md": ""})
     link(root / "outward", elsewhere, directory=True)
     link(root / "inward", root / "real", directory=True)
 
@@ -568,7 +564,7 @@ def test_a_directory_link_is_never_followed(tmp_path: Path) -> None:
 def test_a_directory_that_is_a_junction_is_never_followed_nor_reported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(tmp_path, {"junction/secret.md": "", "real/a.md": "", "b.md": ""})
+    write_files(tmp_path, {"junction/secret.md": "", "real/a.md": "", "b.md": ""})
     # Real junctions exist on Windows only: this one is told apart as Windows would tell it.
     monkeypatch.setattr(_sources, "_is_junction", lambda entry, root, path: path == "junction")
 
@@ -580,8 +576,8 @@ def test_a_directory_that_is_a_junction_is_never_followed_nor_reported(
 
 def test_a_directory_that_leads_elsewhere_is_told_from_one_that_does_not(tmp_path: Path) -> None:
     root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
-    write(root, {"real/a.md": ""})
-    write(elsewhere, {"secret.md": ""})
+    write_files(root, {"real/a.md": ""})
+    write_files(elsewhere, {"secret.md": ""})
     link(root / "outward", elsewhere, directory=True)
     link(root / "inward", root / "real", directory=True)
 
@@ -596,7 +592,7 @@ def test_a_directory_that_leads_elsewhere_is_told_from_one_that_does_not(tmp_pat
 def test_a_directory_that_leads_elsewhere_is_taken_for_a_junction_on_windows_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, expected: bool
 ) -> None:
-    write(tmp_path, {"real/a.md": ""})
+    write_files(tmp_path, {"real/a.md": ""})
     monkeypatch.setattr(_sources, "_is_moved", lambda entry, root, path: True)
     monkeypatch.setattr(_sources, "os", SimpleNamespace(name=name, path=os.path))
 
@@ -610,8 +606,8 @@ def test_a_real_junction_out_of_the_source_is_not_followed(tmp_path: Path) -> No
     import _winapi
 
     root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
-    write(root, {"a.md": ""})
-    write(elsewhere, {"secret.md": ""})
+    write_files(root, {"a.md": ""})
+    write_files(elsewhere, {"secret.md": ""})
     _winapi.CreateJunction(str(elsewhere), str(root / "junction"))  # type: ignore[attr-defined,unused-ignore]
 
     scan = DirectorySource(root.resolve(), {}).scan(IgnoreRules())
@@ -624,8 +620,8 @@ def test_a_link_the_rules_exclude_is_not_reported_and_a_broken_one_is_left_out(
     tmp_path: Path,
 ) -> None:
     root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
-    write(root, {".gitignore": "ignored.md\n", "a.md": ""})
-    write(elsewhere, {"secret.md": ""})
+    write_files(root, {".gitignore": "ignored.md\n", "a.md": ""})
+    write_files(elsewhere, {"secret.md": ""})
     link(root / "ignored.md", elsewhere / "secret.md")
     link(root / "broken.md", root / "missing.md")
 
@@ -642,7 +638,7 @@ def git_scan(root: Path) -> Scan:
 def test_a_git_scan_offers_the_tracked_files_at_the_commit(tmp_path: Path) -> None:
     repo = repository(tmp_path)
     commit(repo, {"docs/b.md": "# B\n", "a.txt": "a"}, "second")
-    write(repo, {"untracked.md": "# Not tracked\n"})
+    write_files(repo, {"untracked.md": "# Not tracked\n"})
 
     scan = git_scan(repo)
 
@@ -654,10 +650,10 @@ def test_a_git_scan_offers_the_tracked_files_at_the_commit(tmp_path: Path) -> No
 
 def test_a_git_scan_says_when_a_tracked_file_differs_from_the_commit(tmp_path: Path) -> None:
     repo = repository(tmp_path)
-    write(repo, {"untracked.md": "x"})
+    write_files(repo, {"untracked.md": "x"})
     assert git_scan(repo).revision_dirty is False
 
-    write(repo, {"README.md": "# Changed\n"})
+    write_files(repo, {"README.md": "# Changed\n"})
 
     assert git_scan(repo).revision_dirty is True
     assert git_scan(repo).files[0].size == len("# Changed\n")
@@ -666,7 +662,7 @@ def test_a_git_scan_says_when_a_tracked_file_differs_from_the_commit(tmp_path: P
 def test_a_repository_with_no_commit_has_no_revision_and_no_files(tmp_path: Path) -> None:
     empty = folder(tmp_path, "empty")
     git(empty, "init", "-q")
-    write(empty, {"a.md": "# A\n"})
+    write_files(empty, {"a.md": "# A\n"})
 
     scan = git_scan(empty)
 
@@ -765,7 +761,7 @@ def test_a_tracked_directory_replaced_by_a_link_out_of_the_tree_is_skipped(
     repo = repository(tmp_path)
     commit(repo, {"docs/a.md": "# A\n"}, "docs")
     elsewhere = folder(tmp_path, "elsewhere")
-    write(elsewhere, {"a.md": "# Secret\n"})
+    write_files(elsewhere, {"a.md": "# Secret\n"})
     (repo / "docs" / "a.md").unlink()
     (repo / "docs").rmdir()
     link(repo / "docs", elsewhere, directory=True)
@@ -873,7 +869,7 @@ def test_a_git_scan_of_a_folder_inside_another_repository_is_skipped_not_read_as
     inner.mkdir()
     git(inner, "init", "-q")
     commit(inner, {"a.md": "# A\n"}, "inner")
-    shutil.rmtree(inner / ".git")  # what remains is tracked by the repository around it
+    remove_git_folder(inner)  # what remains is tracked by the repository around it
     git(outer, "add", "-A")
     git(outer, "commit", "-q", "-m", "outer")
 

@@ -1,7 +1,11 @@
-"""Git in a scratch repository for the tests, isolated from the machine's own git configuration."""
+"""Scratch files and git repositories for the tests, isolated from the machine's own git
+configuration."""
 
 import os
+import shutil
+import stat
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 ENV = {
@@ -34,11 +38,33 @@ def git(root: Path, *args: str) -> str:
     return completed.stdout
 
 
-def commit(root: Path, files: dict[str, str], message: str) -> None:
-    """Write the files and commit them with the message."""
-    for name, text in files.items():
+def write_files(root: Path, files: Mapping[str, str | bytes]) -> None:
+    """Write the files under ``root``, text as UTF-8 with its newlines kept as written.
+
+    ``Path.write_text`` writes each newline as a carriage return and a newline on Windows, which
+    changes the sizes and bytes a test compares; the engine reads bytes and never sees the
+    platform's newline.
+    """
+    for name, content in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+
+
+def commit(root: Path, files: dict[str, str], message: str) -> None:
+    """Write the files and commit them with the message."""
+    write_files(root, files)
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", message)
+
+
+def remove_git_folder(root: Path) -> None:
+    """Delete ``root``'s ``.git`` folder, objects included.
+
+    Git makes its object files read-only, and Windows then refuses to delete them (``WinError 5``)
+    until the bit is cleared; ``shutil.rmtree`` alone stops there.
+    """
+    folder = root / ".git"
+    for path in [folder, *folder.rglob("*")]:
+        path.chmod(path.stat().st_mode | stat.S_IWRITE)
+    shutil.rmtree(folder)

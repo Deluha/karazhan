@@ -4,7 +4,6 @@ import errno
 import json
 import logging
 import os
-import shutil
 import sqlite3  # noqa: TID251 - reads the rows the API does not return, and plants a damaged one
 import subprocess
 import sys
@@ -33,12 +32,13 @@ from karazhan._parsers import PARSERS
 from karazhan._parsers.markdown import MarkdownParser
 from karazhan._sources import SourceFile
 from karazhan._tower import Layout
-from tests._git import commit, git
+from tests._git import commit, git, remove_git_folder, write_files
 from tests._towers import (
     RUNNING_AS_ROOT,
     SCHEMA,
     make_undecodable,
     old_tower,
+    reason_for_missing,
     refuse_stat,
     writing,
 )
@@ -54,16 +54,6 @@ def tower(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Tower]:
         yield opened
 
 
-def write(root: Path, files: dict[str, str | bytes]) -> None:
-    for name, content in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(content, str):
-            path.write_text(content, encoding="utf-8")
-        else:
-            path.write_bytes(content)
-
-
 def settle(root: Path, *names: str) -> None:
     """Make a file look as old as a real one would at its second sync: its stat is then trusted."""
     for name in names:
@@ -75,7 +65,7 @@ def add_source(
 ) -> Path:
     root = tmp_path / name
     root.mkdir()
-    write(root, {"a.md": SECTIONS} if files is None else files)
+    write_files(root, {"a.md": SECTIONS} if files is None else files)
     tower.add_source(root, name=name)
     return root
 
@@ -308,7 +298,7 @@ def test_a_file_renamed_and_edited_is_an_addition_and_a_removal(
     root = add_source(tower, tmp_path)
     tower.sync()
     (root / "a.md").unlink()
-    write(root, {"b.md": SECTIONS + "\nmore\n"})
+    write_files(root, {"b.md": SECTIONS + "\nmore\n"})
 
     assert counts(only(tower.sync())) == (1, 0, 0, 1, 0)
 
@@ -319,7 +309,7 @@ def test_two_copies_of_a_removed_file_take_one_rename_and_one_addition(
     root = add_source(tower, tmp_path)
     tower.sync()
     (root / "a.md").unlink()
-    write(root, {"b.md": SECTIONS, "c.md": SECTIONS})
+    write_files(root, {"b.md": SECTIONS, "c.md": SECTIONS})
 
     assert counts(only(tower.sync())) == (1, 0, 1, 0, 0)
 
@@ -417,7 +407,7 @@ def test_a_source_whose_folder_is_gone_is_skipped_keeps_its_documents_and_is_not
 
     gone, zeta = report.sources
     assert [(f.path, f.reason, f.detail) for f in gone.skipped] == [
-        ("", "unreadable", "No such file or directory")
+        ("", "unreadable", reason_for_missing(root))
     ]
     assert (counts(gone), zeta.unchanged) == ((0, 0, 0, 0, 0), 1)
     assert rows(tower, "SELECT path FROM documents ORDER BY path") == [("a.md",), ("z.md",)]
@@ -436,7 +426,7 @@ def test_a_git_source_that_is_no_longer_a_work_tree_top_keeps_its_documents_and_
     tower.add_source(inner, name="inner")
     tower.sync()
     before = tower.sources()
-    shutil.rmtree(inner / ".git")
+    remove_git_folder(inner)
     if enclosed:  # the repository around it now tracks the same file, at another commit
         git(outer, "add", "-A")
         git(outer, "commit", "-q", "-m", "second")
@@ -622,8 +612,8 @@ def test_a_tower_without_sources_has_an_empty_report(tower: Tower) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="needs symbolic links")
 def test_the_report_is_the_json_the_owner_signed_off(tower: Tower, tmp_path: Path) -> None:
     root = add_source(tower, tmp_path)
-    write(tmp_path, {"outside.md": "# Outside\n"})
-    write(root, {"data.csv": "a\n"})
+    write_files(tmp_path, {"outside.md": "# Outside\n"})
+    write_files(root, {"data.csv": "a\n"})
     (root / "link.md").symlink_to(tmp_path / "outside.md")
 
     report = tower.sync()
@@ -1071,10 +1061,12 @@ def database_state(tower: Tower) -> tuple[bytes, list[tuple[object, ...]]]:
 
 def change_the_source(root: Path) -> None:
     """One of each: a changed, a renamed, a removed, an added and a skipped file."""
-    write(root, {"a.md": SECTIONS.replace("beta text", "beta words"), "new.md": "# New\n\nnew\n"})
+    write_files(
+        root, {"a.md": SECTIONS.replace("beta text", "beta words"), "new.md": "# New\n\nnew\n"}
+    )
     (root / "b.md").rename(root / "moved.md")
     (root / "c.md").unlink()
-    write(root, {"binary.md": b"\x00"})
+    write_files(root, {"binary.md": b"\x00"})
 
 
 def test_a_dry_run_changes_no_byte_of_the_tower(tower: Tower, tmp_path: Path) -> None:
@@ -1155,7 +1147,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def make_source(home: Path, name: str, files: dict[str, str | bytes]) -> Path:
     root = home / name
     root.mkdir()
-    write(root, files)
+    write_files(root, files)
     assert run("source", "add", name).exit_code == 0
     return root
 
@@ -1281,7 +1273,7 @@ def test_sync_needs_a_tower(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_each_skipped_file_is_one_line_on_standard_error_and_the_exit_is_0(home: Path) -> None:
     root = make_source(home, "docs", {"a.md": "# A\n"})
     (root / "link.md").symlink_to(home / "outside.md")
-    write(home, {"outside.md": "# Outside\n"})
+    write_files(home, {"outside.md": "# Outside\n"})
 
     result = run("sync")
 
@@ -1300,7 +1292,7 @@ def test_verbose_counts_what_a_sync_leaves_out(home: Path) -> None:
     )
     if sys.platform != "win32":
         (root / "link.md").symlink_to(home / "outside.md")
-    write(home, {"outside.md": "# Outside\n"})
+    write_files(home, {"outside.md": "# Outside\n"})
 
     verbose = run("sync", "--verbose")
     plain = run("sync")
@@ -1495,7 +1487,7 @@ def test_a_git_source_whose_folder_is_gone_is_one_clean_line_and_the_exit_is_0(h
 
     result = run("sync")
 
-    one_line(result, "karazhan: skipped repo: No such file or directory")
+    one_line(result, f"karazhan: skipped repo: {reason_for_missing(repo)}")
     assert "install git" not in result.stderr
     assert json.loads(run("status", "--json").stdout)["documents"] == 1
 
