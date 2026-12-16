@@ -66,9 +66,14 @@ The directory is readable by its owner only (mode `0700`, the database `0600`). 
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
 A command that writes (`init`, `migrate`) holds a lock on `.karazhan/write.lock`; a second one
-waits five seconds and then fails with a message. Reading never waits. `export` only reads: it takes no
-lock and copies one consistent snapshot, even while another command writes. A tower uses write-ahead logging,
-and a rollback journal where the location does not support it, such as a network drive.
+waits five seconds and then fails with a message. `export` only reads: it takes no lock and copies one
+consistent snapshot, even while another command writes.
+
+A tower uses write-ahead logging, in which reading never waits for a writer. Where the location does not
+support it, `auto` falls back to a rollback journal (`journal_mode = "delete"`), in which a reader and a
+writer can make each other wait. Karazhan detects a network drive on a best-effort basis, on Linux and
+Windows but not on macOS, and `doctor` warns about one; where it cannot tell, or tells wrongly, set
+`journal_mode = "delete"` in `config.toml` by hand.
 
 ### Configuration
 
@@ -79,7 +84,8 @@ error.
 |---|---|---|---|
 | `[store] journal_mode` | `auto`, `wal`, `delete` | `KARAZHAN_JOURNAL_MODE` | `auto` |
 
-`auto` uses write-ahead logging, and a rollback journal (`delete`) where the location does not support it.
+`auto` uses write-ahead logging, and a rollback journal (`delete`) where the location does not support it
+or looks like a network drive; `wal` and `delete` set the mode by hand.
 
 ### Exit codes
 

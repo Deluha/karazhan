@@ -91,6 +91,11 @@ ENGINE_MODULE = "src/karazhan/_moroes.py"
         "import sys\nsys.stderr.write('x')\n",
         "from sys import stdout\n",
         "import sys\nstream = sys.stdout\n",
+        "import sys as system\nsystem.stdout.write('x')\n",
+        "import os, sys as s\ns.stderr.write('x')\n",
+        "import sys\nsys.__stdout__.write('x')\n",
+        "import sys\nsys.__stderr__.write('x')\n",
+        "from sys import stderr as err\n",
     ],
 )
 def test_an_engine_module_that_touches_a_standard_stream_is_reported(source: str) -> None:
@@ -136,3 +141,14 @@ def test_the_engine_files_of_a_checkout_are_read_for_the_stream_ban(
     assert conventions.main([str(root / "src" / "karazhan" / "_clean.py")], root) == 0
     assert conventions.main([str(root / "src" / "karazhan" / "_store.py")], root) == 1
     assert "_store.py:2: engine-output" in capsys.readouterr().out
+
+
+def test_a_path_that_does_not_exist_is_checked_by_its_name_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "repo"
+    (root / "src" / "karazhan").mkdir(parents=True)
+
+    assert conventions.main([str(root / "src" / "karazhan" / "_gone.py")], root) == 0
+    assert conventions.main([str(root / "src" / "karazhan" / "gone.py")], root) == 1
+    assert "gone.py: public-module" in capsys.readouterr().out

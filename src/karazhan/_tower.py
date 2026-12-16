@@ -295,9 +295,12 @@ def _permissions_check(layout: Layout) -> DoctorCheck:
     platform = sys.platform
     if platform == "win32":
         return DoctorCheck("permissions", "skip", "not checked on Windows")
-    mode = stat.S_IMODE(layout.database.stat().st_mode)
-    if mode & 0o077:
-        return DoctorCheck("permissions", "warn", f"{layout.database} has mode {oct(mode)}")
+    modes = {
+        path: stat.S_IMODE(path.stat().st_mode) for path in (layout.directory, layout.database)
+    }
+    loose = [f"{path} has mode {oct(mode)}" for path, mode in modes.items() if mode & 0o077]
+    if loose:
+        return DoctorCheck("permissions", "warn", "; ".join(loose))
     return DoctorCheck("permissions", "ok", "readable by its owner only")
 
 

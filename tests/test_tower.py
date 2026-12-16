@@ -417,7 +417,19 @@ def test_a_tower_others_can_read_is_a_warning_not_a_failure(tmp_path: Path) -> N
         report = tower.doctor()
 
     assert checks_of(report)["permissions"] == "warn"
-    assert "0o644" in report.checks[5].detail
+    assert report.checks[5].detail == f"{tower.path} has mode 0o644"
+    assert report.ok
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files inherit the folder's ACLs")
+def test_a_tower_directory_others_can_search_is_a_warning_too(tmp_path: Path) -> None:
+    with Tower.create(tmp_path) as tower:
+        tower.path.parent.chmod(0o755)
+
+        report = tower.doctor()
+
+    assert checks_of(report)["permissions"] == "warn"
+    assert report.checks[5].detail == f"{tower.path.parent} has mode 0o755"
     assert report.ok
 
 

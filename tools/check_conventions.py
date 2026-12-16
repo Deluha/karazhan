@@ -19,6 +19,7 @@ import ast
 import subprocess
 import sys
 from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,22 +39,29 @@ PERMANENT_DOCS = frozenset(
 )
 GUIDANCE_DIRS = (".claude", ".github")
 OPERA = PACKAGE / "_cli.py"
-STANDARD_STREAMS = frozenset({"stdout", "stderr"})
+STANDARD_STREAMS = frozenset({"stdout", "stderr", "__stdout__", "__stderr__"})
 
 
 def stream_uses(source: str) -> list[int]:
-    """The line of every use of ``sys.stdout`` or ``sys.stderr`` in Python source."""
+    """The line of every use of ``sys.stdout`` or ``sys.stderr`` in Python source.
+
+    ``import sys as other`` and ``from sys import stdout`` count; ``os.write(1, ...)`` does not.
+    """
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return []  # ruff and mypy report it; this checker has nothing to add
+    sys_names = {"sys"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            sys_names |= {alias.asname or alias.name for alias in node.names if alias.name == "sys"}
     lines = []
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
             and node.attr in STANDARD_STREAMS
             and isinstance(node.value, ast.Name)
-            and node.value.id == "sys"
+            and node.value.id in sys_names
         ):
             lines.append(node.lineno)
         elif isinstance(node, ast.ImportFrom) and node.module == "sys":
@@ -100,7 +108,9 @@ def check(paths: Iterable[PurePosixPath], root: Path = ROOT) -> list[str]:
     for path in paths:
         source = ""
         if path.suffix == ".py" and path.is_relative_to(PACKAGE):
-            source = (root / path).read_text(encoding="utf-8")
+            # A path that is gone or unreadable has no code to check, only a name.
+            with suppress(OSError, UnicodeDecodeError):
+                source = (root / path).read_text(encoding="utf-8")
         problems += problems_of(path, source)
     return problems
 
