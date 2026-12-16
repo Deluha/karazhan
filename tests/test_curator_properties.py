@@ -13,6 +13,7 @@ from karazhan._parsers import decode, parser_for
 from tests._documents import (
     HTML_ELEMENTS,
     MARKDOWN_ELEMENTS,
+    MINIFIED_HTML_ELEMENTS,
     PYTHON_ELEMENTS,
     RST_ELEMENTS,
     TEXT_ELEMENTS,
@@ -27,6 +28,7 @@ FILES = st.one_of(
     st.tuples(st.just(".txt"), document_of(TEXT_ELEMENTS)),
     st.tuples(st.just(".rst"), document_of(RST_ELEMENTS)),
     st.tuples(st.just(".html"), document_of(HTML_ELEMENTS)),
+    st.tuples(st.just(".htm"), st.lists(MINIFIED_HTML_ELEMENTS, max_size=30).map("".join)),
     st.tuples(st.just(".py"), document_of(PYTHON_ELEMENTS)),
 )
 TREES = st.dictionaries(STEMS, FILES, min_size=1, max_size=4)

@@ -70,6 +70,17 @@ HTML_ELEMENTS = st.one_of(
     SENTENCE.map(lambda s: f"<script>\n{s}\n</script>"),
     LINES,
 )
+# Elements with no line break, to be joined with none: a page minified onto one line.
+MINIFIED_HTML_ELEMENTS = st.one_of(
+    SENTENCE.map(lambda s: f"<p>{s}</p>"),
+    st.lists(SENTENCE, min_size=1, max_size=40).map(lambda s: f"<div>{'<br>'.join(s)}</div>"),
+    st.tuples(st.integers(1, 6), TITLE).map(lambda t: f"<h{t[0]}>{t[1]}</h{t[0]}>"),
+    st.lists(SENTENCE, min_size=1, max_size=3).map(
+        lambda items: "<ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>"
+    ),
+    SENTENCE.map(lambda s: f"<pre>{s}</pre>"),
+    st.tuples(WORD, WORD).map(lambda t: f"<table><tr><td>{t[0]}</td><td>{t[1]}</td></tr></table>"),
+)
 PYTHON_ELEMENTS = st.one_of(
     SENTENCE.map(lambda s: "# " + s),
     st.lists(SENTENCE, min_size=1, max_size=3).map(lambda s: "# " + "\n# ".join(s)),

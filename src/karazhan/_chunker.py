@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import accumulate
@@ -16,6 +17,8 @@ MAX = 300
 OVERLAP = 40
 
 _HEADING = "heading"
+_WORD = re.compile(r"\S+")
+_SENTENCE_END = re.compile(r"[.!?][\"')\]]*$")
 # These kinds are never cut: a cut fence, table or list item no longer reads as one.
 _WHOLE = frozenset({_HEADING, "code", "table", "list_item"})
 
@@ -41,19 +44,19 @@ class Passage:
     end_line: int
     text: str
     content_hash: str  # the passage's identity across syncs
-    oversized: bool  # more than MAX words that no rule could cut
+    oversized: bool  # more than MAX words that no rule could cut: a fence, table or list item
 
 
 @dataclass(frozen=True)
 class _Atom:
-    """A block, or the line-cut piece of one: what the chunker places whole."""
+    """A block, or the piece of one: what the chunker places whole."""
 
     kind: str
     start_line: int
     end_line: int
     text: str
     heading_path: tuple[str, ...]
-    splittable: bool  # may be cut at lines: not a whole kind, and its text maps onto its lines
+    splittable: bool  # its text maps onto its lines, so a passage may start with its last lines
     words: int
     section: int  # a passage never holds atoms of two sections
 
@@ -139,6 +142,44 @@ def _pieces(block: Block, section: int) -> list[_Atom]:
     return pieces
 
 
+def _word_pieces(block: Block, section: int) -> list[_Atom]:
+    """The text of an over-long block cut into pieces of at most TARGET words, all citing its lines.
+
+    A piece ends at a sentence end when one lies in the second half of its range, else at a space.
+    """
+    text = block.text
+    spans = [match.span() for match in _WORD.finditer(text)]
+    pieces: list[_Atom] = []
+    first = 0
+    while first < len(spans):
+        last = min(first + TARGET, len(spans))
+        if last < len(spans):
+            ends = range(last, first + TARGET // 2 - 1, -1)
+            last = next(
+                (
+                    end
+                    for end in ends
+                    if _SENTENCE_END.search(text[spans[end - 1][0] : spans[end - 1][1]])
+                ),
+                last,
+            )
+        piece = text[spans[first][0] : spans[last - 1][1]]
+        pieces.append(
+            _Atom(
+                block.kind,
+                block.start_line,
+                block.end_line,
+                piece,
+                block.heading_path,
+                False,
+                last - first,
+                section,
+            )
+        )
+        first = last
+    return pieces
+
+
 def _atoms(document: ParsedDocument, verbatim: bool) -> list[_Atom]:
     atoms: list[_Atom] = []
     for block, section in zip(document.blocks, _sections(document.blocks), strict=True):
@@ -150,6 +191,8 @@ def _atoms(document: ParsedDocument, verbatim: bool) -> list[_Atom]:
         splittable = mapped and block.kind not in _WHOLE
         if splittable and words > MAX:
             atoms.extend(_pieces(block, section))
+        elif not mapped and block.kind not in _WHOLE and words > MAX:
+            atoms.extend(_word_pieces(block, section))
         else:
             atoms.append(
                 _Atom(
@@ -167,18 +210,13 @@ def _atoms(document: ParsedDocument, verbatim: bool) -> list[_Atom]:
 
 
 def _units(atoms: list[_Atom]) -> list[_Run]:
-    """The atoms grouped into what a passage may not come between."""
-    cells: list[_Run] = []
-    for atom in atoms:
-        if cells and atom.start_line <= cells[-1].end:  # blocks on one line: minified HTML
-            cells[-1].extend(_Run([atom], atom.end_line, atom.words))
-        else:
-            cells.append(_Run([atom], atom.end_line, atom.words))
+    """The atoms grouped into what a passage may not come between: a heading and what follows it."""
     units: list[_Run] = []
-    for cell in cells:
+    for atom in atoms:
+        cell = _Run([atom], atom.end_line, atom.words)
         last = units[-1].atoms[-1] if units else None
         # A heading goes with what follows it, unless a level 1 or 2 heading lies between.
-        if last and last.kind == _HEADING and last.section == cell.atoms[0].section:
+        if last and last.kind == _HEADING and last.section == atom.section:
             units[-1].extend(cell)
         else:
             units.append(cell)
@@ -199,7 +237,9 @@ def chunk(document: ParsedDocument, lines: Sequence[str], *, verbatim: bool) -> 
     """The passages of ``document``, whose source is ``lines``.
 
     ``verbatim`` is the parser's: a passage is then the source lines of its range, else the joined
-    text of its blocks. See ``ROADMAP.md``, *Phase 4*, for the rules.
+    text of its blocks. Extracted text is cut at block boundaries and, inside a block over the cap,
+    at words, so two passages of such a document may cite the same lines. See ``ROADMAP.md``,
+    *Phase 4*.
     """
     atoms = _atoms(document, verbatim)
     if not atoms:

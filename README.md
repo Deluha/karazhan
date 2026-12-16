@@ -87,6 +87,11 @@ document, or counted as unsupported, as below.
   that is skipped is never taken for gone: a document already indexed stays.
 - **Passages.** A document is cut into passages along its headings (about 200 words, 300 at most; a
   fenced code block, table or list item is never cut), each with its heading path and 1-based line range.
+  A passage of Markdown, plain text or reStructuredText is its source lines. The text of HTML and of
+  Python docstrings and comments is extracted, so it is cut at the boundaries of its blocks, and a block
+  over the cap is cut at word boundaries, at a sentence end where one falls in range; every such passage
+  cites the lines of its block, so two passages of one page or one docstring may cite the same lines, as
+  they do when a page is minified onto one line.
   A passage whose heading path and text are unchanged keeps its row when the document changes, so
   anything that points at it keeps working.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
