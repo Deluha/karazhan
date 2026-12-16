@@ -381,40 +381,55 @@ class HtmlParser:
     verbatim: ClassVar[bool] = False
 
     def parse(self, text: str, path: str) -> ParsedDocument:
-        # A well-formed page never ends inside its chrome. One that does (an ``<aside>`` or a
-        # ``<nav>`` never closed) holds the rest of the page in it, so the page is read again with
-        # that element, and the ones of its name after it, as content; each read adds one name. A
-        # read that has text keeps its root in every re-read after it, so the teasers of a kept
-        # element do not replace the page; the reads before it, all empty, let the re-reads choose.
-        kept: dict[str, int] = {}
-        root = _root_of(text, _FURNITURE, kept, _ROOTS)
-        extractor = _read(text, _FURNITURE, kept, root)
-        choose = not extractor.blocks
-        while (still_open := extractor.open_chrome) and still_open[0] not in kept:
-            kept[still_open[0]] = still_open[1]
-            if choose:
-                root = _root_of(text, _FURNITURE, kept, _ROOTS)
-            extractor = _read(text, _FURNITURE, kept, root)
-            choose = choose and not extractor.blocks
-        # A page with text inside its first ``<body>`` element is never read as empty: each step
-        # below reads it again with more kept, until one has text. The body alone comes first (an
-        # empty ``<main>`` hides the rest), then the header and footer kept, then the menus and
-        # asides too, those last two by the root the page has and then by the body. Last of all,
-        # the steps are tried again with a ``<body>`` that ends a head even inside its
-        # ``<noscript>`` or ``<template>``: a head's holder that is never closed holds the page
-        # in it. What stays out is text that is never page text (a script, a style, a title) and
-        # a head's unclosed ``<noscript>`` or ``<template>`` with no ``<body>`` after it.
-        for ends, steps in ((False, _STEPS), (True, ((_FURNITURE, _ROOTS), *_STEPS))):
-            for furniture, roots in steps:
-                if extractor.blocks or (ends and not extractor.held_body):
-                    break
-                root = _root_of(text, furniture, kept, roots, body_ends_head=ends)
-                extractor = _read(text, furniture, kept, root, body_ends_head=ends)
+        # A page whose first reading has no text is read again, once for each step of its chain,
+        # until one has text; the chain is read a second time when the page has a ``<body>`` inside
+        # a head's holder (``held``), with that body ending the head: a holder never closed holds
+        # the page in it. What stays out is text that is never page text (a script, a style, a
+        # title) and a head's unclosed ``<noscript>`` or ``<template>`` with no ``<body>`` after it.
+        held = False
+        for ends in (False, True):
+            if ends and not held:
+                break
+            extractor, held_here = _read_chain(text, ends)
+            held = held or held_here
+            if extractor.blocks:
+                break
         blocks = tuple(extractor.blocks)
         title = extractor.title or next(
             (b.text for b in blocks if b.kind == "heading" and b.level == 1), stem(path)
         )
         return ParsedDocument(title, blocks)
+
+
+def _read_chain(text: str, body_ends_head: bool) -> tuple[_Extractor, bool]:
+    """Read the page until a read has text; the last read, and whether any met a held ``<body>``."""
+    # A well-formed page never ends inside its chrome. One that does (an ``<aside>`` or a
+    # ``<nav>`` never closed) holds the rest of the page in it, so the page is read again with
+    # that element, and the ones of its name after it, as content; each read adds one name. A
+    # read that has text keeps its root in every re-read after it, so the teasers of a kept
+    # element do not replace the page; the reads before it, all empty, let the re-reads choose.
+    kept: dict[str, int] = {}
+    root = _root_of(text, _FURNITURE, kept, _ROOTS, body_ends_head=body_ends_head)
+    extractor = _read(text, _FURNITURE, kept, root, body_ends_head=body_ends_head)
+    held = extractor.held_body
+    choose = not extractor.blocks
+    while (still_open := extractor.open_chrome) and still_open[0] not in kept:
+        kept[still_open[0]] = still_open[1]
+        if choose:
+            root = _root_of(text, _FURNITURE, kept, _ROOTS, body_ends_head=body_ends_head)
+        extractor = _read(text, _FURNITURE, kept, root, body_ends_head=body_ends_head)
+        held = held or extractor.held_body
+        choose = choose and not extractor.blocks
+    # Then each step reads the page again with more kept: the body alone first (an empty
+    # ``<main>`` hides the rest), then the header and footer kept, then the menus and asides too,
+    # those last two by the root the page has and then by the body.
+    for furniture, roots in _STEPS:
+        if extractor.blocks:
+            break
+        root = _root_of(text, furniture, kept, roots, body_ends_head=body_ends_head)
+        extractor = _read(text, furniture, kept, root, body_ends_head=body_ends_head)
+        held = held or extractor.held_body
+    return extractor, held
 
 
 def _root_of(

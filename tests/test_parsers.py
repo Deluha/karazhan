@@ -12,6 +12,7 @@ from karazhan._parsers import PARSERS, Block, ParsedDocument, decode, looks_bina
 from karazhan._parsers.html import _FURNITURE, _ROOTS, _read, _root_of
 from tests._documents import (
     GLUED_WORDS,
+    HTML_BODIES,
     HTML_ELEMENTS,
     HTML_HEADS,
     HTML_RUN,
@@ -809,6 +810,62 @@ def test_html_a_body_ends_a_head_inside_its_noscript_or_template_when_nothing_el
     assert texts(parse("html", page)) == expected
 
 
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        (  # a site header, then a nav never closed
+            "<html><head><title>T</title><noscript><img src=x><body><header><h1>Blog</h1></header>"
+            "<nav><a>Home</a><p>The real post text.</p></body></html>",
+            ["Home", "The real post text."],
+        ),
+        (
+            "<html><head><title>T</title><noscript><img src=x><body><h1>Post</h1>"
+            "<aside><a>Home</a><p>The real post text.</p></body></html>",
+            ["Post", "Home", "The real post text."],
+        ),
+        (
+            "<html><head><title>T</title><noscript><img src=x><body><p>Lede</p>"
+            "<header><p>Site</p></header><header><main><p>Body</p></main>",
+            ["Lede", "Body"],
+        ),
+        (  # the body that ends the head is met inside a nav, in the first read
+            "<nav><head><noscript><body>H <body><article><div><div>A</div><footer>B<br></nav>"
+            "</article>",
+            ["A", "B"],
+        ),
+    ],
+)
+def test_html_a_body_ending_a_head_reads_the_chrome_never_closed_after_it(
+    page: str, expected: list[str]
+) -> None:
+    assert texts(parse("html", page)) == expected
+
+
+@pytest.mark.parametrize(
+    ("torn", "closed"),
+    [
+        (
+            "<head><title>T</title><noscript><img src=x>",
+            "<head><title>T</title><noscript><img src=x></noscript></head>",
+        ),
+        (
+            "<head><title>T</title><template><div>x</div>",
+            "<head><title>T</title><template><div>x</div></template></head>",
+        ),
+    ],
+)
+@settings(max_examples=200)
+@given(body=HTML_BODIES)
+def test_html_a_head_holder_left_open_before_the_body_reads_the_words_it_does_closed(
+    torn: str, closed: str, body: str
+) -> None:
+    def words(head: str) -> list[str]:
+        document = parse("html", f"<html>{head}<body>{body}</body></html>")
+        return [w for block in document.blocks for w in WORDS_IN_HTML.findall(block.text)]
+
+    assert words(torn) == words(closed)
+
+
 @settings(max_examples=200)
 @given(st.sampled_from(HTML_HEADS), HTML_RUN, st.sampled_from(["", "</body></html>"]))
 def test_html_a_page_whose_body_has_text_is_never_empty(head: str, run: str, end: str) -> None:
@@ -900,6 +957,15 @@ def test_html_a_kept_header_or_footer_inside_a_heading_leaves_it_a_heading(tag: 
 
     assert [(b.kind, b.text) for b in document.blocks] == [("heading", "A B C"), ("paragraph", "x")]
     assert document.title == "A B C"
+
+
+@pytest.mark.parametrize("tag", ["header", "footer", "nav", "aside"])
+def test_html_chrome_never_closed_inside_a_heading_leaves_it_a_heading(tag: str) -> None:
+    page = f"<article><h1>A<{tag}>B</h1><p>x</p></article>"
+
+    document = parse("html", page)
+
+    assert [(b.kind, b.text) for b in document.blocks] == [("heading", "A B"), ("paragraph", "x")]
 
 
 def test_html_a_div_inside_a_heading_still_ends_it() -> None:

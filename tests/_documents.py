@@ -163,14 +163,10 @@ HTML_HEADS = [
     "<head><title>T</title><template><body></body></template></head>",
     "<head><title>T</title><noscript><body></body></noscript></head>",
 ]
+HTML_BODIES = st.one_of(HTML_RUN, _HTML_LAYERS, _HTML_NEIGHBOURS)
 MALFORMED_HTML = st.tuples(
     st.sampled_from(HTML_HEADS),
-    st.one_of(
-        st.recursive(_HTML_LEAF, _torn_element, max_leaves=12),
-        HTML_RUN,
-        _HTML_LAYERS,
-        _HTML_NEIGHBOURS,
-    ),
+    st.one_of(st.recursive(_HTML_LEAF, _torn_element, max_leaves=12), HTML_BODIES),
     st.sampled_from(["body", "html", "bare"]),
 ).map(
     lambda t: {

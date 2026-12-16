@@ -65,7 +65,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - HTML: a page with a `<main>` is read from `<main>` only; one without reads every top-level `<article>`,
   in document order, and leaves out the site's `<header>`, `<footer>`, `<nav>` and `<aside>` between
   them, with any article inside them; one with neither reads the body. An article's own header and
-  footer are kept, and each is a block of its own, so its text does not run into the text beside it.
+  footer are kept, and each is a block of its own, so its text does not run into the text beside it;
+  inside a heading, though, it is part of the heading.
   A `<nav>`, `<aside>`, `<header>` or `<footer>` that is never closed is read as content, with the
   elements of its name after it, since the rest of the page is inside it; the page is still read from
   the `<main>`, `<article>` or body the first reading that has text chose, so a `<main>` or an
