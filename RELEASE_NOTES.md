@@ -54,18 +54,22 @@ while the version is 0.x, a minor release may break a public item, and the entry
   that git refuses for any other reason stops the sync with git's own message and exit code 1; the sources
   before it keep what they synced and the ones after it are not synced. Git runs in the C locale, so its
   messages are English. A Windows junction is never followed, as a symbolic link is not. `--dry-run`
-  reports what would change and writes nothing. Passages hold at most 300 words, the heading that goes with a block counted, except a fence,
-  table or list item (never cut), a single over-long line of Markdown, text or reStructuredText, or a
-  heading over the cap, each with its heading. The text of HTML and Python is cut at the boundaries of
-  its blocks, and a block that would pass the cap with its heading is cut at word boundaries (at a
-  sentence end where one falls in range); such a passage cites its block's lines, so a minified page, a
-  long docstring, a long comment line or a long run of `<br>` lines gives several passages that may cite
-  the same lines, and a heading of level 1 or 2 starts a passage on one line of HTML as on many.
+  reports what would change and writes nothing. Passages hold at most 300 words, the heading that goes
+  with a block counted, except a fence, table or list item (never cut), a single over-long line of
+  Markdown, text or reStructuredText, or a heading, or a chain of headings, that leaves no room under the
+  cap. The text of HTML and Python is cut at the boundaries of its blocks, and a block that would pass the
+  cap with its heading is cut at word boundaries (at a sentence end where one falls in range); such a
+  passage cites its block's lines, so a minified page, a long docstring, a long comment line or a long
+  run of `<br>` lines gives several passages that may cite the same lines, and a heading of level 1 or 2
+  starts a passage on one line of HTML as on many.
 - HTML: a page with a `<main>` is read from `<main>` only; one without reads every top-level `<article>`,
   in document order, and leaves out the site's `<header>`, `<footer>`, `<nav>` and `<aside>` between
   them, with any article inside them; one with neither reads the body. An article's own header and
-  footer are kept. A page that would be empty for that, because its furniture is never closed or holds
-  all its text, is read with the furniture kept, header and footer first.
+  footer are kept. A `<nav>`, `<aside>`, `<header>` or `<footer>` that is never closed is read as
+  content, with the elements of its name after it, since the rest of the page is inside it; a `<head>`
+  never closed ends at the first tag that cannot be in a head. A page with no text left, because its
+  `<main>` or `<article>` is empty, is read from its body; one whose text is all in its furniture is read
+  with the furniture kept.
 - The built-in exclusions (dependency and build directories, `.env`, key and certificate files) match
   without regard to case, so `.ENV`, `ID_RSA`, `SERVER.PEM` and `Node_Modules/` are left out on every
   platform; the rules of a `.gitignore` or `.karazhanignore` file stay case-sensitive.

@@ -104,10 +104,12 @@ document, or counted as unsupported, as below.
   HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). Of an HTML page,
   with a `<main>` only `<main>` is read, else every top-level `<article>` (one inside another is read with
   it), else the body; a page's navigation, aside, header and footer outside the article (with any article
-  inside them), and its scripts, are left out; a page that would be empty for that, because one of them is
-  never closed or holds all its text, is read with them kept. Any other suffix is counted as unsupported
-  and not indexed. Text is UTF-8 (a byte-order mark is dropped), or UTF-16 when it starts with that mark;
-  failing both it is read as cp1252, then latin-1, and the file is listed as a fallback encoding.
+  inside them), and its scripts, are left out. One of them that is never closed is read as content, since
+  the rest of the page is inside it; a page with no text left, because its `<main>` or `<article>` is
+  empty, is read from its body, and one whose text is all in its furniture is read with the furniture
+  kept. Any other suffix is counted as unsupported and not indexed. Text is UTF-8 (a byte-order mark is
+  dropped), or UTF-16 when it starts with that mark; failing both it is read as cp1252, then latin-1, and
+  the file is listed as a fallback encoding.
 - **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set it;
   checked before the file is read), one that cannot be read (the reason is the operating system's) and one
   with a NUL byte in its first 8 KiB (a binary file; UTF-16 text is told by its byte-order mark) are
@@ -148,8 +150,8 @@ says `dry_run`, and a line on standard error says `dry run: nothing was written`
 `revision` is the commit a git source was read at, with `(dirty)` when tracked files differ from it, and
 `-` for a directory. `--verbose` adds, below the table, each source's counts of ignored files,
 unsupported files, symbolic links skipped, fallback encodings and oversized passages (a fence, table
-or list item, one line of Markdown, text or reStructuredText, or a heading, over the size cap with
-its heading, which stays one passage). Each skipped file is one line on standard error,
+or list item, one line of Markdown, text or reStructuredText, or a heading, or a chain of headings,
+that leaves no room under the cap, which stays one passage). Each skipped file is one line on standard error,
 `karazhan: skipped docs/dump.md: <why>`, and the exit code stays 0. At a terminal a line on standard error
 shows the progress; piped, or with `--json`, there is none. With no sources `sync` says
 `no sources; add one with "karazhan source add PATH"`.
