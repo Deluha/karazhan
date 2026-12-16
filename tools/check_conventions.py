@@ -10,7 +10,7 @@ hook passes the file it just saw edited). Rules, each named in its message:
 - path-separator (a lesson of Phase 3): a test does not build expected text with ``{value}/`` in an
   f-string, as a path renders with the platform's separator; it builds the text from ``Path``;
 - registry (hard rule 1): a module under ``src/karazhan/`` never compares a ``kind``, ``parser`` or
-  ``embedder`` with a string literal; it looks the name up in its registry;
+  ``embedder`` with a literal name a registry holds; it looks the name up in its registry;
 - engine-output (hard rule 2): a module under ``src/karazhan/`` other than the Opera (``_cli.py``)
   never touches ``sys.stdout`` or ``sys.stderr``.
 
@@ -25,6 +25,9 @@ import sys
 from collections.abc import Iterable, Sequence
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
+
+from karazhan._parsers import PARSERS
+from karazhan._sources import SOURCES
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -45,6 +48,8 @@ GUIDANCE_DIRS = (".claude", ".github")
 OPERA = PACKAGE / "_cli.py"
 STANDARD_STREAMS = frozenset({"stdout", "stderr", "__stdout__", "__stderr__"})
 REGISTERED_NAMES = frozenset({"kind", "parser", "embedder"})  # each has a registry (hard rule 1)
+# The names the registries hold; another literal (a parsed block's kind, "table") is not a lookup.
+REGISTRY_KEYS = frozenset(SOURCES) | frozenset(PARSERS)
 
 
 def stream_uses(source: str) -> list[int]:
@@ -80,19 +85,19 @@ def _is_registered_name(node: ast.expr) -> bool:
 
 
 def _is_literal_text(node: ast.expr) -> bool:
-    """A string constant, or a tuple, list or set of them."""
+    """A registered name as a string constant, or a tuple, list or set holding one."""
     if isinstance(node, ast.Constant):
-        return isinstance(node.value, str)
-    return isinstance(node, (ast.Tuple, ast.List, ast.Set)) and all(
+        return node.value in REGISTRY_KEYS
+    return isinstance(node, (ast.Tuple, ast.List, ast.Set)) and any(
         _is_literal_text(item) for item in node.elts
     )
 
 
 def literal_registry_names(source: str) -> list[int]:
-    """The line of every comparison of a ``kind``, ``parser`` or ``embedder`` with a string literal.
+    """The line of every comparison of a ``kind``, ``parser`` or ``embedder`` with a registry name.
 
-    ``kind == "git"`` and ``parser in ("md", "txt")`` are chains the registry replaces; comparing
-    with a constant defined elsewhere, or looking the name up in the registry, passes.
+    ``kind == "git"`` and ``parser in ("markdown", "text")`` are chains the registry replaces;
+    comparing with a constant defined elsewhere, or looking the name up in the registry, passes.
     """
     try:
         tree = ast.parse(source)

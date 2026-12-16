@@ -196,7 +196,7 @@ def test_the_slash_rule_is_for_tests_only() -> None:
         'if "git" != self.kind:\n    pass\n',
         'ok = source.kind in ("git", "directory")\n',
         'ok = parser == "markdown"\n',
-        'while embedder in {"minilm"}:\n    pass\n',
+        'while parser in {"html", "other"}:\n    pass\n',
     ],
 )
 def test_an_engine_module_that_compares_a_registered_name_with_a_literal_is_reported(
@@ -219,6 +219,7 @@ def test_an_engine_module_that_compares_a_registered_name_with_a_literal_is_repo
         'ok = kind == name or label == "git"\n',
         "ok = kind in (first, second)\n",
         "ok = kind == 3\n",
+        'ok = block.kind == "table"\n',
     ],
 )
 def test_a_lookup_and_a_comparison_of_another_name_are_not_reported(source: str) -> None:

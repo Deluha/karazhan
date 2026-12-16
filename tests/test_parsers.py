@@ -1,0 +1,884 @@
+"""The Curator's parsers: the registry, the decoding of bytes and what each parser reads."""
+
+import codecs
+import logging
+import string
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from karazhan._parsers import PARSERS, Block, ParsedDocument, decode, parser_for
+
+
+def parse(name: str, text: str, path: str = "doc") -> ParsedDocument:
+    return PARSERS[name]().parse(text, path)
+
+
+def kinds(document: ParsedDocument) -> list[str]:
+    return [block.kind for block in document.blocks]
+
+
+def texts(document: ParsedDocument) -> list[str]:
+    return [block.text for block in document.blocks]
+
+
+def ranges(document: ParsedDocument) -> list[tuple[int, int]]:
+    return [(block.start_line, block.end_line) for block in document.blocks]
+
+
+# The registry and the decoding
+
+
+def test_every_parser_is_registered_under_its_name_at_version_one() -> None:
+    assert sorted(PARSERS) == ["html", "markdown", "python", "rst", "text"]
+    for name, parser in PARSERS.items():
+        assert parser.name == name
+        assert parser.version == 1
+
+
+def test_a_file_finds_its_parser_by_suffix_without_regard_to_case() -> None:
+    expected = {
+        "a.md": "markdown",
+        "a.markdown": "markdown",
+        "dir/A.MD": "markdown",
+        "a.txt": "text",
+        "a.text": "text",
+        "a.rst": "rst",
+        "a.html": "html",
+        "a.HTM": "html",
+        "src/a.py": "python",
+        "a.pyi": "python",
+    }
+    for path, name in expected.items():
+        parser = parser_for(path)
+        assert parser is not None
+        assert parser.name == name
+
+
+def test_a_file_with_another_suffix_has_no_parser() -> None:
+    for path in ("a.png", "Makefile", "a.md.bak", ".md", "dir.md/file"):
+        assert parser_for(path) is None
+
+
+def test_no_suffix_belongs_to_two_parsers() -> None:
+    suffixes = [suffix for parser in PARSERS.values() for suffix in parser.suffixes]
+
+    assert len(suffixes) == len(set(suffixes))
+
+
+def test_utf8_is_read_as_it_is() -> None:
+    assert decode("café".encode()) == ("café", "utf-8")
+
+
+def test_a_utf8_byte_order_mark_is_removed() -> None:
+    assert decode(codecs.BOM_UTF8 + "café".encode()) == ("café", "utf-8")
+
+
+def test_utf16_is_found_by_its_byte_order_mark() -> None:
+    assert decode("héllo\nworld".encode("utf-16-le").join([codecs.BOM_UTF16_LE, b""])) == (
+        "héllo\nworld",
+        "utf-16",
+    )
+    assert decode(codecs.BOM_UTF16_BE + "héllo".encode("utf-16-be")) == ("héllo", "utf-16")
+
+
+def test_bytes_that_are_not_utf8_fall_back_to_cp1252() -> None:
+    assert decode(b"caf\xe9 \x93quoted\x94") == ("café “quoted”", "cp1252")
+
+
+def test_bytes_that_cp1252_leaves_undefined_fall_back_to_latin1() -> None:
+    assert decode(b"a\x81b") == ("a\x81b", "latin-1")
+
+
+def test_broken_utf16_falls_back_to_a_single_byte_encoding() -> None:
+    text, encoding = decode(codecs.BOM_UTF16_LE + b"\x00\xd8")
+
+    assert encoding == "cp1252"
+    assert text.startswith("ÿþ")
+
+
+def test_line_endings_become_newlines_so_line_numbers_match_an_editor() -> None:
+    assert decode(b"a\r\nb\rc\nd") == ("a\nb\nc\nd", "utf-8")
+    assert decode("a\r\nb".encode("utf-16"))[0] == "a\nb"
+
+
+# Markdown
+
+
+def test_markdown_reads_every_construct_as_its_own_block() -> None:
+    text = """# Title
+intro
+
+## Section ##
+- one
+  continued
+- two
+1. first
+2) second
+
+| a | b |
+|---|---|
+| 1 | 2 |
+
+```py
+code
+```
+"""
+    document = parse("markdown", text, "guide.md")
+
+    assert kinds(document) == [
+        "heading",
+        "paragraph",
+        "heading",
+        "list_item",
+        "list_item",
+        "list_item",
+        "list_item",
+        "table",
+        "code",
+    ]
+    assert [b.level for b in document.blocks][:3] == [1, 0, 2]
+    assert document.blocks[2].heading_path == ("Title", "Section")
+    assert document.blocks[3].text == "- one\n  continued"
+    assert document.blocks[7].text == "| a | b |\n|---|---|\n| 1 | 2 |"
+    assert document.blocks[8].text == "```py\ncode\n```"
+
+
+def test_markdown_title_is_the_first_level_one_heading() -> None:
+    assert parse("markdown", "## Later\n# Main\n").title == "Main"
+
+
+def test_markdown_title_falls_back_to_the_first_heading_then_the_file_name() -> None:
+    assert parse("markdown", "text\n\n### Deep\n").title == "Deep"
+    assert parse("markdown", "just text\n", "notes/readme.md").title == "readme"
+
+
+def test_markdown_front_matter_is_no_block_and_gives_the_title() -> None:
+    text = "---\ntitle: 'Quoted title'\ntags: [a]\n---\n# Heading\n"
+
+    document = parse("markdown", text)
+
+    assert document.title == "Quoted title"
+    assert ranges(document) == [(5, 5)]
+
+
+def test_markdown_front_matter_without_a_title_leaves_the_heading_to_name_it() -> None:
+    document = parse("markdown", "---\nauthor: me\n...\n# Heading\n")
+
+    assert document.title == "Heading"
+    assert ranges(document) == [(4, 4)]
+
+
+def test_a_markdown_rule_on_the_first_line_without_a_closing_one_is_not_front_matter() -> None:
+    document = parse("markdown", "---\ntext\n")
+
+    assert texts(document) == ["text"]
+
+
+def test_markdown_headings_inside_a_fence_are_not_headings() -> None:
+    document = parse("markdown", "# Real\n\n```\n# not a heading\n\n## nor this\n```\nafter\n")
+
+    assert kinds(document) == ["heading", "code", "paragraph"]
+    assert document.blocks[1].text == "```\n# not a heading\n\n## nor this\n```"
+    assert document.blocks[2].heading_path == ("Real",)
+
+
+def test_markdown_a_fence_closes_only_with_its_own_character_and_enough_of_it() -> None:
+    document = parse("markdown", "````\n```\ninner\n```\n````\nafter\n")
+
+    assert kinds(document) == ["code", "paragraph"]
+    assert ranges(document) == [(1, 5), (6, 6)]
+    assert kinds(parse("markdown", "~~~\n```\n~~~\n")) == ["code"]
+
+
+def test_markdown_an_unclosed_fence_runs_to_the_end_of_the_file() -> None:
+    document = parse("markdown", "text\n\n```\ncode\n\n# still code\n\n")
+
+    assert kinds(document) == ["paragraph", "code"]
+    assert document.blocks[1].text == "```\ncode\n\n# still code"
+    assert document.blocks[1].end_line == 6
+
+
+def test_markdown_setext_headings_have_levels_one_and_two() -> None:
+    document = parse("markdown", "Top\n===\n\nSub\n---\n\ntext\n")
+
+    assert [(b.kind, b.level, b.text) for b in document.blocks] == [
+        ("heading", 1, "Top\n==="),
+        ("heading", 2, "Sub\n---"),
+        ("paragraph", 0, "text"),
+    ]
+    assert document.blocks[1].heading_path == ("Top", "Sub")
+
+
+def test_a_markdown_setext_underline_makes_the_line_above_it_the_heading() -> None:
+    document = parse("markdown", "first line\nsecond line\n---\n")
+
+    assert [(b.kind, b.text) for b in document.blocks] == [
+        ("paragraph", "first line"),
+        ("heading", "second line\n---"),
+    ]
+
+
+def test_markdown_a_thematic_break_is_not_a_block() -> None:
+    document = parse("markdown", "one\n\n***\n\ntwo\n\n- - -\n")
+
+    assert texts(document) == ["one", "two"]
+
+
+def test_markdown_closing_hashes_leave_the_heading_text() -> None:
+    document = parse("markdown", "## Title ##\n### Other #\n#\n")
+
+    assert document.blocks[0].heading_path == ("Title",)
+    assert document.blocks[1].heading_path == ("Title", "Other")
+
+
+def test_markdown_a_heading_closes_the_headings_at_its_level_and_below() -> None:
+    document = parse("markdown", "# A\n## B\n### C\n## D\n# E\ntext\n")
+
+    assert [b.heading_path for b in document.blocks] == [
+        ("A",),
+        ("A", "B"),
+        ("A", "B", "C"),
+        ("A", "D"),
+        ("E",),
+        ("E",),
+    ]
+
+
+def test_markdown_a_list_item_keeps_its_indented_lines_and_blank_lines_between() -> None:
+    text = "- item\n\n  second paragraph\n  - nested\n- next\n\nafter\n"
+
+    document = parse("markdown", text)
+
+    assert [(b.kind, b.start_line, b.end_line) for b in document.blocks] == [
+        ("list_item", 1, 4),
+        ("list_item", 5, 5),
+        ("paragraph", 7, 7),
+    ]
+
+
+def test_markdown_a_table_ends_at_the_first_line_without_a_pipe() -> None:
+    document = parse("markdown", "intro\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\nafter\n")
+
+    assert kinds(document) == ["paragraph", "table", "paragraph"]
+    assert ranges(document) == [(1, 1), (2, 5), (6, 6)]
+
+
+def test_markdown_a_line_with_a_pipe_but_no_delimiter_row_is_a_paragraph() -> None:
+    assert kinds(parse("markdown", "a | b\nc | d\n")) == ["paragraph"]
+
+
+def test_markdown_an_ordered_list_cuts_a_paragraph_only_from_one() -> None:
+    assert kinds(parse("markdown", "text\n2. not a list\n")) == ["paragraph"]
+    assert kinds(parse("markdown", "text\n1. a list\n")) == ["paragraph", "list_item"]
+
+
+def test_markdown_text_is_the_source_lines_with_the_line_endings_of_decode() -> None:
+    source, _ = decode(b"# Title\r\n\r\nline one\r\nline two\r\n")
+
+    document = parse("markdown", source)
+
+    assert texts(document) == ["# Title", "line one\nline two"]
+    assert ranges(document) == [(1, 1), (3, 4)]
+
+
+def test_markdown_an_empty_file_has_no_blocks_and_the_stem_for_a_title() -> None:
+    document = parse("markdown", "", "empty.md")
+
+    assert document.blocks == ()
+    assert document.title == "empty"
+
+
+# Plain text
+
+
+def test_text_splits_paragraphs_at_blank_lines_and_keeps_them_verbatim() -> None:
+    document = parse("text", "# not a heading\nsecond\n\n  \n\nthird\n", "notes/todo.txt")
+
+    assert document.title == "todo"
+    assert [
+        (b.kind, b.start_line, b.end_line, b.text, b.heading_path) for b in document.blocks
+    ] == [
+        ("paragraph", 1, 2, "# not a heading\nsecond", ()),
+        ("paragraph", 6, 6, "third", ()),
+    ]
+
+
+# reStructuredText
+
+
+RST = """Title
+=====
+
+Intro paragraph.
+
+Section
+-------
+
+- item
+  more
+#. auto
+1. numbered
+
+Text ending with::
+
+    literal line
+
+      indented more
+
+.. code-block:: python
+
+   print("hi")
+
+   print("again")
+
+.. a comment
+   spanning two lines
+
++-----+-----+
+| a   | b   |
++=====+=====+
+| 1   | 2   |
++-----+-----+
+
+=====  =====
+a      b
+=====  =====
+1      2
+=====  =====
+
+After.
+"""
+
+
+def test_rst_reads_every_construct_as_its_own_block() -> None:
+    document = parse("rst", RST, "guide.rst")
+
+    assert [(b.kind, b.start_line, b.end_line) for b in document.blocks] == [
+        ("heading", 1, 2),
+        ("paragraph", 4, 4),
+        ("heading", 6, 7),
+        ("list_item", 9, 10),
+        ("list_item", 11, 11),
+        ("list_item", 12, 12),
+        ("paragraph", 14, 14),
+        ("code", 16, 18),
+        ("code", 20, 24),
+        ("table", 29, 33),
+        ("table", 35, 39),
+        ("paragraph", 41, 41),
+    ]
+    assert document.blocks[7].text == "    literal line\n\n      indented more"
+    assert (
+        document.blocks[8].text == '.. code-block:: python\n\n   print("hi")\n\n   print("again")'
+    )
+    assert document.blocks[11].heading_path == ("Title", "Section")
+
+
+def test_rst_heading_text_keeps_its_adornment_and_the_title_is_the_first_section() -> None:
+    document = parse("rst", "Intro\n\n=====\nTitle\n=====\n\nSub\n---\n", "x.rst")
+
+    assert document.title == "Title"
+    assert [(b.text, b.level) for b in document.blocks if b.kind == "heading"] == [
+        ("=====\nTitle\n=====", 1),
+        ("Sub\n---", 2),
+    ]
+
+
+def test_rst_levels_follow_the_order_each_adornment_style_first_appears() -> None:
+    text = "AAA\n===\n\nBBB\n---\n\nCCC\n===\n\nDDD\n~~~\n\nEEE\n---\n\n===\nFFF\n===\n"
+
+    levels = [(b.heading_path[-1], b.level) for b in parse("rst", text).blocks]
+
+    assert levels == [("AAA", 1), ("BBB", 2), ("CCC", 1), ("DDD", 3), ("EEE", 2), ("FFF", 4)]
+
+
+def test_rst_an_underline_shorter_than_its_title_is_no_heading() -> None:
+    document = parse("rst", "A long title\n====\n\ntext\n")
+
+    assert [b.kind for b in document.blocks] == ["paragraph", "paragraph"]
+
+
+def test_rst_without_a_section_the_title_is_the_file_name() -> None:
+    assert parse("rst", "text only\n", "docs/notes.rst").title == "notes"
+
+
+def test_rst_comments_and_transitions_are_dropped_and_other_markup_is_not_a_directive() -> None:
+    text = "text\n\n..\n   hidden comment\n\n.. _target: http://example.org\n\n----------\n\nmore\n"
+
+    document = parse("rst", text)
+
+    assert texts(document) == ["text", "more"]
+
+
+def test_rst_a_directive_with_options_is_one_block() -> None:
+    text = ".. image:: pic.png\n   :alt: a picture\n\n   caption words\n\nnext\n"
+
+    document = parse("rst", text)
+
+    assert kinds(document) == ["code", "paragraph"]
+    assert ranges(document) == [(1, 4), (6, 6)]
+
+
+def test_rst_a_paragraph_ending_in_two_colons_without_an_indented_block_stands_alone() -> None:
+    document = parse("rst", "Look::\n\nnot indented\n")
+
+    assert kinds(document) == ["paragraph", "paragraph"]
+
+
+def test_rst_a_list_item_does_not_take_the_paragraph_after_a_blank_line() -> None:
+    document = parse("rst", "- one\n\n  inside\n\noutside\n")
+
+    assert [(b.kind, b.end_line) for b in document.blocks] == [("list_item", 3), ("paragraph", 5)]
+
+
+# HTML
+
+
+def test_html_reads_headings_paragraphs_code_lists_and_tables() -> None:
+    page = """<html><head><title>Page &amp; more</title></head>
+<body>
+<h1>Main   <em>heading</em></h1>
+<p>One
+ and &lt;two&gt;.</p>
+<pre>
+  indented
+    code
+</pre>
+<ul>
+<li>apple</li>
+<li>pear</li>
+</ul>
+<table>
+<tr><th>Name</th><th>Qty</th></tr>
+<tr><td>apple</td><td>3</td></tr>
+</table>
+<h2>Next</h2>
+<div>loose div</div>
+</body></html>
+"""
+    document = parse("html", page, "page.html")
+
+    assert document.title == "Page & more"
+    assert [(b.kind, b.text, b.level) for b in document.blocks] == [
+        ("heading", "Main heading", 1),
+        ("paragraph", "One and <two>.", 0),
+        ("code", "  indented\n    code", 0),
+        ("list_item", "apple", 0),
+        ("list_item", "pear", 0),
+        ("table", "Name | Qty\napple | 3", 0),
+        ("heading", "Next", 2),
+        ("paragraph", "loose div", 0),
+    ]
+    assert document.blocks[1].heading_path == ("Main heading",)
+    assert document.blocks[7].heading_path == ("Main heading", "Next")
+
+
+def test_html_blocks_carry_the_lines_of_their_tags_and_text() -> None:
+    page = (
+        "<body>\n<h1>Head</h1>\n\n<p>\n  one\n  two\n</p>\n<pre>\ncode\n\nmore\n</pre>\n</body>\n"
+    )
+
+    document = parse("html", page)
+
+    assert ranges(document) == [(2, 2), (4, 6), (8, 11)]
+
+
+def test_html_title_falls_back_to_the_first_h1_then_the_file_name() -> None:
+    assert parse("html", "<h2>Two</h2><h1>One</h1>", "a.html").title == "One"
+    assert parse("html", "<p>text</p>", "dir/a.html").title == "a"
+    assert parse("html", "<title> </title><h1>One</h1>").title == "One"
+
+
+def test_html_reads_only_main_when_the_page_has_one() -> None:
+    page = (
+        "<body><article>article text</article><div>outside</div>"
+        "<main><p>main text</p><article>inner</article></main><p>after</p></body>"
+    )
+
+    assert texts(parse("html", page)) == ["main text", "inner"]
+
+
+def test_html_reads_only_the_first_article_when_there_is_no_main() -> None:
+    page = "<body><p>before</p><article><p>first</p></article><article>second</article></body>"
+
+    assert texts(parse("html", page)) == ["first"]
+
+
+def test_html_reads_the_body_when_there_is_neither_main_nor_article() -> None:
+    page = "<html><head><title>T</title></head><body><p>in body</p></body></html><p>trailing</p>"
+
+    assert texts(parse("html", page)) == ["in body"]
+
+
+def test_html_without_a_body_reads_everything_but_the_head() -> None:
+    page = "<head><title>T</title><style>p {}</style></head><h1>H</h1>loose<p>para</p>"
+
+    document = parse("html", page)
+
+    assert texts(document) == ["H", "loose", "para"]
+    assert kinds(document) == ["heading", "paragraph", "paragraph"]
+
+
+def test_html_drops_the_content_of_page_furniture() -> None:
+    page = """<main>
+<header><p>site header</p></header>
+<nav><ul><li>menu <nav>inner</nav> item</li></ul></nav>
+<script>var a = "<p>not text</p>";</script>
+<style>p { color: red }</style>
+<noscript>enable scripts</noscript>
+<template><p>template text</p></template>
+<aside>side note</aside>
+<p>kept</p>
+<footer>footer text</footer>
+</main>"""
+
+    assert texts(parse("html", page)) == ["kept"]
+
+
+def test_html_a_head_that_is_never_closed_ends_at_the_body() -> None:
+    page = "<html><head><title>T</title><body><p>text</p></body>"
+
+    assert texts(parse("html", page)) == ["text"]
+
+
+def test_html_nested_lists_give_each_item_its_own_block() -> None:
+    page = "<ul><li>outer<ul><li>inner</li></ul>tail</li><li>second<p>para in item</p></li></ul>"
+
+    document = parse("html", page)
+
+    assert [(b.kind, b.text) for b in document.blocks] == [
+        ("list_item", "outer"),
+        ("list_item", "inner"),
+        ("paragraph", "tail"),
+        ("list_item", "second para in item"),
+    ]
+
+
+def test_html_a_table_cell_may_hold_markup_and_a_nested_table_that_runs_on_in_it() -> None:
+    inner = "<table><tr><td>x</td></tr></table>"
+    page = f"<table><tr><td><b>a</b> b</td><td>{inner}</td></tr></table>after"
+
+    document = parse("html", page)
+
+    assert [(b.kind, b.text) for b in document.blocks] == [
+        ("table", "a b | x"),
+        ("paragraph", "after"),
+    ]
+
+
+def test_html_a_script_inside_a_table_does_not_end_the_table() -> None:
+    page = "<table><tr><td>a<script>var x;</script></td><td>b</td></tr></table>"
+
+    assert texts(parse("html", page)) == ["a | b"]
+
+
+def test_html_a_page_with_only_a_comment_has_no_blocks() -> None:
+    assert parse("html", "<!-- nothing --><!doctype html>").blocks == ()
+
+
+# Python
+
+
+PYTHON = '''#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""Tower things.
+
+More about them.
+"""
+# top comment
+# continues here
+import os  # trailing comment
+
+# noqa: E501
+# type: ignore
+# pragma: no cover
+# fmt: off
+# ruff: noqa
+
+class Tower:
+    """The tower."""
+
+    # about open
+    #
+    #   indented
+    def open(self):
+        """Open it.
+
+            Indented detail.
+        """
+        def helper():
+            """Help."""
+        # inside open
+        return os
+
+    async def close(self):
+        """Close it."""
+'''
+
+
+def test_python_docstrings_and_comments_become_blocks_in_document_order() -> None:
+    document = parse("python", PYTHON, "pkg/tower.py")
+
+    assert [(b.kind, b.start_line, b.end_line, b.heading_path) for b in document.blocks] == [
+        ("docstring", 3, 6, ()),
+        ("comment", 7, 8, ()),
+        ("docstring", 18, 18, ("Tower",)),
+        ("comment", 20, 22, ("Tower",)),
+        ("docstring", 24, 27, ("Tower", "open")),
+        ("docstring", 29, 29, ("Tower", "open", "helper")),
+        ("comment", 30, 30, ("Tower", "open")),
+        ("docstring", 34, 34, ("Tower", "close")),
+    ]
+
+
+def test_python_docstrings_are_cleaned_and_comments_lose_their_marker() -> None:
+    document = parse("python", PYTHON, "tower.py")
+
+    assert document.blocks[0].text == "Tower things.\n\nMore about them."
+    assert document.blocks[1].text == "top comment\ncontinues here"
+    assert document.blocks[3].text == "about open\n\n  indented"
+    assert document.blocks[4].text == "Open it.\n\nIndented detail."
+
+
+def test_python_title_is_the_first_line_of_the_module_docstring_or_the_file_name() -> None:
+    assert parse("python", PYTHON, "pkg/tower.py").title == "Tower things."
+    assert parse("python", "x = 1\n", "pkg/tower.py").title == "tower.py"
+    assert parse("python", "def f():\n    '''Not module.'''\n", "a/b.pyi").title == "b.pyi"
+
+
+def test_python_shebang_encoding_declaration_tool_directives_and_inline_comments_are_dropped() -> (
+    None
+):
+    text = (
+        "#!/usr/bin/python\n# coding=latin-1\nx = 1  # inline\n# noqa\n# ruff: noqa: E501\n# kept\n"
+    )
+
+    document = parse("python", text)
+
+    assert texts(document) == ["kept"]
+
+
+def test_python_a_dropped_directive_ends_the_run_of_comments_before_it() -> None:
+    document = parse("python", "# one\n# noqa\n# two\n")
+
+    assert [(b.start_line, b.text) for b in document.blocks] == [(1, "one"), (3, "two")]
+
+
+def test_python_a_comment_run_is_not_continued_across_a_code_line() -> None:
+    document = parse("python", "# one\nx = 1\n# two\n")
+
+    assert [(b.start_line, b.end_line) for b in document.blocks] == [(1, 1), (3, 3)]
+
+
+def test_python_a_comment_between_defs_belongs_to_the_enclosing_scope() -> None:
+    text = (
+        "class A:\n    def f(self):\n        pass\n    # between\n"
+        "    def g(self):\n        pass\n# after\n"
+    )
+
+    document = parse("python", text)
+
+    assert [(b.text, b.heading_path) for b in document.blocks] == [
+        ("between", ("A",)),
+        ("after", ()),
+    ]
+
+
+def test_python_a_file_that_is_not_valid_python_logs_and_keeps_the_comments(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    text = '"""Doc."""\n# a comment\nx = = 1\n'
+
+    with caplog.at_level(logging.WARNING, logger="karazhan._parsers.python"):
+        document = parse("python", text, "broken.py")
+
+    assert texts(document) == ["a comment"]
+    assert document.title == "broken.py"
+    assert "broken.py is not valid Python" in caplog.text
+
+
+def test_python_a_file_that_cannot_even_be_tokenized_has_no_blocks_and_does_not_raise(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="karazhan._parsers.python"):
+        document = parse("python", "# a comment\nx = (\n", "open.py")
+
+    assert document.blocks == ()
+    assert document.title == "open.py"
+    assert "open.py cannot be tokenized" in caplog.text
+
+
+def test_python_a_null_byte_does_not_raise() -> None:
+    document = parse("python", '"""Doc."""\n# a\x00b\n', "nul.py")
+
+    assert "docstring" not in kinds(document)
+
+
+def test_python_a_docstring_with_only_white_space_is_no_block() -> None:
+    assert parse("python", 'def f():\n    """   """\n').blocks == ()
+
+
+# Properties of what a parser returns
+
+
+WORD = st.text(alphabet=string.ascii_lowercase, min_size=1, max_size=8)
+SENTENCE = st.lists(WORD, min_size=1, max_size=5).map(" ".join)
+LINES = st.lists(SENTENCE, min_size=1, max_size=3).map("\n".join)
+CODE_LINE = st.one_of(SENTENCE, SENTENCE.map("# ".join), st.just(""), st.just("    "))
+GAPS = st.sampled_from(["\n\n", "\n\n\n", "\n \n", "\n"])
+ENDINGS = st.sampled_from(["", "\n", "\n\n"])
+
+
+def document_of(elements: st.SearchStrategy[str]) -> st.SearchStrategy[str]:
+    return st.tuples(st.lists(elements, max_size=8), GAPS, ENDINGS).map(
+        lambda parts: parts[1].join(parts[0]) + parts[2]
+    )
+
+
+MARKDOWN_ELEMENTS = st.one_of(
+    LINES,
+    st.tuples(st.integers(1, 6), SENTENCE).map(lambda t: "#" * t[0] + " " + t[1]),
+    st.tuples(SENTENCE, st.sampled_from(["===", "---", "-----"])).map("\n".join),
+    st.tuples(st.sampled_from(["```", "~~~", "````"]), st.lists(CODE_LINE, max_size=4)).map(
+        lambda t: "\n".join([t[0], *t[1], t[0]])
+    ),
+    st.tuples(st.sampled_from(["- ", "* ", "+ ", "1. ", "2) "]), LINES, st.booleans()).map(
+        lambda t: t[0] + t[1].replace("\n", "\n  ") + ("\n\n  more" if t[2] else "")
+    ),
+    st.tuples(WORD, WORD).map(lambda t: f"| {t[0]} | {t[1]} |\n|---|---|\n| 1 | 2 |"),
+    st.sampled_from(["***", "- - -", "> quote", "<div>html</div>"]),
+)
+RST_ELEMENTS = st.one_of(
+    LINES,
+    st.tuples(SENTENCE, st.sampled_from("=-~^"), st.booleans(), st.integers(0, 3)).map(
+        lambda t: (
+            (t[1] * (len(t[0]) + t[3]) + "\n" if t[2] else "")
+            + t[0]
+            + "\n"
+            + t[1] * (len(t[0]) + t[3])
+        )
+    ),
+    st.tuples(SENTENCE, st.lists(CODE_LINE, min_size=1, max_size=3)).map(
+        lambda t: t[0] + "::\n\n" + "\n".join("    " + line for line in t[1]) + "\n    end"
+    ),
+    st.tuples(WORD, LINES).map(lambda t: f".. {t[0]}:: arg\n\n   " + t[1].replace("\n", "\n   ")),
+    SENTENCE.map(lambda s: ".. " + s),
+    st.tuples(st.sampled_from(["- ", "* ", "#. ", "1. "]), LINES).map(
+        lambda t: t[0] + t[1].replace("\n", "\n" + " " * len(t[0]))
+    ),
+    st.just("+---+---+\n| a | b |\n+---+---+"),
+    st.just("=== ===\na   b\n=== ==="),
+    st.just("-------"),
+)
+TEXT_ELEMENTS = st.one_of(LINES, SENTENCE.map(lambda s: "# " + s), st.just("   "))
+
+
+def verbatim_structure(text: str, document: ParsedDocument) -> None:
+    lines = text.split("\n")
+    previous_end = 0
+    for block in document.blocks:
+        assert 1 <= block.start_line <= block.end_line <= len(lines)
+        assert block.start_line > previous_end
+        previous_end = block.end_line
+        assert block.text.strip()
+        assert block.text == "\n".join(lines[block.start_line - 1 : block.end_line])
+        inside = [
+            other
+            for other in document.blocks
+            if block.start_line <= other.start_line and other.end_line <= block.end_line
+        ]
+        assert inside == [block]
+
+
+@given(document_of(MARKDOWN_ELEMENTS))
+def test_markdown_blocks_are_ordered_in_bounds_verbatim_and_deterministic(text: str) -> None:
+    document = parse("markdown", text)
+
+    verbatim_structure(text, document)
+    assert parse("markdown", text) == document
+
+
+@given(document_of(TEXT_ELEMENTS))
+def test_text_blocks_are_ordered_in_bounds_verbatim_and_deterministic(text: str) -> None:
+    document = parse("text", text)
+
+    verbatim_structure(text, document)
+    assert parse("text", text) == document
+
+
+@given(document_of(RST_ELEMENTS))
+def test_rst_blocks_are_ordered_in_bounds_verbatim_and_deterministic(text: str) -> None:
+    document = parse("rst", text)
+
+    verbatim_structure(text, document)
+    assert parse("rst", text) == document
+
+
+HTML_ELEMENTS = st.one_of(
+    LINES.map(lambda s: f"<p>{s}</p>"),
+    st.tuples(st.integers(1, 6), SENTENCE).map(lambda t: f"<h{t[0]}>{t[1]}</h{t[0]}>"),
+    LINES.map(lambda s: f"<pre>\n{s}\n</pre>"),
+    st.tuples(WORD, WORD).map(
+        lambda t: f"<table>\n<tr><td>{t[0]}</td><td>{t[1]}</td></tr>\n</table>"
+    ),
+    st.lists(SENTENCE, min_size=1, max_size=3).map(
+        lambda items: "<ul>\n" + "\n".join(f"<li>{item}</li>" for item in items) + "\n</ul>"
+    ),
+    SENTENCE.map(lambda s: f"<script>\n{s}\n</script>"),
+    LINES,
+)
+PYTHON_ELEMENTS = st.one_of(
+    SENTENCE.map(lambda s: "# " + s),
+    st.lists(SENTENCE, min_size=1, max_size=3).map(lambda s: "# " + "\n# ".join(s)),
+    st.tuples(WORD, LINES).map(
+        lambda t: f'def {t[0]}():\n    """{t[1]}"""\n    # {t[1].splitlines()[0]}\n    return 1'
+    ),
+    st.tuples(WORD, SENTENCE).map(lambda t: f'class {t[0].capitalize()}:\n    """{t[1]}"""'),
+    WORD.map(lambda w: f"{w} = 1  # inline"),
+)
+
+
+@given(document_of(HTML_ELEMENTS))
+def test_html_blocks_are_in_bounds_in_order_and_deterministic(text: str) -> None:
+    document = parse("html", text)
+
+    lines = text.split("\n")
+    starts = [block.start_line for block in document.blocks]
+    assert starts == sorted(starts)
+    for block in document.blocks:
+        assert 1 <= block.start_line <= block.end_line <= len(lines)
+        assert block.text.strip()
+    assert parse("html", text) == document
+
+
+@given(document_of(PYTHON_ELEMENTS))
+def test_python_blocks_are_in_bounds_apart_in_order_and_deterministic(text: str) -> None:
+    document = parse("python", text)
+
+    lines = text.split("\n")
+    previous_end = 0
+    for block in document.blocks:
+        assert 1 <= block.start_line <= block.end_line <= len(lines)
+        assert block.start_line > previous_end
+        previous_end = block.end_line
+        assert block.text.strip()
+        assert block.level == 0
+    assert parse("python", text) == document
+
+
+@given(st.text(max_size=300))
+def test_no_parser_raises_on_any_text(text: str) -> None:
+    for parser in PARSERS.values():
+        document = parser().parse(text.replace("\r", "\n"), "any")
+        assert isinstance(document, ParsedDocument)
+        assert all(isinstance(block, Block) for block in document.blocks)
+
+
+@given(st.binary(max_size=200))
+def test_decode_always_returns_text_without_carriage_returns(data: bytes) -> None:
+    text, encoding = decode(data)
+
+    assert "\r" not in text
+    assert encoding in {"utf-8", "utf-16", "cp1252", "latin-1"}
