@@ -708,6 +708,106 @@ def test_html_a_head_that_is_never_closed_ends_at_the_body() -> None:
     assert texts(parse("html", page)) == ["text"]
 
 
+def test_html_a_head_that_is_never_closed_ends_at_the_first_tag_not_of_a_head() -> None:
+    # Valid HTML5 with the optional tags left out: no </head>, no <body>.
+    page = (
+        "<!doctype html><html><head><meta charset=utf-8><title>T</title>"
+        "<h1>Hi</h1><p>text</p></html>"
+    )
+
+    document = parse("html", page)
+
+    assert texts(document) == ["Hi", "text"]
+    assert document.title == "T"
+
+
+def test_html_a_head_holds_its_meta_links_scripts_and_styles() -> None:
+    page = (
+        "<html><head><meta charset=utf-8><base href=/><link rel=x><title>T</title>"
+        "<style>p {}</style><script>var a;</script><noscript>no js</noscript>"
+        "<template><p>t</p></template></head><body><p>text</p></body></html>"
+    )
+
+    assert texts(parse("html", page)) == ["text"]
+
+
+@pytest.mark.parametrize("site", ["header", "footer"])
+@pytest.mark.parametrize("chrome", ["nav", "aside"])
+def test_html_chrome_that_is_never_closed_is_read_after_a_site_header_or_footer(
+    site: str, chrome: str
+) -> None:
+    page = (
+        "<html><head><title>Post</title></head><body>"
+        f"<{site}><h1>Blog</h1></{site}><{chrome}><a>Home</a><p>The real post text.</p>"
+        "</body></html>"
+    )
+
+    document = parse("html", page)
+
+    assert texts(document) == ["Home", "The real post text."]
+    assert document.title == "Post"
+
+
+def test_html_a_heading_in_the_site_header_is_not_the_title_of_a_page_without_one() -> None:
+    page = "<body><header><h1>Blog</h1></header><nav><a>Home</a><p>The real post text.</p></body>"
+
+    document = parse("html", page)
+
+    assert "The real post text." in texts(document)
+    assert document.title == "doc"  # no <title> and no heading left: the file name
+
+
+@pytest.mark.parametrize("chrome", ["nav", "aside", "header", "footer"])
+def test_html_chrome_that_is_never_closed_is_read_with_the_text_before_it(chrome: str) -> None:
+    page = f"<p>intro</p><{chrome}>menu<p>real</p>"
+
+    assert texts(parse("html", page)) == ["intro", "menu", "real"]
+
+
+def test_html_an_empty_article_does_not_hide_the_body_when_the_teaser_is_in_an_aside() -> None:
+    page = (
+        "<body><aside><article><p>Related teaser</p></article></aside><article></article>"
+        "<div>Real text</div></body>"
+    )
+
+    assert texts(parse("html", page)) == ["Real text"]
+
+
+def test_html_an_empty_main_does_not_hide_the_body() -> None:
+    assert texts(parse("html", "<body><p>text</p><main></main></body>")) == ["text"]
+
+
+def test_html_only_the_chrome_that_is_never_closed_is_read_and_the_closed_before_it_is_not() -> (
+    None
+):
+    page = "<body><nav>menu</nav><p>a</p><nav>more<p>b</p></body>"
+
+    assert texts(parse("html", page)) == ["a", "more", "b"]
+
+
+def test_html_chrome_never_closed_in_turn_is_read_one_name_at_a_time() -> None:
+    page = "<body><header>h</header><p>a</p><aside>s<nav>n<p>b</p></body>"
+
+    assert texts(parse("html", page)) == ["a", "sn", "b"]
+
+
+def test_html_a_script_that_is_never_closed_is_not_read_as_text() -> None:
+    assert texts(parse("html", "<p>a</p><script>var x = 1;")) == ["a"]
+
+
+@pytest.mark.parametrize("chrome", ["nav", "aside", "header", "footer"])
+def test_html_closed_chrome_is_left_out_as_before(chrome: str) -> None:
+    page = f"<body><p>a</p><{chrome}><p>junk</p></{chrome}><p>b</p></body>"
+
+    assert texts(parse("html", page)) == ["a", "b"]
+
+
+def test_html_a_page_that_ends_inside_its_chrome_is_read_the_same_every_time() -> None:
+    page = "<body><header>h</header><nav>x<p>one</p><aside>y<p>two</aside></body>"
+
+    assert parse("html", page) == parse("html", page)
+
+
 def test_html_nested_lists_give_each_item_its_own_block() -> None:
     page = "<ul><li>outer<ul><li>inner</li></ul>tail</li><li>second<p>para in item</p></li></ul>"
 
