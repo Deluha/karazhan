@@ -27,6 +27,7 @@ from karazhan._errors import (
     TowerNeedsMigrationError,
     TowerTooNewError,
     UnsupportedSQLiteError,
+    reason,
 )
 from karazhan._moroes import (
     Migration,
@@ -1078,3 +1079,8 @@ def test_a_stamp_that_fails_for_another_reason_is_not_swallowed(
         _moroes.write_session(layout, connection, "delete"),
     ):
         monkeypatch.setattr(_moroes, "_set_meta", broken)
+
+
+def test_a_reason_is_the_operating_systems_words_or_the_error_itself() -> None:
+    assert reason(OSError(28, "No space left on device")) == "No space left on device"
+    assert reason(OSError("something odd")) == "something odd"

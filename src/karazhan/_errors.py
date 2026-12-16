@@ -3,6 +3,11 @@
 from pathlib import Path
 
 
+def reason(error: OSError) -> str:
+    """Why a file system call failed, in the words of the operating system."""
+    return error.strerror or str(error)
+
+
 class KarazhanError(Exception):
     """Base of every failure Karazhan expects; the command line prints its message and exits 1."""
 

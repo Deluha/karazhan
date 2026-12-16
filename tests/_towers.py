@@ -1,5 +1,6 @@
 """Towers for the tests: the committed fixtures, and a schema one version ahead of them."""
 
+import os
 import shutil
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -11,6 +12,8 @@ from karazhan import _moroes
 from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
 
+# Root may search and read what permission bits forbid, so tests of those bits skip for it.
+RUNNING_AS_ROOT = getattr(os, "geteuid", lambda: -1)() == 0
 FIXTURES = Path(__file__).parent / "fixtures" / "towers"
 EXTRA_TABLE = Migration(2, "0002_extra_table", "CREATE TABLE extra (x INTEGER) STRICT;\n")
 

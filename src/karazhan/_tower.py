@@ -12,7 +12,13 @@ from types import TracebackType
 from typing import Self
 
 from karazhan import _moroes
-from karazhan._errors import ConfigError, KarazhanError, TowerExistsError, TowerNotFoundError
+from karazhan._errors import (
+    ConfigError,
+    KarazhanError,
+    TowerExistsError,
+    TowerNotFoundError,
+    reason,
+)
 
 PathLike = str | os.PathLike[str]
 
@@ -80,11 +86,24 @@ def _chosen_root(path: Path | None, environ: Mapping[str, str]) -> Path | None:
 
 
 def _has_tower(layout: Layout) -> bool:
+    """Whether ``tower.db`` is a file here.
+
+    Not ``Path.is_file``, which swallows a permission error on some Python versions: a directory
+    this user may not search is an error to report, not a place without a tower.
+    """
     try:
-        return layout.database.is_file()
-    except OSError as error:  # a directory this user may not search
-        reason = error.strerror or str(error)
-        raise KarazhanError(f"cannot look for a tower in {layout.root}: {reason}") from error
+        return stat.S_ISREG(os.stat(layout.database).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        raise KarazhanError(f"cannot look for a tower in {layout.root}: {reason(error)}") from error
+
+
+def _current_directory() -> Path:
+    try:
+        return Path.cwd().resolve()
+    except OSError as error:  # the directory was removed under the process
+        raise KarazhanError(f"the current directory no longer exists ({reason(error)})") from error
 
 
 def find_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
@@ -95,7 +114,7 @@ def find_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
         if not _has_tower(layout):
             raise TowerNotFoundError(f'tower not found in {chosen}; run "karazhan init" there')
         return layout
-    start = Path.cwd().resolve()
+    start = _current_directory()
     for directory in (start, *start.parents):
         layout = Layout(directory)
         if _has_tower(layout):
@@ -109,7 +128,7 @@ def create_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
     The directory is the given one, else ``KARAZHAN_TOWER``, else the current one. A file already
     there is kept, so a configuration written before ``init`` survives it.
     """
-    layout = Layout(_chosen_root(path, environ) or Path.cwd().resolve())
+    layout = Layout(_chosen_root(path, environ) or _current_directory())
     if _has_tower(layout):
         raise TowerExistsError(layout.directory)
     try:
@@ -120,8 +139,7 @@ def create_layout(path: Path | None, environ: Mapping[str, str]) -> Layout:
             if not file.exists():
                 file.write_text(text, encoding="utf-8")
     except OSError as error:
-        reason = error.strerror or str(error)
-        raise KarazhanError(f"cannot create {layout.directory}: {reason}") from error
+        raise KarazhanError(f"cannot create {layout.directory}: {reason(error)}") from error
     return layout
 
 

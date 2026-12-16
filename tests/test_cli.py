@@ -17,7 +17,7 @@ from karazhan import Tower, __version__, _moroes
 from karazhan._cli import _size, main
 from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
-from tests._towers import add_next_migration, fresh_tower, old_tower, writing
+from tests._towers import RUNNING_AS_ROOT, add_next_migration, fresh_tower, old_tower, writing
 
 COMMANDS = ["init", "status", "doctor", "export", "migrate"]
 
@@ -563,22 +563,39 @@ def test_an_export_into_a_missing_directory_is_one_line(tower: Layout) -> None:
     assert "Traceback" not in result.stderr
 
 
-def test_a_directory_this_user_may_not_search_is_one_line(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real = Path.is_file
-
-    def is_file(self: Path) -> bool:
-        if self.name == "tower.db":
-            raise PermissionError(errno.EACCES, "Permission denied", str(self))
-        return real(self)
-
-    monkeypatch.setattr(Path, "is_file", is_file)
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no search permission")
+@pytest.mark.skipif(RUNNING_AS_ROOT, reason="root may search any directory")
+def test_a_directory_this_user_may_not_search_is_one_line(home: Path) -> None:
+    locked = home / "locked"
+    locked.mkdir()
+    locked.chmod(0o000)
+    try:
+        result = run("status", "--tower", str(locked))
+    finally:
+        locked.chmod(0o700)
 
     assert_one_clean_line(
-        run("status"),
-        f"karazhan: cannot look for a tower in {home.resolve()}: Permission denied",
+        result, f"karazhan: cannot look for a tower in {locked.resolve()}: Permission denied"
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not remove a working directory")
+@pytest.mark.parametrize("command", ["status", "init"])
+def test_a_working_directory_that_was_removed_is_one_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    gone = home / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    result = run(command)
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stderr.startswith("karazhan: the current directory no longer exists (")
+    assert "Traceback" not in result.stderr
 
 
 def test_a_tower_that_cannot_be_created_is_one_line(home: Path) -> None:

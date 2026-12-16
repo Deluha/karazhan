@@ -26,6 +26,7 @@ from karazhan._errors import (
     TowerNeedsMigrationError,
     TowerTooNewError,
     UnsupportedSQLiteError,
+    reason,
 )
 
 if TYPE_CHECKING:
@@ -154,8 +155,9 @@ def guard(layout: "Layout", operation: str) -> Iterator[None]:
             raise TowerBusyError(BUSY_MESSAGE) from error
         raise KarazhanError(f"cannot {operation} the tower {layout.database}: {error}") from error
     except OSError as error:
-        reason = error.strerror or str(error)
-        raise KarazhanError(f"cannot {operation} the tower {layout.database}: {reason}") from error
+        raise KarazhanError(
+            f"cannot {operation} the tower {layout.database}: {reason(error)}"
+        ) from error
 
 
 def _create_private(path: Path) -> None:
@@ -614,9 +616,7 @@ def export_to(connection: sqlite3.Connection, destination: Path) -> None:
     except FileExistsError as error:
         raise KarazhanError(f"{destination} already exists; export does not overwrite") from error
     except OSError as error:
-        raise KarazhanError(
-            f"cannot write {destination}: {error.strerror or str(error)}"
-        ) from error
+        raise KarazhanError(f"cannot write {destination}: {reason(error)}") from error
     try:
         connection.execute("VACUUM INTO ?", (str(destination),))
     except BaseException:
