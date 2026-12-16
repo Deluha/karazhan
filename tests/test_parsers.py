@@ -673,6 +673,35 @@ def test_html_the_header_inside_main_is_kept_too() -> None:
     assert texts(parse("html", page)) == ["Doc", "text"]
 
 
+@pytest.mark.parametrize("furniture", ["header", "footer", "nav", "aside"])
+@pytest.mark.parametrize("root", ["main", "article"])
+def test_html_furniture_that_is_never_closed_does_not_empty_the_page(
+    furniture: str, root: str
+) -> None:
+    page = f"<body><{furniture}><p>site</p><{root}><p>content</p></{root}></body>"
+
+    assert texts(parse("html", page)) == ["content"]
+
+
+def test_html_furniture_closed_out_of_order_does_not_empty_the_page() -> None:
+    page = "<body><nav><p>n</p></aside><main><p>m</p></main></nav></body>"
+
+    assert texts(parse("html", page)) == ["m"]
+
+
+def test_html_both_passes_end_furniture_at_the_end_tag_of_its_own_tag() -> None:
+    # A stray end tag of another element does not close it, and a nested one does not open another.
+    page = "<body><aside><nav>x</aside><main><p>m</p></main><p>after</p></body>"
+
+    assert texts(parse("html", page)) == ["m"]
+
+
+def test_html_a_page_with_text_only_in_its_furniture_is_read_from_it() -> None:
+    page = "<body><nav><p>menu</p></nav><script>var a;</script></body>"
+
+    assert texts(parse("html", page)) == ["menu"]
+
+
 def test_html_a_head_that_is_never_closed_ends_at_the_body() -> None:
     page = "<html><head><title>T</title><body><p>text</p></body>"
 

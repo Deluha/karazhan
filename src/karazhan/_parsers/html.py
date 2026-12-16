@@ -5,8 +5,9 @@ from typing import ClassVar
 
 from karazhan._parsers._model import Block, Headings, ParsedDocument, stem
 
-# The head and the title go with the page furniture: the title is read on its own, for the document.
-_DROPPED = frozenset({"script", "style", "nav", "aside", "noscript", "template", "head", "title"})
+# Never text of the page: the title is read on its own, for the document.
+_RAW = frozenset({"script", "style", "noscript", "template", "head", "title"})
+_DROPPED = _RAW | {"nav", "aside"}
 # A page's header and footer are furniture, but those inside the ``main`` or ``article`` that is
 # read belong to its content: an article's own header holds its title.
 _PAGE_FURNITURE = frozenset({"header", "footer"})
@@ -27,25 +28,49 @@ def _collapse(text: str) -> str:
     return " ".join(text.split())
 
 
+class _Furniture:
+    """The element whose content is left out, shared by both passes so they agree on its extent.
+
+    One element at a time: the first furniture tag opened, followed by the depth of its own tag, so
+    a stray end tag of another element does not close it and nothing inside it opens another.
+    """
+
+    def __init__(self) -> None:
+        self.tag: str | None = None
+        self._depth = 0
+
+    def holds(self, tag: str, *, starting: bool, furniture: bool) -> bool:
+        """True when the event lies inside the element, or opens it (``furniture`` says it may)."""
+        if self.tag == "head" and starting and tag == "body":
+            self.tag = None  # a head that is never closed ends where the body starts
+        if self.tag is not None:
+            if tag == self.tag:
+                self._depth += 1 if starting else -1
+                if self._depth == 0:
+                    self.tag = None
+            return True
+        if starting and furniture:
+            self.tag = tag
+            self._depth = 1
+            return True
+        return False
+
+
 class _Tags(HTMLParser):
     """A first pass: which tags the document has outside its furniture, to choose what is read."""
 
-    def __init__(self) -> None:
+    def __init__(self, furniture: frozenset[str]) -> None:
         super().__init__(convert_charrefs=True)
         self.seen: set[str] = set()
-        self._furniture = 0  # the open elements whose content is left out
+        self._tags = furniture
+        self._furniture = _Furniture()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "body":
-            self._furniture = 0  # a head that is never closed ends where the body starts
-        if not self._furniture:
+        if not self._furniture.holds(tag, starting=True, furniture=tag in self._tags):
             self.seen.add(tag)
-        if tag in _FURNITURE:
-            self._furniture += 1
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in _FURNITURE:
-            self._furniture = max(0, self._furniture - 1)
+        self._furniture.holds(tag, starting=False, furniture=tag in self._tags)
 
 
 class _Pending:
@@ -70,17 +95,20 @@ class _Pending:
 class _Extractor(HTMLParser):
     """The second pass: the blocks inside the root element, outside the dropped ones."""
 
-    def __init__(self, text: str, root: str | None) -> None:
+    def __init__(self, text: str, root: str | None, furniture: frozenset[str]) -> None:
         super().__init__(convert_charrefs=True)
         self.blocks: list[Block] = []
         self._line_count = text.count("\n") + 1
         self._root = root
-        self._dropped_tags = _DROPPED if root in ("main", "article") else _DROPPED | _PAGE_FURNITURE
+        self._furniture_tags = furniture
+        # Inside the root that is read a header and a footer are its own, and kept.
+        self._dropped_tags = (
+            furniture - _PAGE_FURNITURE if root in ("main", "article") else furniture
+        )
         # Before, in or after the root element; each top-level article is a root of its own.
         self._root_state = "before" if root else "in"
         self._root_depth = 0
-        self._drop: str | None = None
-        self._drop_depth = 0
+        self._drop = _Furniture()
         self._pre = False
         self._table_depth = 0
         self._list_item = False
@@ -229,7 +257,7 @@ class _Extractor(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self._title_pieces.append(data)
-        if self._drop is None and self._root_state == "in":
+        if self._drop.tag is None and self._root_state == "in":
             self._add(data)
 
     # Which part of the document is read
@@ -254,25 +282,16 @@ class _Extractor(HTMLParser):
 
     def _dropped(self, tag: str, *, starting: bool) -> bool:
         """True when the event lies inside an element whose content is left out, or opens one."""
-        if self._drop == "head" and starting and tag == "body":
-            self._drop = None  # a head that is never closed ends where the body starts
-        if self._drop is not None:
-            if tag == self._drop:
-                self._drop_depth += 1 if starting else -1
-                if self._drop_depth == 0:
-                    self._drop = None
-            return True
+        idle = self._drop.tag is None
         # Outside the root a header and a footer are the page's, even when an article's are kept.
         furniture = tag in self._dropped_tags or (
-            tag in _PAGE_FURNITURE and self._root_state != "in"
+            tag in self._furniture_tags and tag in _PAGE_FURNITURE and self._root_state != "in"
         )
-        if starting and furniture:
-            if not (self._pre or self._table_depth):
-                self._flush()
-            self._drop = tag
-            self._drop_depth = 1
-            return True
-        return False
+        if not self._drop.holds(tag, starting=starting, furniture=furniture):
+            return False
+        if idle and not (self._pre or self._table_depth):
+            self._flush()
+        return True
 
 
 class HtmlParser:
@@ -282,13 +301,19 @@ class HtmlParser:
     verbatim: ClassVar[bool] = False
 
     def parse(self, text: str, path: str) -> ParsedDocument:
-        tags = _Tags()
-        tags.feed(text)
-        tags.close()
-        root = next((tag for tag in _ROOTS if tag in tags.seen), None)
-        extractor = _Extractor(text, root)
-        extractor.feed(text)
-        extractor.finish()
+        # Furniture that is never closed, or closed out of order, may hold the whole page. Then the
+        # page is read again with less left out: without its header and footer, then with only what
+        # is never text. So a page that has text is never empty.
+        for furniture in (_FURNITURE, _DROPPED, _RAW):
+            tags = _Tags(furniture)
+            tags.feed(text)
+            tags.close()
+            root = next((tag for tag in _ROOTS if tag in tags.seen), None)
+            extractor = _Extractor(text, root, furniture)
+            extractor.feed(text)
+            extractor.finish()
+            if extractor.blocks:
+                break
         blocks = tuple(extractor.blocks)
         title = extractor.title or next(
             (b.text for b in blocks if b.kind == "heading" and b.level == 1), stem(path)
