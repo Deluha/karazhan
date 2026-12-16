@@ -340,6 +340,9 @@ Confirmed at sign-off (owner, 2026-12-16):
   `KarazhanError`, `TowerNotFoundError`, `TowerNeedsMigrationError`, `TowerBusyError`.
 - Modules `_moroes.py` (the only one that runs SQL), `_tower.py`, `_errors.py`, `_migrations/`. The lint
   ban on `sqlite3` exempts `_moroes.py` and `tools/sqlite_info.py`; tests opt out per line. No banner.
+- After the phase review (owner, 2026-12-16): the run-time dependency becomes `click>=8.2`; `export` is
+  a read (no lock, no stamp, a `VACUUM INTO` snapshot); `migrate` also applies the configured journal mode
+  to a current tower, and `doctor` warns when the two differ; `workflows/schema-changes.md` as shown.
 
 ### Phase 4 — The Curator: ingestion
 

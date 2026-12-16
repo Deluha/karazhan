@@ -28,7 +28,7 @@ classifiers = [
     "Topic :: Text Processing :: Indexing",
     "Typing :: Typed",
 ]
-dependencies = ["click>=8.1"]
+dependencies = ["click>=8.2"]
 
 [project.urls]
 Homepage = "https://github.com/Deluha/karazhan"
