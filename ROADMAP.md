@@ -122,7 +122,7 @@ Phase 6 on, not first at release.
 | 1 — Foundations: engineering | Merged | [#3](https://github.com/Deluha/karazhan/pull/3) |
 | 2 — Foundations: agent guidance | Merged | [#4](https://github.com/Deluha/karazhan/pull/4) |
 | 3 — Moroes: the store | Merged | [#5](https://github.com/Deluha/karazhan/pull/5) |
-| 4 — The Curator: ingestion | In review | [#6](https://github.com/Deluha/karazhan/pull/6) |
+| 4 — The Curator: ingestion | Merged | [#6](https://github.com/Deluha/karazhan/pull/6) |
 | 5 — Maiden of Virtue: hygiene | Not started | |
 | 6 — Attumen: lexical search | Not started | |
 | 7 — Chess Event: evaluation | Not started | |
@@ -454,6 +454,45 @@ before the first index and the first baseline exist.
 Sign-off: the ruleset and where it comes from, the replacement text, whether an entropy rule is used (decided
 on measured false positives over documentation text), the behaviour on a match (*confirmed 2026-11-25:*
 redact and continue, not skip the file), the `purge` confirmation prompt.
+
+Confirmed at sign-off (owner, 2026-12-16):
+
+- Ruleset: the default config of gitleaks v8.30.1 (MIT, the version the pre-commit hook pins), vendored
+  unchanged (sha256 `e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf`) with its licence,
+  read with `tomllib` on first use; no dependency, no download. RE2 syntax is translated (`(?i)` mid-pattern
+  to a scoped group, `\z`, `[[:alnum:]]`) and every rule must compile; the path-only `pkcs12-file` is
+  dropped. Karazhan's overlay, version 1: a strict private-key rule (`BEGIN … PRIVATE KEY` line, base64
+  body lines, matching `END` line) replaces gitleaks'; an unquoted code identifier on the right of `=` is
+  never a generic secret.
+- Replacement: only the secret is replaced, by `[REDACTED:<rule-id>]`; a private-key block keeps its
+  `BEGIN` and `END` lines, its first body line becomes the marker and the others empty. No newline is added
+  or removed; the verbatim-parser property holds against the redacted text.
+- Entropy: gitleaks' `generic-api-key` (entropy 3.5 and its stopwords) is used. Measured over 7,497 local
+  files (2,988 documentation, 4,509 Python; 71.8 MB): 3 hits in documentation, all fake example passwords;
+  26 in all with the identifier exception, about 7 of them clearly not secrets.
+- On a match: redact and continue (*confirmed 2026-11-25*).
+- Fingerprint `redaction` = `{"ruleset": "gitleaks-8.30.1", "karazhan": 1}`; migration `0003` adds
+  `documents.redaction_version` (text, default `''`), a differing value makes the document stale;
+  `PRAGMA secure_delete = ON` on every writing connection.
+- `sync`: a `redacted` column (matches) between `skipped` and `passages`; JSON per source `redacted` and
+  `redactions` (`path`, `rule`, `line`; never the secret), `totals.redacted`; `SourceSync.redacted`,
+  `SourceSync.redactions`, `SyncReport.redacted`; with `--verbose`, `karazhan: redacted N in PATH (rules)`
+  on standard error.
+- `karazhan purge (--source NAME | --path GLOB [--source NAME] | --text TEXT) [--yes] [--dry-run]` with
+  `--tower` and `--json`: a source, documents by `fnmatch` on the relative POSIX path, or every whole
+  document with a passage containing the literal text; then a `TRUNCATE` checkpoint and `VACUUM`. Output
+  `purged N documents (M passages) from K source(s)`; for a path or text purge a standard-error note that
+  the next sync indexes the files again unless they are ignored. `Tower.purge(*, source=None, path=None,
+  text=None, dry_run=False) -> PurgeReport` (in `__all__`; `to_dict`: `schema_version`, `dry_run`,
+  `documents` of `source` and `path`, `passages`). A text purge does not stick; extra redaction patterns
+  are a v0.2 candidate.
+- Prompt on standard error: `karazhan: purge N documents (M passages) from source "NAME"? This cannot be
+  undone. [y/N]:`; `--yes` skips it; without a terminal and without `--yes`, exit 1 with `karazhan: purge
+  needs --yes when not run at a terminal`; `--dry-run` lists and writes nothing; the Python API never asks.
+- Test secrets are assembled at run time, so `.gitleaks.toml` is unchanged. The read-only test also patches
+  the operating system's write calls so it runs as root. Review stops at a round with no important
+  finding, at most four rounds on the rule translation; what remains goes to the pull request's known
+  limitations.
 
 ### Phase 6 — Attumen: lexical search
 
