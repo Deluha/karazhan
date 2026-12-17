@@ -517,6 +517,8 @@ Confirmed at sign-off (owner, 2026-12-16):
   line, and body lines with a short prefix (whitespace, `#`, `//`, `--`, `;`, `>`, `*`, a quote) and suffix
   (`\n`, a closing quote, `+`, `,`); it still needs base64 body lines, is re-measured on the sign-off corpus
   (every real key file found, no code that only quotes the headers), and stays overlay version 1.
+  The lesson from the click 8.2 prompt bug goes into `qa-and-ci.md`: a change that calls a dependency API
+  the code did not use before runs the suite at the lowest supported versions before review.
 
 ### Phase 6 — Attumen: lexical search
 
