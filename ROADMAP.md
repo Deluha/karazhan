@@ -524,6 +524,13 @@ Confirmed at sign-off (owner, 2026-12-16):
   takes `\/` escapes, and `SECURITY.md` lists the shapes still missed. The command line's private purge
   re-check and backups count stay private until Phase 10 decides their public shape; early Python 3.11
   patch releases and the timing tests' limits go to the pull request's known limitations.
+- After the last review round (owner, 2026-12-17): the translator joins the nested lazy leads of five rules
+  and rewrites the two `curl` rules to break lines only at `\n` and start at the word; when a lone `\r`
+  breaks lines after the `curl` line and two headers are in reach, the first header's token is redacted
+  where gitleaks takes the second, a known limitation pinned by a test. `nuget-config-password` stays slow
+  on a crafted line (it runs on no v0.1 file type), a known limitation. Step 8 of
+  `workflows/adding-a-parser.md` (a path-conditioned rule starts to run when a parser adds its suffix)
+  stands, as does `karazhan: the source name is not valid UTF-8; choose another with --name`.
 
 ### Phase 6 — Attumen: lexical search
 
