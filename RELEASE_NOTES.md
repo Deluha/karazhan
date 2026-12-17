@@ -137,6 +137,12 @@ while the version is 0.x, a minor release may break a public item, and the entry
   nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
   code is 0. At a terminal, standard error also shows `Attumen found N passages in T ms`. `--json` has
   `schema_version`, `query` and `results`.
+- The latency check of the design envelope: `tests/test_latency.py` builds a generated tower of 100,000
+  passages and times 200 searches (questions, keywords, an identifier, a prefix, a phrase) through
+  `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It runs in CI as
+  `ci-latency`, and locally with `KARAZHAN_LATENCY=1`. To meet it, search ranks and cuts the hits inside the
+  index before it reads their documents and sources, which halves the time of a query that matches most of
+  the tower, such as a prefix of a common word; the results and their order are unchanged.
 - A test that runs every command against a read-only source, and against sources whose write calls are
   guarded, so that a write to, a move of or a deletion in a source fails it. Git is run with
   `--no-optional-locks`.

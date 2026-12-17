@@ -174,7 +174,7 @@ document, or counted as unsupported, as below.
   document title and file path, tokenized with `porter unicode61 remove_diacritics 2` (stemming, case and
   diacritics ignored; provisional, until the evaluation of Phase 7). It holds the redacted text, is kept in
   step with the passages by the same transaction that writes them, and is recorded in the fingerprint
-  (`tokenizer`); a tower built before it is indexed by `karazhan migrate`. Nothing searches it yet.
+  (`tokenizer`); a tower built before it is indexed by `karazhan migrate`. `karazhan search` reads it.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
@@ -317,6 +317,13 @@ document's), and `revision` and `revision_dirty` (the source's as of its last sy
 that a surface can say "the source changed since this was indexed". `score` is the negated BM25 rank:
 higher is better, and it compares only between the results of one query. The order of the results is what
 counts.
+
+**How fast it is.** The design envelope is a lexical search with a 95th percentile under 100 ms in a warm
+process on a tower of 100,000 passages (roughly 10,000 documents). The index ranks and cuts first, so the
+cost follows the passages a query matches and not the size of the tower. `ci-latency` checks it in CI on a
+generated tower of that size, with questions, keyword queries, an identifier, a prefix and a phrase, and
+fails at twice the envelope, 200 ms, to leave room for a shared runner. `CONTRIBUTING.md` says how to run
+it locally.
 
 From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None)` returns a list of
 `SearchResult`, each filter being a string (one value) or a sequence of strings. A `SearchResult` is a
