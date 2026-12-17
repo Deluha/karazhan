@@ -123,8 +123,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - Attumen, lexical search: `karazhan search QUERY [-n/--limit N] [--source NAME]... [--path GLOB]...
   [--type TYPE]...`, with `--tower` and `--json`, and `Tower.search(query, *, limit=10, sources=None,
   paths=None, types=None)`, which returns `SearchResult`s (new public names; `heading_path` is a tuple).
-  A query is never search syntax: text in a pair of `"` is a phrase, a word ending in `*` is a prefix, a
-  word with no letter or digit is dropped, and a query uses at most 32 words in all, counting every word
+  A query is never search syntax: text in a pair of `"` is a phrase, a word ending in `*` is a prefix of
+  a word's English stem (`run*`, not `runn*`), a word with no letter or digit is dropped, and a query
+  uses at most 32 words in all, counting every word
   of a phrase and every word of a term as the index reads it (a term past the limit is cut after its last
   word within it, and a prefix loses its `*`). Passages with every word come first; when there are fewer
   than the limit and the query has two words or more, passages with any word fill the rest, leaving out a

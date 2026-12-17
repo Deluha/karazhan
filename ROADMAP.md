@@ -615,6 +615,12 @@ Confirmed at sign-off (owner, 2026-12-17):
   finishes`; the `search` help line `A QUERY that starts with - needs -- before it: karazhan search --
   "-the".`; the README's sentences on `source remove`, purge and the cap; `TypeError("limit must be an
   int")` from `Tower.search`.
+- After the fourth review (owner, 2026-12-17): review stops here, as agreed. Two prefix findings are known
+  limitations for Phase 7's sweep: a short prefix is expanded over every word it starts (`b*` took about 2 s
+  on the reviewer's 100,000-passage tower; a prefix index on 1 to 3 letters tripled the index, 62 MB to
+  197 MB, on the generated one), and a prefix matches English stems, so `authenticat*` finds nothing; the
+  README says both, and the latency check reports a short prefix without asserting it. An export after
+  `source remove` copies the terms it left, as `SECURITY.md` says.
 
 ### Phase 7 — Chess Event: evaluation
 

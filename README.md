@@ -285,7 +285,9 @@ it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only wor
   unless every word of the query is that common. The first step still needs every word.
 - **Phrases and prefixes only when typed.** Words between a pair of `"` are a phrase, found in that order
   and next to each other: `"reset a password"`. A word ending in `*` is a prefix: `auth*` finds `auth`,
-  `authentication` and `authorize`. A `"` with no partner is ignored.
+  `authentication` and `authorize`. The index keeps English word stems, and a prefix is matched against
+  them: `run*` finds `running`, but `runn*` and `authenticat*` find nothing, as the stems are `run` and
+  `authent`. A `"` with no partner is ignored.
 - **What is dropped.** A word or phrase with no letter or digit (`--`, `???`) is dropped; a repeated word
   counts once, whatever its case; a query with nothing left finds nothing.
 - **At most 32 words.** A query uses 32 words in all, counting every word of a phrase and every word
@@ -334,7 +336,9 @@ counts.
 
 **How fast it is.** The design envelope is a lexical search with a 95th percentile under 100 ms in a warm
 process on a tower of 100,000 passages (roughly 10,000 documents). The index ranks and cuts first, so the
-cost follows the passages a query matches and not the size of the tower. `ci-latency` checks it in CI on a
+cost follows the passages a query matches rather than the size of the tower, with one exception: a short
+prefix such as `b*` is expanded over every word of the index that starts with it, and takes a second or
+more on a tower of that size. `ci-latency` checks it in CI on a
 generated tower of that size, with questions, keyword queries, an identifier, a prefix and a phrase, and
 fails at twice the envelope, 200 ms, to leave room for a shared runner. `CONTRIBUTING.md` says how to run
 it locally.

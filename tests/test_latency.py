@@ -165,10 +165,14 @@ def _percentile(values: list[float], fraction: float) -> float:
 
 
 FILTERED_QUERY = "how do I configure the server"  # common words: the filter prunes many matches
-FILTERED = {
-    "by source": {"sources": ["docs"]},
-    "by paths": {"paths": ["area7/*"]},
-}
+# Reported, not asserted, so CI logs show the cost of the known limitations (ROADMAP.md, Phase 6):
+# a filter, and a short prefix, which FTS5 expands over every word it starts (seconds each).
+REPORTED: tuple[tuple[str, str, dict[str, list[str]], int], ...] = (
+    ("by source", FILTERED_QUERY, {"sources": ["docs"]}, TIMED // 4),
+    ("by paths", FILTERED_QUERY, {"paths": ["area7/*"]}, TIMED // 4),
+    ("short prefix", "b*", {}, 5),
+    ("rare+prefix", "zzzz a* b*", {}, 5),
+)
 
 
 def _report(line: str) -> None:
@@ -207,11 +211,11 @@ def test_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) ->
             f" p95={_percentile(values, 0.95):6.1f} ms max={max(values):6.1f} ms"
         )
     p95 = _percentile(every, 0.95)
-    for label, filters in FILTERED.items():  # reported, not asserted: CI logs show the cost
+    for label, query, filters, runs in REPORTED:
         values = []
-        for _ in range(TIMED // 4):
+        for _ in range(runs):
             started = time.perf_counter()
-            tower.search(FILTERED_QUERY, limit=LIMIT, **filters)
+            tower.search(query, limit=LIMIT, **filters)
             values.append((time.perf_counter() - started) * 1000)
         _report(
             f"{label:12} n={len(values):3} p50={statistics.median(values):6.1f} ms"
