@@ -135,8 +135,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   source, a type by parser name (`html`, `markdown`, `python`, `rst`, `text`); the limit applies after
   them. Human output is the citation, the heading path and an indented snippet per result; with no match
   nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
-  code is 0. At a terminal, standard error also shows `Attumen found N passages in T ms`. `--json` has
-  `schema_version`, `query` and `results`. The limit is 1 to 2**63 - 1 (a larger one is a usage error, and
+  code is 0. At a terminal, when something matches, standard error also shows `Attumen found N passages
+  in T ms`. `--json` has `schema_version`, `query` and `results`. The limit is 1 to 2**63 - 1 (a larger one is a usage error, and
   a `ValueError` from `Tower.search`). The human layout spells out control characters of the text as
   `\x1b`, and every command prints a character the console cannot encode as `\u65e5` instead of failing.
   `source remove`, like a `sync` that changes a passage, leaves the old terms in the full-text index until

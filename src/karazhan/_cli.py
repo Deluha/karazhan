@@ -510,10 +510,10 @@ def search(
     if as_json:
         _show(results_to_dict(query, results), True, "")
         return
-    if results:
-        click.echo(_search_text(results))
-    else:
+    if not results:
         click.echo(f'karazhan: no passage matches "{printable(query)}"', err=True)
+        return
+    click.echo(_search_text(results))
     if _is_terminal():
         click.echo(
             f"Attumen found {_count(len(results), 'passage')} in {milliseconds} ms", err=True

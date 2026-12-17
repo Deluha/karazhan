@@ -1242,20 +1242,22 @@ def test_search_at_a_terminal_ends_with_the_banner_on_standard_error(
     assert result.stdout.startswith("docs/")
 
 
-@pytest.mark.parametrize(
-    ("query", "banner"),
-    [("alpha", "1 passage in 7 ms"), ("zzz", "0 passages in 7 ms")],
-)
-def test_the_banner_says_one_passage_in_the_singular_and_comes_after_the_message(
-    tower: Layout, monkeypatch: pytest.MonkeyPatch, query: str, banner: str
+def test_the_banner_says_one_passage_in_the_singular(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     searchable(tower.root)
     at_terminal(monkeypatch, 3.0, 3.0079)
 
-    result = run("search", query)
+    assert run("search", "alpha").stderr == "Attumen found 1 passage in 7 ms\n"
 
-    message = "" if query == "alpha" else f'karazhan: no passage matches "{query}"\n'
-    assert result.stderr == f"{message}Attumen found {banner}\n"
+
+def test_no_banner_follows_the_no_match_message(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searchable(tower.root)
+    at_terminal(monkeypatch, 3.0, 3.0079)
+
+    assert run("search", "zzz").stderr == 'karazhan: no passage matches "zzz"\n'
 
 
 def test_the_banner_is_left_out_with_json_and_when_standard_error_is_not_a_terminal(

@@ -313,7 +313,8 @@ that cannot encode a character (a redirect on Windows uses the code page) every 
 
 With no match nothing goes to standard output; `karazhan: no passage matches "QUERY"` goes to standard
 error and the exit code is 0. At a terminal only, standard error also gets the line
-`Attumen found 3 passages in 12 ms` (`1 passage` for one), never with `--json`.
+`Attumen found 3 passages in 12 ms` (`1 passage` for one), never with `--json` and never when nothing
+matches.
 
 `--json` prints one document: `schema_version`, `query` and `results` (an empty list for no match). Each
 result has, in this order, `citation`, `source`, `path`, `title`, `heading_path` (a list), `start_line`,

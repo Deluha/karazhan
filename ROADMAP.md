@@ -587,6 +587,22 @@ Confirmed at sign-off (owner, 2026-12-17):
 - The module-map row of `_attumen.py` is a guidance change; the owner allows running the guidance evals as
   a multi-agent workflow. No dependency, no download. Review stops at a round with no important finding, at
   most four rounds on the query builder; what remains goes to the pull request's known limitations.
+- During implementation (owner, 2026-12-17): an unknown type in the Python API raises `KarazhanError`
+  (`no file type named 'docx'; the types are html, markdown, python, rst, text`); `limit` below 1 raises
+  `ValueError("limit must be at least 1")`, above `2**63 - 1` `ValueError("limit must be at most
+  9223372036854775807")`, and `--limit` takes the same range; an empty filter is no filter; a quote ends a
+  word, a pair of quotes around no token is dropped, a phrase's spaces collapse, `a*b` is a plain term,
+  `foo` and `"foo"` are one term and `foo*` another; a lone surrogate or NUL reads as a space; a path glob
+  that is not UTF-8 matches nothing; the help texts stand; the common-term count is over the whole tower;
+  a snippet may repeat the passage's heading line. No banner when nothing matches. Search ranks and cuts
+  in the index before joining the fields (p95 146 ms to about 70 ms on the generated tower).
+- After the first review (owner, 2026-12-17): a character the console cannot encode is written as an
+  escape (`\u65e5`) by every command; search's human output and the shared message helper spell out
+  control characters (`\x1b`); `SECURITY.md` says `source remove` leaves terms in the index until a
+  purge; the line on the index triggers in `workflows/schema-changes.md`. Known limitations of the pull
+  request: the latency of filtered queries and of queries whose every term is common, the question kind's
+  own p95 above 100 ms while the blended p95 passes, and a few code points that Python and SQLite class
+  differently.
 
 ### Phase 7 — Chess Event: evaluation
 
