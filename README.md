@@ -45,6 +45,8 @@ karazhan migrate           # bring a tower up to this version and its configurat
 karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
 karazhan source list       # the sources, with their document counts and when each was last synced
 karazhan source remove docs  # forget a source and its indexed text; the files are not touched
+karazhan purge --text "an old password" --dry-run  # which documents hold that text; nothing is written
+karazhan purge --source docs --yes  # remove a source and clear its text from the tower file, no question
 karazhan sync              # read the sources and bring the index up to date
 karazhan sync docs --dry-run  # what a sync would do, without writing anything
 ```
@@ -70,6 +72,43 @@ installed); `--kind auto`, the default, picks `git` at the top of a work tree an
 `source remove NAME` deletes the source's rows, with its documents and passages, from the tower and asks no
 question; it never touches a file on disk. From Python: `Tower.add_source`, `Tower.sources` and
 `Tower.remove_source`, which return `SourceInfo`; an unknown name raises `SourceNotFoundError`.
+
+### Purging
+
+`karazhan purge` removes text from the tower and from the tower's file. It takes one selection:
+
+- `--source NAME` alone removes the source with everything it holds, as `source remove` does;
+- `--path GLOB` removes the documents whose path in their source (relative, with `/`) matches the glob,
+  by `fnmatch`, case-sensitively and with `*` also matching `/`; `--source NAME` narrows it to one source;
+- `--text TEXT` removes every whole document with a passage that contains exactly that text (a literal
+  string, case-sensitive, not a pattern; it must sit inside one passage); `--source NAME` narrows it too.
+
+`--path` and `--text` do not combine, and an empty one is refused (usage error, exit 2). An unknown source
+is an error (exit 1) before anything is written.
+
+Unless `--yes` is given, it counts what would go and asks on standard error, with the default No:
+`karazhan: purge 3 documents (12 passages) from source "docs"? This cannot be undone. [y/N]:` (for several
+sources, `from 2 sources`). Any answer but `y` or `yes` stops with exit 1 and removes nothing; without a
+terminal on standard input and without `--yes` it stops with `purge needs --yes when not run at a
+terminal`. A selection that finds nothing asks nothing and writes nothing. `--dry-run` lists the
+documents, one `SOURCE/PATH` per line, then `would purge N documents (M passages) from K sources`, asks
+nothing and writes nothing. A real purge prints `purged N documents (M passages) from K sources` and, for
+`--path` or `--text`, a note on standard error: the files are still in the source, so the next sync
+indexes them again unless they are ignored (a purge by path or text does not stick; add the file to a
+`.karazhanignore`). `--json` prints the report: `schema_version`, `dry_run`, `sources` (the names
+touched), `documents` (each `source` and `path`) and `passages`.
+
+The removed text does not only vanish from query results. The rows are deleted in one transaction, under
+the write lock, so the documents removed are the ones confirmed (if another command changed them while the
+question was open, nothing is removed and the command says so); SQLite then overwrites deleted pages
+(`secure_delete`), empties the write-ahead log (`wal_checkpoint(TRUNCATE)`) and rebuilds the file
+(`VACUUM`), so no free page or log frame keeps the text. If another process is reading the tower and holds
+the log, the purge says so and exits 1: the rows are gone, and the next command that writes finishes the
+job. It does not reach copies made earlier (`karazhan export` files and `.karazhan/backups/`) nor what the
+file system or a backup program keeps of blocks the tower file once held. From Python, `Tower.purge(*,
+source=None, path=None, text=None, dry_run=False)` returns a `PurgeReport` (its documents are
+`PurgedDocument`s), never asks, and raises `ValueError` for a selection that is missing, empty or both a
+path and a text.
 
 ### Syncing
 
@@ -203,7 +242,7 @@ with `karazhan export`, not with `cp`.
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
-A command that writes (`init`, `migrate`, `source add`, `source remove`, `sync`) holds a lock on
+A command that writes (`init`, `migrate`, `source add`, `source remove`, `purge`, `sync`) holds a lock on
 `.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export` and
 `sync --dry-run` only read and take no lock; `export` copies one consistent snapshot, even while
 another command writes.

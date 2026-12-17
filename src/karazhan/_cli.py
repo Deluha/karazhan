@@ -8,6 +8,7 @@ import logging
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -18,6 +19,7 @@ from karazhan import (
     ExportResult,
     KarazhanError,
     MigrateResult,
+    PurgeReport,
     SourceInfo,
     SourceSync,
     Status,
@@ -90,6 +92,14 @@ def _table(
 
 def _documents(count: int) -> str:
     return f"{count} document{'' if count == 1 else 's'}"
+
+
+def _passages(count: int) -> str:
+    return f"{count} passage{'' if count == 1 else 's'}"
+
+
+def _sources_count(count: int) -> str:
+    return f"{count} source{'' if count == 1 else 's'}"
 
 
 def _sources_text(sources: list[SourceInfo]) -> str:
@@ -403,3 +413,99 @@ def sync(
                 _echo_redactions(source_report)
         if dry_run:
             click.echo("karazhan: dry run: nothing was written", err=True)
+
+
+def _purge_text(report: PurgeReport, verb: str) -> str:
+    return (
+        f"{verb} {_documents(len(report.documents))} ({_passages(report.passages)})"
+        f" from {_sources_count(len(report.sources))}"
+    )
+
+
+def _input_is_terminal() -> bool:
+    return sys.stdin.isatty()
+
+
+def _confirm_purge(plan: PurgeReport) -> None:
+    """Ask on standard error, and raise unless the answer is y or yes: the default is no."""
+    if not _input_is_terminal():
+        raise KarazhanError("purge needs --yes when not run at a terminal")
+    where = (
+        f'source "{plan.sources[0]}"'
+        if len(plan.sources) == 1
+        else _sources_count(len(plan.sources))
+    )
+    question = (
+        f"karazhan: purge {_documents(len(plan.documents))} ({_passages(plan.passages)})"
+        f" from {where}? This cannot be undone. [y/N]"
+    )
+    try:
+        answer = click.prompt(question, default="n", show_default=False, err=True)
+    except click.Abort:  # the end of the input, or an interrupt
+        answer = "n"
+    if answer.strip().lower() not in ("y", "yes"):
+        raise KarazhanError("purge cancelled; nothing was removed")
+
+
+@main.command(cls=_Command)
+@click.option("--source", "source_name", metavar="NAME", help="Purge this source whole, or narrow.")
+@click.option(
+    "--path",
+    "glob",
+    metavar="GLOB",
+    help="Purge the documents whose path in the source matches this glob (case-sensitive; * also"
+    " matches /).",
+)
+@click.option(
+    "--text",
+    metavar="TEXT",
+    help="Purge every document with a passage that contains this exact text (case-sensitive).",
+)
+@click.option("--yes", is_flag=True, help="Do not ask first.")
+@click.option("--dry-run", is_flag=True, help="List what would be removed and write nothing.")
+def purge(
+    tower_path: Path | None,
+    as_json: bool,
+    source_name: str | None,
+    glob: str | None,
+    text: str | None,
+    yes: bool,
+    dry_run: bool,
+) -> None:
+    """Remove a source, documents by path or by text from the tower, and from the file itself.
+
+    Choose --source NAME alone, --path GLOB (with --source to narrow it) or --text TEXT (likewise).
+    The tower's file is compacted afterwards, so the removed text is not left in its free pages or
+    its write-ahead log. The files in the source stay: after a --path or --text purge the next sync
+    indexes them again unless they are ignored.
+    """
+    if source_name is None and glob is None and text is None:
+        raise click.UsageError("purge needs --source, --path or --text")
+    if glob is not None and text is not None:
+        raise click.UsageError("--path and --text cannot be used together")
+    if glob == "" or text == "":
+        raise click.UsageError("--path and --text must not be empty")
+    with Tower.open(tower_path) as tower:
+        plan = tower.purge(source=source_name, path=glob, text=text, dry_run=True)
+        if dry_run or not plan.sources:
+            report = plan if dry_run else replace(plan, dry_run=False)
+        else:
+            if not yes:
+                _confirm_purge(plan)
+            # Not the public purge: it removes only what the answer was for (see Tower._purge).
+            report = tower._purge(source_name, glob, text, dry_run=False, confirmed=plan)
+    if as_json:
+        _show(report.to_dict(), True, "")
+        return
+    if dry_run:
+        for document in report.documents:
+            click.echo(f"{document.source}/{document.path}")
+    click.echo(_purge_text(report, "would purge" if dry_run else "purged"))
+    if dry_run:
+        click.echo("karazhan: dry run: nothing was written", err=True)
+    elif report.documents and (glob is not None or text is not None):
+        click.echo(
+            "karazhan: the files are still in the source; the next sync indexes them again"
+            " unless they are ignored",
+            err=True,
+        )

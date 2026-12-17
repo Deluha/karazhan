@@ -1,6 +1,7 @@
 """Moroes: the store, the only module that opens a SQLite connection or runs a statement."""
 
 import ctypes
+import fnmatch
 import functools
 import itertools
 import json
@@ -425,13 +426,14 @@ def _set_meta(connection: sqlite3.Connection, rows: dict[str, str]) -> None:
         )
 
 
-def _checkpoint(connection: sqlite3.Connection) -> None:
-    """Fold the write-ahead log into the database and empty it.
+def _checkpoint(connection: sqlite3.Connection) -> bool:
+    """Fold the write-ahead log into the database and empty it; say whether it all was.
 
     Best effort: a reader that is still reading holds part of the log, and the next write command
-    folds it instead.
+    folds it instead. In a rollback journal there is no log, and the answer is yes.
     """
-    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    busy, _log, _moved = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    return bool(busy == 0)
 
 
 def create_tower(layout: "Layout", journal_mode: str) -> None:
@@ -657,6 +659,104 @@ def remove_source(connection: sqlite3.Connection, name: str) -> SourceRow:
             raise _no_such_source(name)
         connection.execute("DELETE FROM sources WHERE name = ?", (name,))
         return found[0]
+
+
+@dataclass(frozen=True)
+class PurgePlan:
+    """What a purge removes: the sources it touches, its documents by source and path, passages."""
+
+    sources: tuple[str, ...]
+    documents: tuple[tuple[str, str], ...]
+    passages: int
+
+
+PURGE_INCOMPLETE = (
+    "the rows were removed, but another process is reading the tower, so the removed text may"
+    ' remain in its file; run a command that writes, such as "karazhan sync", once it has finished'
+)
+PURGE_CHANGED = "the tower changed while waiting for the answer; nothing was purged, run it again"
+
+
+def _purge_matches(
+    connection: sqlite3.Connection, source: str | None, path: str | None, text: str | None
+) -> tuple[PurgePlan, list[int]]:
+    """The plan and the ids of its documents: ``path`` is an ``fnmatch`` glob on the relative path.
+
+    The text is matched by ``instr`` on the bound value, never by building a pattern from it, so it
+    is a literal and a case-sensitive one. An unknown source is an error.
+    """
+    if source is not None and not _source_rows(connection, "WHERE s.name = ?", source):
+        raise _no_such_source(source)
+    rows = connection.execute(
+        "SELECT d.id, s.name, d.path, (SELECT count(*) FROM passages p WHERE p.document_id = d.id)"
+        " FROM documents d JOIN sources s ON s.id = d.source_id"
+        " WHERE (?1 IS NULL OR s.name = ?1)"
+        " AND (?2 IS NULL OR EXISTS (SELECT 1 FROM passages p"
+        "  WHERE p.document_id = d.id AND instr(p.text, ?2) > 0))"
+        " ORDER BY s.name, d.path",
+        (source, text),
+    ).fetchall()
+    found = [row for row in rows if path is None or fnmatch.fnmatchcase(row[2], path)]
+    sources = (source,) if source and path is None and text is None else ()
+    return (
+        PurgePlan(
+            sources=sources or tuple(dict.fromkeys(row[1] for row in found)),
+            documents=tuple((row[1], row[2]) for row in found),
+            passages=sum(row[3] for row in found),
+        ),
+        [row[0] for row in found],
+    )
+
+
+def purge_plan(
+    connection: sqlite3.Connection, source: str | None, path: str | None, text: str | None
+) -> PurgePlan:
+    """What ``purge`` would remove, writing nothing."""
+    return _purge_matches(connection, source, path, text)[0]
+
+
+def _scrub(connection: sqlite3.Connection) -> bool:
+    """Make the file itself forget what was deleted, and say whether it did.
+
+    ``secure_delete`` zeroes a page when its row goes, but in write-ahead logging the file still
+    holds the old page until a checkpoint copies the new one over it, and the freed pages stay in
+    the file until ``VACUUM`` rebuilds it. A reader in the way (a rollback journal needs the whole
+    file, a checkpoint waits for readers) leaves the work undone: the answer is no.
+    """
+    _checkpoint(connection)
+    try:
+        connection.execute("VACUUM")  # cannot run inside a transaction
+    except sqlite3.OperationalError as error:
+        if not _is_busy(error):
+            raise
+        return False
+    return _checkpoint(connection)
+
+
+def purge(
+    connection: sqlite3.Connection,
+    source: str | None,
+    path: str | None,
+    text: str | None,
+    expected: PurgePlan | None,
+) -> PurgePlan:
+    """Remove the documents a selection finds (a source alone: the source with all it holds).
+
+    The selection is made again inside the write transaction, and when ``expected`` is given and
+    differs, nothing is removed: what was shown to be confirmed is what goes. The caller holds the
+    writer. Then the file is scrubbed, and ``KarazhanError`` says when a reader prevented that.
+    """
+    with _transaction(connection):
+        plan, ids = _purge_matches(connection, source, path, text)
+        if expected is not None and plan != expected:
+            raise KarazhanError(PURGE_CHANGED)
+        if source is not None and path is None and text is None:
+            connection.execute("DELETE FROM sources WHERE name = ?", (source,))
+        else:
+            connection.executemany("DELETE FROM documents WHERE id = ?", [(id_,) for id_ in ids])
+    if plan.sources and not _scrub(connection):
+        raise KarazhanError(PURGE_INCOMPLETE)
+    return plan
 
 
 @dataclass(frozen=True)
