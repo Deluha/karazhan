@@ -7,9 +7,11 @@ one), with the tower outside both. Three views of it:
 - the source trees are identical afterwards: every path, its bytes, its mode and its mtime, ``.git``
   included, and nothing added or removed;
 - the same on trees whose permission bits forbid writing (which proves nothing as root);
-- the operating system's write calls are patched to refuse a target inside a source, which holds as
-  root and on every platform. A refusal is recorded as well as raised, since a per-file step of the
-  engine may swallow the exception.
+- Python's write calls (the ``os``, ``io``, ``shutil``, ``pathlib`` and ``subprocess`` wrappers) are
+  patched to refuse a target inside a source, which holds as root and on every platform. A write
+  from C code (SQLite) does not pass through them: only the snapshot comparison covers it. A
+  refusal is recorded as well as raised, since a per-file step of the engine may swallow the
+  exception.
 
 The guard and the snapshot are tested themselves: each kind of write is refused inside a source and
 allowed outside, a write injected into the engine is caught, and the snapshot sees a write that
@@ -549,7 +551,7 @@ CHANGES: dict[str, Callable[[Path], object]] = {
     "only the mtime": lambda root: os.utime(root / "a.md", ns=(1, 1)),
     "only the mode": lambda root: (root / "a.md").chmod(0o444),
     "only a folder's mtime": lambda root: os.utime(root / "empty", ns=(1, 1)),
-    "a link": lambda root: (root / "empty").rename(root / "renamed"),
+    "a renamed folder": lambda root: (root / "empty").rename(root / "renamed"),
 }
 
 

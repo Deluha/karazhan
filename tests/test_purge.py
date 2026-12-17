@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import click
 import pytest
 from click.testing import CliRunner, Result
 
@@ -519,7 +520,7 @@ def test_a_yes_answer_purges_and_the_question_goes_to_standard_error(
         f'karazhan: purge 4 documents ({passages_text(passages)}) from source "docs"?'
         " This cannot be undone. [y/N]: "
     )
-    assert result.stderr == question + answer  # the runner echoes the input, as a terminal does
+    assert result.stderr == question  # a terminal echoes the answer; the runner does not
 
 
 @pytest.mark.parametrize("answer", ["n\n", "\n", "maybe\n", "yess\n", ""])
@@ -556,6 +557,43 @@ def test_yes_asks_nothing(home: Path) -> None:
 
     assert result.exit_code == 0
     assert "[y/N]" not in result.stderr
+
+
+@pytest.mark.usefixtures("terminal")
+def test_the_question_leaves_standard_output_to_the_result(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def prompt(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("click.prompt writes a space to standard output before click 8.4")
+
+    # The runner stands in for input() and so hides that write: the test forbids the call itself.
+    monkeypatch.setattr(click, "prompt", prompt)
+
+    result = run(home, "--source", "other", input_="y\n")
+
+    assert result.exit_code == 0
+    assert result.stdout == "purged 1 document (1 passage) from 1 source\n"
+    assert result.stderr.endswith("[y/N]: ")
+
+
+@pytest.mark.usefixtures("terminal")
+def test_yes_does_not_hold_the_selection_to_a_plan_nobody_confirmed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Tower._purge
+    seen: list[PurgeReport | None] = []
+
+    def spy(self: Tower, *args: object, confirmed: PurgeReport | None, **kwargs: object) -> object:
+        if not kwargs["dry_run"]:  # the plan's own dry run is no purge
+            seen.append(confirmed)
+        return real(self, *args, confirmed=confirmed, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Tower, "_purge", spy)
+
+    assert run(home, "--source", "other", "--yes").exit_code == 0
+    assert run(home, "--source", "docs", input_="y\n").exit_code == 0
+    assert seen[0] is None
+    assert seen[1] is not None
 
 
 @pytest.mark.usefixtures("terminal")
@@ -612,7 +650,7 @@ def test_json_is_the_report_alone_and_the_question_still_goes_to_standard_error(
     assert document["sources"] == ["docs"]
     assert document["documents"] == [{"source": "docs", "path": "guides/setup.md"}]
     assert document["passages"] == passages > 1
-    assert result.stderr.endswith("[y/N]: y\n")
+    assert result.stderr.endswith("[y/N]: ")
 
 
 def test_a_json_dry_run_is_marked_as_one(home: Path) -> None:

@@ -789,9 +789,11 @@ class Tower:
         with a passage that contains it goes. Either may be narrowed to one ``source``; ``path``
         and ``text`` do not combine, and one of the three is required (``ValueError`` otherwise).
         An unknown source raises ``SourceNotFoundError`` before anything is written. With
-        ``dry_run`` the report says what would go and the tower is not written to. It never asks:
-        a caller that confirms first reads a dry run. The files in the source stay, so a path or
-        text purge does not stick: the next sync indexes them again unless they are ignored.
+        ``dry_run`` the report says what would go and the tower is not written to. It never asks,
+        and it applies the selection as it stands when it runs: a dry run shows the current
+        selection, but a later call selects again, so documents added or changed in between are
+        included or left out. The files in the source stay, so a path or text purge does not
+        stick: the next sync indexes them again unless they are ignored.
         """
         return self._purge(source, path, text, dry_run=dry_run, confirmed=None)
 
@@ -799,9 +801,8 @@ class Tower:
         """How many backups, written by a migration, the tower's backups folder holds."""
         try:
             return sum(1 for entry in self._layout.backups.iterdir() if entry.suffix == ".db")
-        except (
-            OSError
-        ):  # no folder, or none to read: a note on a purge that is done is not worth a failure
+        except OSError:
+            # No folder, or none to read: a note on a purge that is done is not worth a failure.
             return 0
 
     def _purge(

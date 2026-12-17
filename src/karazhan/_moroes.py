@@ -690,11 +690,11 @@ def _purge_matches(
     rows = connection.execute(
         "SELECT d.id, s.name, d.path, (SELECT count(*) FROM passages p WHERE p.document_id = d.id)"
         " FROM documents d JOIN sources s ON s.id = d.source_id"
-        " WHERE (?1 IS NULL OR s.name = ?1)"
-        " AND (?2 IS NULL OR EXISTS (SELECT 1 FROM passages p"
-        "  WHERE p.document_id = d.id AND instr(p.text, ?2) > 0))"
+        " WHERE (:source IS NULL OR s.name = :source)"
+        " AND (:text IS NULL OR EXISTS (SELECT 1 FROM passages p"
+        "  WHERE p.document_id = d.id AND instr(p.text, :text) > 0))"
         " ORDER BY s.name, d.path",
-        (source, text),
+        {"source": source, "text": text},
     ).fetchall()
     found = [row for row in rows if path is None or fnmatch.fnmatchcase(row[2], path)]
     sources = (source,) if source and path is None and text is None else ()

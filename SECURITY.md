@@ -73,7 +73,8 @@ that holds a given text, and then clears that text from the file, not only from 
 the rows in one transaction, overwrites the deleted pages (`secure_delete`), empties the write-ahead log
 (a `TRUNCATE` checkpoint) and rebuilds the file (`VACUUM`), so neither the tower file nor its log keeps the
 text. When another process is reading the tower and prevents that, `purge` fails with a message rather than
-claim a scrub it did not do.
+claim a scrub it did not do. Pages that a build without `secure_delete` (before this release) freed are
+scrubbed only by a `purge`, whose `VACUUM` rebuilds the file.
 
 It does not reach:
 
@@ -91,8 +92,9 @@ It does not reach:
 Karazhan never writes to, moves or deletes a file in a source. A directory is only read. A git work tree is
 read through `git`, run with `--no-optional-locks` so that `git status` does not refresh the index, and only
 with read commands. A test runs every command against a directory and a git source, checks that nothing in
-them changed (bytes, mode and modification time, `.git` included) and guards the operating system's write
-calls so that a write into a source fails the test, as root too.
+them changed (bytes, mode and modification time, `.git` included) and guards Python's write calls (the
+`os`, `io`, `shutil`, `pathlib` and `subprocess` wrappers) so that a write into a source fails the test, as
+root too. A write from C code, SQLite's, does not pass through them; only the snapshot comparison covers it.
 
 ### Retrieved text is data
 

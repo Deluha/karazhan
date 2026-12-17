@@ -90,22 +90,15 @@ def _table(
     )
 
 
-def _documents(count: int) -> str:
-    return f"{count} document{'' if count == 1 else 's'}"
-
-
-def _passages(count: int) -> str:
-    return f"{count} passage{'' if count == 1 else 's'}"
-
-
-def _sources_count(count: int) -> str:
-    return f"{count} source{'' if count == 1 else 's'}"
+def _count(count: int, word: str) -> str:
+    """``1 document``, ``2 documents``: the word is regular."""
+    return f"{count} {word}{'' if count == 1 else 's'}"
 
 
 def _backups_note(count: int) -> str:
     """The note after a purge: backups made earlier may still hold what it removed."""
     return (
-        f"karazhan: {count} backup{'' if count == 1 else 's'} in {DIRECTORY_NAME}/{BACKUPS_NAME}/"
+        f"karazhan: {_count(count, 'backup')} in {DIRECTORY_NAME}/{BACKUPS_NAME}/"
         f" {'predates' if count == 1 else 'predate'} this purge and may still hold the removed text"
     )
 
@@ -309,7 +302,7 @@ def source_remove(tower_path: Path | None, as_json: bool, name: str) -> None:
     _show(
         removed.to_dict(),
         as_json,
-        f"removed source {removed.name} ({_documents(removed.documents)})",
+        f"removed source {removed.name} ({_count(removed.documents, 'document')})",
     )
 
 
@@ -425,8 +418,8 @@ def sync(
 
 def _purge_text(report: PurgeReport, verb: str) -> str:
     return (
-        f"{verb} {_documents(len(report.documents))} ({_passages(report.passages)})"
-        f" from {_sources_count(len(report.sources))}"
+        f"{verb} {_count(len(report.documents), 'document')} ({_count(report.passages, 'passage')})"
+        f" from {_count(len(report.sources), 'source')}"
     )
 
 
@@ -441,16 +434,19 @@ def _confirm_purge(plan: PurgeReport) -> None:
     where = (
         f'source "{plan.sources[0]}"'
         if len(plan.sources) == 1
-        else _sources_count(len(plan.sources))
+        else _count(len(plan.sources), "source")
     )
+    documents = _count(len(plan.documents), "document")
     question = (
-        f"karazhan: purge {_documents(len(plan.documents))} ({_passages(plan.passages)})"
+        f"karazhan: purge {documents} ({_count(plan.passages, 'passage')})"
         f" from {where}? This cannot be undone. [y/N]"
     )
+    # Not click.prompt: before click 8.4 it writes a space to standard output (it calls input(" ")).
+    click.echo(f"{question}: ", err=True, nl=False)
     try:
-        answer = click.prompt(question, default="n", show_default=False, err=True)
-    except click.Abort:  # the end of the input, or an interrupt
-        answer = "n"
+        answer = sys.stdin.readline()  # "" at the end of the input
+    except KeyboardInterrupt:
+        answer = ""
     if answer.strip().lower() not in ("y", "yes"):
         raise KarazhanError("purge cancelled; nothing was removed")
 
@@ -501,8 +497,11 @@ def purge(
         else:
             if not yes:
                 _confirm_purge(plan)
-            # Not the public purge: it removes only what the answer was for (see Tower._purge).
-            report = tower._purge(source_name, glob, text, dry_run=False, confirmed=plan)
+            # Not the public purge: it removes only what the answer was for (see Tower._purge);
+            # with --yes nothing was asked, so there is no answer to hold the selection to.
+            report = tower._purge(
+                source_name, glob, text, dry_run=False, confirmed=None if yes else plan
+            )
             backups = tower._backup_count() if report.documents else 0
     if as_json:
         _show(report.to_dict(), True, "")
