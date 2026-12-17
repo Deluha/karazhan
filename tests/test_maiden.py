@@ -1,9 +1,14 @@
 """Maiden of Virtue: the ruleset, the translation of its patterns and what is redacted."""
 
+import base64
 import hashlib
+import json
+import random
 import re
+import string
 import subprocess
 import sys
+import time
 import tomllib
 from importlib import resources
 from typing import Any
@@ -22,12 +27,16 @@ from tests._documents import (
     BODY,
     END,
     GITHUB,
+    HEX,
     JWT,
     PRIVATE_KEY,
     SECRETS,
+    SENTRY,
     SLACK,
+    UUID,
     VALUE,
     key_block,
+    pem_body,
 )
 
 VENDORED = resources.files("karazhan") / "_redaction"
@@ -64,9 +73,10 @@ def test_every_rule_with_a_regex_compiles_and_the_private_key_rule_is_ours() -> 
     assert [rule.id for rule in rules] == [
         *(i for i in with_regex if i != "private-key"),
         "private-key",
+        "private-key",
     ]
-    [overlay] = [rule for rule in rules if rule.id == "private-key"]
-    assert overlay.pattern is _maiden.PRIVATE_KEY_PATTERN
+    overlay = [rule.pattern for rule in rules if rule.id == "private-key"]
+    assert overlay == [_maiden.PRIVATE_KEY_PATTERN, _maiden.PRIVATE_KEY_ESCAPED_PATTERN]
 
 
 @pytest.mark.parametrize(
@@ -123,18 +133,25 @@ def test_a_pattern_is_ascii_as_re2_is() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "rule"),
+    ("text", "rule", "path"),
     [
-        (f"aws_access_key_id = {AWS}\n", "aws-access-token"),
-        (f"token: {GITHUB}\n", "github-pat"),
-        (f"slack {SLACK}\n", "slack-bot-token"),
-        (f"Authorization: {JWT}\n", "jwt"),
-        (f'api_key = "{VALUE}"\n', "generic-api-key"),
-        (f'password = "{VALUE}"\n', "hashicorp-tf-password"),
+        pytest.param(f"aws_access_key_id = {AWS}\n", "aws-access-token", "a.md", id="aws"),
+        pytest.param(f"token: {GITHUB}\n", "github-pat", "a.md", id="github"),
+        pytest.param(f"slack {SLACK}\n", "slack-bot-token", "a.md", id="slack"),
+        pytest.param(f"Authorization: {JWT}\n", "jwt", "a.md", id="jwt"),
+        pytest.param(f'api_key = "{VALUE}"\n', "generic-api-key", "a.md", id="generic"),
+        pytest.param(
+            f'password = "{VALUE}"\n', "generic-api-key", "a.md", id="password-in-markdown"
+        ),
+        pytest.param(
+            f'password = "{VALUE}"\n', "hashicorp-tf-password", "a.tf", id="password-in-tf"
+        ),
     ],
 )
-def test_a_credential_is_replaced_by_a_marker_that_names_the_rule(text: str, rule: str) -> None:
-    redacted, findings = redact(text)
+def test_a_credential_is_replaced_by_a_marker_that_names_the_rule(
+    text: str, rule: str, path: str
+) -> None:
+    redacted, findings = redact(text, path)
 
     assert findings == [Finding(rule, 1)]
     assert f"[REDACTED:{rule}]" in redacted
@@ -171,24 +188,18 @@ def test_a_finding_after_a_private_key_still_names_its_own_line() -> None:
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_a_private_key_keeps_its_begin_and_end_lines_and_its_line_count(newline: str) -> None:
+def test_a_private_key_keeps_its_begin_and_end_lines_its_line_count_and_its_line_endings(
+    newline: str,
+) -> None:
     text = f"before{newline}{key_block(newline)}{newline}after{newline}"
 
     redacted, findings = redact(text)
 
     assert findings == [Finding("private-key", 3)]
-    lines = redacted.split("\n")
-    assert [line.rstrip("\r") for line in lines] == [
-        "before",
-        BEGIN,
-        "[REDACTED:private-key]",
-        "",
-        "",
-        "",
-        END,
-        "after",
-        "",
-    ]
+    # The first line after BEGIN (a header here) is the marker and the others are empty; every line
+    # ends as it did, so a CRLF file does not come out half LF.
+    lines = ["before", BEGIN, "[REDACTED:private-key]", "", "", "", END, "after", ""]
+    assert redacted == newline.join(lines)
     assert redacted.count("\n") == text.count("\n")
     assert not any(line in redacted for line in BODY)
 
@@ -201,6 +212,76 @@ def test_a_private_key_of_another_kind_is_found_too() -> None:
     assert redact(text)[1] == [Finding("private-key", 2)]
 
 
+PGP_BEGIN = "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+PGP_END = "-----END PGP " + "PRIVATE KEY BLOCK-----"
+
+
+def key_of(size: int, newline: str = "\n", *, label: str = "") -> str:
+    begin, end = (
+        f"-----BEGIN {label}" + "PRIVATE KEY-----",
+        f"-----END {label}" + "PRIVATE KEY-----",
+    )
+    return newline.join([begin, *pem_body(size), end])
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_a_key_of_any_size_is_redacted_whatever_the_length_of_its_last_line(newline: str) -> None:
+    for size in range(16, 420):  # every length of the last line of 64 characters comes up
+        text = f"top{newline}{key_of(size, newline)}{newline}bottom"
+
+        redacted, findings = redact(text)
+
+        assert [f.rule for f in findings] == ["private-key"], size
+        assert redacted.count("\n") == text.count("\n")
+        first, *rest = text.split(newline)[2:-2]  # what lies between the BEGIN and END lines
+        assert first not in redacted
+        assert not any(line in redacted for line in rest if len(line) >= 16)
+        assert redacted.split(newline)[2] == "[REDACTED:private-key]"
+        assert all(line == "" for line in redacted.split(newline)[3 : 3 + len(rest)])
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_a_pgp_private_key_block_with_its_headers_and_checksum_line_is_redacted(
+    newline: str,
+) -> None:
+    body = pem_body(150)
+    block = newline.join([PGP_BEGIN, "Version: GnuPG v2", "", *body, "=a1B2", PGP_END])
+
+    redacted, findings = redact(f"{block}{newline}", "key.asc")
+
+    assert findings == [Finding("private-key", 2)]
+    lines = [PGP_BEGIN, "[REDACTED:private-key]", *[""] * (len(body) + 2), PGP_END, ""]
+    assert redacted == newline.join(lines)
+
+
+def test_a_key_on_one_line_with_escaped_newlines_keeps_its_markers_and_the_text_around_it() -> None:
+    pem = key_of(1190, label="") + "\n"  # a 2048-bit RSA key is about this long
+    document = json.dumps({"type": "service_account", "private_key": pem, "client_id": "1"})
+
+    redacted, findings = redact(document, "service-account.json")
+
+    assert findings == [Finding("private-key", 1)]
+    assert json.loads(redacted) == {
+        "type": "service_account",
+        "private_key": "-----BEGIN " + "PRIVATE KEY-----\n[REDACTED:private-key]-----END "
+        "PRIVATE KEY-----\n",
+        "client_id": "1",
+    }
+    assert not any(line in redacted for line in pem.split("\n")[1:-2] if len(line) >= 16)
+
+
+def test_an_escaped_key_is_redacted_whatever_its_size_and_its_line_endings() -> None:
+    begin, end = "-----BEGIN " + "PRIVATE KEY-----", "-----END " + "PRIVATE KEY-----"
+    for size in range(16, 220):
+        for newline in ("\\n", "\\r\\n"):
+            text = f'"{begin}{newline}{newline.join(pem_body(size))}{newline}{end}{newline}"'
+
+            redacted, findings = redact(text)
+
+            assert findings == [Finding("private-key", 1)], size
+            assert redacted == f'"{begin}{newline}[REDACTED:private-key]{end}{newline}"'
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -208,6 +289,8 @@ def test_a_private_key_of_another_kind_is_found_too() -> None:
         f"The file starts with {BEGIN} and ends with {END}.\n",
         f"{BEGIN}\n{END}\n",
         f"{BEGIN}\nshort\n{END}\n",
+        f"{BEGIN}\nshort\n=abcd\n{END}\n",
+        f'KEY = "{BEGIN}\\nshort\\n{END}"\n',
         f"{BEGIN}\n" + "\n".join(BODY) + "\n-----END " + "EC PRIVATE KEY-----\n",
         f"{BEGIN}\n" + "\n".join(BODY) + "\nnot the end\n",
         f"if line.startswith('{BEGIN}'):\n    inside = True\n    body = []\n",
@@ -217,13 +300,58 @@ def test_code_and_prose_that_only_mention_a_private_key_are_not_redacted(text: s
     assert redact(text) == (text, [])
 
 
-def test_a_bare_identifier_on_the_right_of_a_sign_is_not_a_secret_but_a_quoted_one_is() -> None:
-    assert redact(f"api_key = {VALUE}\n")[1] == []
-    assert redact(f"api_key = self.{VALUE}\n")[1] == []
-    assert [f.rule for f in redact(f'api_key = "{VALUE}"\n')[1]] == ["generic-api-key"]
-    assert [f.rule for f in redact(f"api_key = `{VALUE}`\n")[1]] == ["generic-api-key"]
-    assert [f.rule for f in redact(f"api_key = 9{VALUE}\n")[1]] == ["generic-api-key"]
-    assert [f.rule for f in redact(f"api_key = {VALUE}-1\n")[1]] == ["generic-api-key"]
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x = self._private_key_pkcs12\n",
+        "RSAPrivateKey = " + "rfc3447.RSAPrivateKey\n",
+        "credentials._private_key_pkcs8_pem = " + "private_key_pkcs8_pem\n",
+        "api_key = self.token_value\n",
+        "api_key =\n    token_value\n",
+    ],
+)
+def test_a_code_identifier_on_the_right_of_an_equals_sign_is_a_name_not_a_secret(
+    text: str,
+) -> None:
+    assert redact(text) == (text, [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"api_key: {VALUE}\n",  # YAML
+        f"API_KEY={VALUE}\n",  # a .env file: a word with no _ or . is a value
+        f"api_key = {VALUE}\n",
+        f"token => {VALUE}\n",
+        f"token := {VALUE}\n",
+        f"api_key: self.{VALUE}\n",  # not after an equals sign
+        f"api_key = 9{VALUE}\n",  # not an identifier
+        f"api_key = {VALUE}-1\n",
+        f"api_key = {VALUE[:6]}_{VALUE[6:]}-1\n",
+    ],
+    # Ids of their own: the default is the text, and .pytest_cache would keep the secret.
+    ids=["yaml", "env", "equals", "arrow", "walrus", "member", "digit", "dash", "underscore-dash"],
+)
+def test_any_other_value_is_a_secret_whether_or_not_it_looks_like_a_name(text: str) -> None:
+    redacted, findings = redact(text)
+
+    assert [f.rule for f in findings] == ["generic-api-key"]
+    assert VALUE[:6] not in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'api_key = "{VALUE}"\n',
+        f"api_key = `{VALUE}`\n",
+        f"api_key = '{VALUE}'\n",
+        f'api_key: "{VALUE[:6]}_{VALUE[6:]}"\n',
+        f'api_key = "x_{VALUE}"\n',
+    ],
+    ids=["double", "backtick", "single", "yaml-underscore", "prefixed"],
+)
+def test_a_quoted_value_is_always_a_secret(text: str) -> None:
+    assert [f.rule for f in redact(text)[1]] == ["generic-api-key"]
 
 
 def test_a_value_below_the_rules_entropy_is_not_a_secret() -> None:
@@ -244,14 +372,17 @@ def rule_from(**table: Any) -> _maiden._Rule:
 
 
 def redact_with(
-    monkeypatch: pytest.MonkeyPatch, text: str, *rules: _maiden._Rule, **table: Any
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    *rules: _maiden._Rule,
+    path: str = "",
+    **table: Any,
 ) -> Any:
     """``redact`` with a ruleset of the given rules and global allowlist ``table``."""
-    allowlist = _maiden._allowlist(table)
+    allowlists = (_maiden._allowlist(table, with_paths=False),) if table else ()
     words = frozenset(word for rule in rules for word in rule.keywords)
-    ruleset = _maiden._Ruleset(rules, words, allowlist.regexes, allowlist.stopwords)
-    monkeypatch.setattr(_maiden, "_ruleset", lambda: ruleset)
-    return redact(text)
+    monkeypatch.setattr(_maiden, "_ruleset", lambda: _maiden._Ruleset(rules, words, allowlists))
+    return redact(text, path)
 
 
 def test_a_rule_runs_only_when_one_of_its_keywords_is_in_the_text(
@@ -262,6 +393,12 @@ def test_a_rule_runs_only_when_one_of_its_keywords_is_in_the_text(
     assert redact_with(monkeypatch, "foo", rule) == ("foo", [])
     assert redact_with(monkeypatch, "foo BAR", rule)[1] == [Finding("test-rule", 1)]
     assert redact_with(monkeypatch, "foo baz", rule)[1] == [Finding("test-rule", 1)]
+
+
+def test_a_rule_with_no_keyword_always_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    rule = rule_from(regex="fo+", keywords=[])
+
+    assert redact_with(monkeypatch, "foo", rule)[1] == [Finding("test-rule", 1)]
 
 
 def test_the_secret_is_the_secret_group_else_the_first_group_that_took_part_else_the_match(
@@ -278,13 +415,62 @@ def test_the_secret_is_the_secret_group_else_the_first_group_that_took_part_else
     assert redact_with(monkeypatch, text, none)[0] == "[REDACTED:test-rule]"
 
 
-def test_an_entropy_threshold_is_met_by_a_value_at_it_or_above_it(
+@pytest.mark.parametrize("group", [2, 3])
+def test_a_secret_group_that_took_no_part_or_does_not_exist_finds_nothing_as_in_gitleaks(
+    monkeypatch: pytest.MonkeyPatch, group: int
+) -> None:
+    rule = rule_from(regex=r"secret=(?:(abc)|(x?))", secretGroup=group)
+
+    assert redact_with(monkeypatch, "secret=abc", rule) == ("secret=abc", [])
+
+
+def test_a_secret_that_ends_in_a_delimiter_leaves_it_in_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule = rule_from(regex=r"secret=\w+[;\"]")  # no group: the delimiter is in the match
+    inner = rule_from(id="inner", regex=r"secret=(\w+)[;\"]")  # a group: the secret only
+
+    assert redact_with(monkeypatch, 'secret=abc"', rule)[0] == '[REDACTED:test-rule]"'
+    assert redact_with(monkeypatch, "secret=abc;", rule)[0] == "[REDACTED:test-rule];"
+    assert redact_with(monkeypatch, 'secret=abc"', inner)[0] == 'secret=[REDACTED:inner]"'
+
+
+def test_a_token_followed_by_a_closing_character_keeps_it() -> None:
+    text = f'SENTRY="{SENTRY}";\nSENTRY=({SENTRY})\nSENTRY={SENTRY}'
+
+    redacted, findings = redact(text)
+
+    assert redacted == (
+        'SENTRY="[REDACTED:sentry-org-token]";\nSENTRY=([REDACTED:sentry-org-token])\n'
+        "SENTRY=[REDACTED:sentry-org-token]"
+    )
+    assert [f.rule for f in findings] == ["sentry-org-token"] * 3
+
+
+@pytest.mark.parametrize(
+    ("text", "rule"),
+    [
+        pytest.param(f'sonar_token = "{HEX}"\n', "sonar-api-token", id="sonar"),
+        pytest.param(f'heroku_api_key = "{UUID}"\n', "heroku-api-key", id="heroku"),
+    ],
+)
+def test_when_a_specific_rule_and_the_generic_one_find_the_same_span_the_specific_one_names_it(
+    text: str, rule: str
+) -> None:
+    redacted, findings = redact(text)
+
+    assert findings == [Finding(rule, 1)]
+    assert redacted == text.replace(text.split('"')[1], f"[REDACTED:{rule}]")
+
+
+def test_a_value_at_the_entropy_threshold_is_not_a_secret_but_one_above_it_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rule = rule_from(regex=r"secret=(\w+)", entropy=2.0)
 
-    assert redact_with(monkeypatch, "secret=abcd", rule)[1] != []  # 2 bits exactly
+    assert redact_with(monkeypatch, "secret=abcd", rule)[1] == []  # 2 bits exactly, as in gitleaks
     assert redact_with(monkeypatch, "secret=abab", rule)[1] == []  # 1 bit
+    assert redact_with(monkeypatch, "secret=abcde", rule)[1] != []  # 2.32 bits
 
 
 @pytest.mark.parametrize(
@@ -312,6 +498,74 @@ def test_a_rules_allowlist_excludes_a_finding(
     rule = rule_from(regex=r"secret=(\w+)", allowlists=[allowlist])
 
     assert bool(redact_with(monkeypatch, text, rule)[1]) is found
+
+
+@pytest.mark.parametrize(
+    ("allowlist", "path", "found"),
+    [
+        ({"paths": [r"\.md$"]}, "docs/a.md", False),
+        ({"paths": [r"\.md$"]}, "docs/a.txt", True),
+        ({"paths": [r"\.md$", r"^docs/"]}, "docs/a.txt", False),
+        ({"paths": [r"^a$"]}, "docs/a", True),  # a search, so anchors are the rule's own
+        ({"paths": [r"\.md$"], "regexes": ["^x$"]}, "a.md", False),  # OR: the path is enough
+        ({"condition": "AND", "paths": [r"\.md$"], "regexes": ["^abc$"]}, "a.md", False),
+        ({"condition": "AND", "paths": [r"\.md$"], "regexes": ["^abc$"]}, "a.txt", True),
+        ({"condition": "AND", "paths": [r"\.md$"], "regexes": ["^x$"]}, "a.md", True),
+    ],
+)
+def test_a_rules_allowlist_of_paths_holds_for_the_path_of_the_document(
+    monkeypatch: pytest.MonkeyPatch, allowlist: dict[str, Any], path: str, found: bool
+) -> None:
+    rule = rule_from(regex=r"secret=(\w+)", allowlists=[allowlist])
+
+    assert bool(redact_with(monkeypatch, "secret=abc", rule, path=path)[1]) is found
+
+
+@pytest.mark.parametrize(
+    ("path", "found"),
+    [
+        ("main.tf", True),
+        ("a/b.TF", True),
+        ("a.hcl", True),
+        ("a.md", False),
+        ("tf", False),
+        ("", False),
+    ],
+)
+def test_a_rule_with_a_path_runs_only_on_a_document_whose_path_matches(
+    monkeypatch: pytest.MonkeyPatch, path: str, found: bool
+) -> None:
+    rule = rule_from(regex=r"secret=(\w+)", path=r"(?i)\.(?:tf|hcl)$")
+
+    assert bool(redact_with(monkeypatch, "secret=abc", rule, path=path)[1]) is found
+
+
+@pytest.mark.parametrize("path", ["go.sum", "gitleaks.toml", "logo.png", "node_modules/a/b.js", ""])
+def test_the_global_allowlist_of_paths_is_not_applied_so_every_file_is_redacted(
+    path: str,
+) -> None:
+    assert redact(f'api_key = "{VALUE}"\n', path)[1] != []
+    assert _maiden._ruleset().allowlists[0].paths == ()
+
+
+def test_the_global_allowlist_honours_its_target_and_condition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule = rule_from(regex=r"secret=(\w+)")
+
+    assert (
+        redact_with(monkeypatch, "secret=abc", rule, regexTarget="match", regexes=["^s"])[1] == []
+    )
+    assert (
+        redact_with(monkeypatch, "secret=abc", rule, regexTarget="match", regexes=["^a"])[1] != []
+    )
+    assert (
+        redact_with(monkeypatch, "x\nsecret=abc\n", rule, regexTarget="line", regexes=["^s"])[1]
+        == []
+    )
+    both: dict[str, Any] = {"condition": "AND", "regexes": ["^abc$"], "stopwords": ["xy"]}
+    assert redact_with(monkeypatch, "secret=abc", rule, **both)[1] != []
+    assert redact_with(monkeypatch, "secret=abc", rule, **{**both, "stopwords": ["b"]})[1] == []
 
 
 def test_the_global_allowlist_excludes_a_finding_by_regex_or_stopword(
@@ -398,7 +652,7 @@ def test_any_text_keeps_its_lines(text: str) -> None:
     assert redacted.count("\n") == text.count("\n")
 
 
-@settings(max_examples=100)
+@settings(max_examples=200)
 @given(
     block=PRIVATE_KEY,
     around=st.tuples(
@@ -412,11 +666,17 @@ def test_a_planted_private_key_never_survives(block: str, around: tuple[str, str
 
     assert [f.rule for f in findings] == ["private-key"]
     assert redacted.count("\n") == text.count("\n")
-    body = [line for line in re.split(r"\r?\n", block) if re.fullmatch(f"[{BASE64}]{{16,}}", line)]
+    lines = re.split(r"\r?\n", block)
+    body = [line for line in lines if re.fullmatch(f"[{BASE64}]{{16,}}", line)]
     assert body
     assert not any(line in redacted for line in body)
-    assert "-----BEGIN" in redacted
-    assert "-----END" in redacted
+    # The first line after BEGIN is the marker and the rest of the block is empty up to END.
+    after = re.split(r"\r?\n", redacted)
+    begin = next(i for i, line in enumerate(after) if line.startswith("-----BEGIN"))
+    end = next(i for i, line in enumerate(after) if line.startswith("-----END"))
+    assert after[begin + 1] == "[REDACTED:private-key]"
+    assert all(line == "" for line in after[begin + 2 : end])
+    assert end - begin == len(lines) - 1
 
 
 @settings(max_examples=100)
@@ -428,3 +688,128 @@ def test_a_planted_key_never_survives(key: str, before: str, after: str) -> None
 
     assert key not in redacted
     assert "aws-access-token" in {f.rule for f in findings}
+
+
+# A rule that opens as most of gitleaks' keyword rules do is tried only near where its first group
+# matches. These pin that it finds exactly what trying every start finds.
+ANCHORED = [rule for rule in _maiden._ruleset().rules if rule.anchors]
+KEYWORDS = sorted(_maiden._ruleset().keywords)
+TOKEN = st.text(alphabet=string.ascii_letters + string.digits + "_.-=+/", min_size=8, max_size=60)
+PIECES_OF_RULE_INPUT = st.one_of(
+    st.sampled_from(KEYWORDS),
+    st.sampled_from(["API", "Api", "OKTA", "Sumo", "JIRA", "ATATT3", "=", ":", "=>", ":="]),
+    st.sampled_from([" ", "\n", "\t", '"', "'", "`", ";", ",", "-", ".", "_", "\\n", "00", "su"]),
+    TOKEN,
+    TOKEN.map("ATATT3".__add__),
+    st.integers(0, 150).map(lambda n: "x" * n),
+    # A whole assignment, with a name of any length in front of its keyword.
+    st.tuples(
+        st.integers(0, 110).map(lambda n: "x" * n),
+        st.sampled_from(KEYWORDS),
+        st.sampled_from(["", "_key", " ", "_id"]),
+        st.sampled_from(["=", ":", " = ", '": "', "=>"]),
+        TOKEN,
+        st.sampled_from(["", " ", '"', ";", "\n"]),
+    ).map("".join),
+)
+
+
+def spans(matches: Any) -> list[tuple[int, int, tuple[str | None, ...]]]:
+    return [(match.start(), match.end(), match.groups()) for match in matches]
+
+
+def test_the_rules_that_open_with_a_lazy_run_are_found_and_the_others_are_not() -> None:
+    rules = {rule.id: rule for rule in _maiden._ruleset().rules}
+
+    assert len(ANCHORED) > 90
+    assert [anchor.reach for anchor in rules["generic-api-key"].anchors] == [50]
+    assert [anchor.reach for anchor in rules["okta-access-token"].anchors] == [100]
+    assert [anchor.reach for anchor in rules["atlassian-api-token"].anchors] == [50, 0]
+    assert not rules["aws-access-token"].anchors
+    assert not rules["private-key"].anchors
+
+
+@settings(max_examples=150, deadline=None)
+@given(parts=st.lists(PIECES_OF_RULE_INPUT, max_size=14))
+def test_a_rule_tried_near_its_keywords_finds_what_trying_every_start_finds(
+    parts: list[str],
+) -> None:
+    text = "".join(parts)
+
+    for rule in ANCHORED:
+        assert spans(_maiden._matches(rule, text)) == spans(rule.pattern.finditer(text)), rule.id
+
+
+def test_a_rule_with_two_runs_before_its_group_starts_as_far_back_as_both_allow() -> None:
+    [rule] = [rule for rule in _maiden._ruleset().rules if rule.id == "okta-access-token"]
+
+    for run in (0, 49, 50, 51, 99, 100, 101):
+        text = "x" * run + "okta = " + "00" + ("Ab3" * 14)[:40] + "\n"
+
+        found = spans(_maiden._matches(rule, text))
+
+        assert found == spans(rule.pattern.finditer(text)), run
+        assert [start for start, _, _ in found] == [max(0, run - 100)]
+
+
+def test_redacting_a_megabyte_of_base64_on_one_line_takes_seconds_not_minutes() -> None:
+    data = random.Random(7).randbytes(768 * 1024)  # noqa: S311
+    text = "data:image/png;base64," + base64.b64encode(data).decode()
+    assert len(text) > 1024 * 1024
+
+    started = time.perf_counter()
+    redacted, findings = redact(text, "page.html")
+
+    assert time.perf_counter() - started < 3  # about half a second here; 90 s before
+    assert (redacted, findings) == (text, [])
+
+
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        ({"id": "x", "regex": "a", "tags": ["t"]}, "tags in the rule x"),
+        ({"id": "x", "regex": "a", "skipReport": True}, "skipReport in the rule x"),
+        ({"id": "x", "keywords": ["a"]}, "the rule x with no regex"),
+    ],
+)
+def test_a_rule_with_a_setting_that_is_not_read_fails_the_load(
+    table: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _maiden._rule(table)
+
+
+@pytest.mark.parametrize(
+    "table", [{"commits": ["a"]}, {"regexTarget": "file"}, {"condition": "XOR"}]
+)
+def test_an_allowlist_with_a_setting_that_is_not_read_fails_the_load(
+    table: dict[str, Any],
+) -> None:
+    with pytest.raises(ValueError, match="redaction ruleset"):
+        _maiden._allowlist(table)
+
+
+# Karazhan's overlay of the vendored ruleset is version 1 of `RULESET["karazhan"]`. A change to any
+# of it changes what a document stores, so it makes every document stale: bump that number, and
+# this hash with it, in the same change.
+OVERLAY_SHA256 = "f33751a1134317243f5b754aabf6dc52cf5930ec11a088e6ec1717b5e5b7af61"
+
+
+def test_the_overlay_is_pinned_so_that_a_change_to_it_bumps_the_ruleset_version() -> None:
+    overlay = {
+        "dropped": _maiden.DROPPED_RULES,
+        "private_key": _maiden.PRIVATE_KEY_PATTERN.pattern,
+        "private_key_flags": int(_maiden.PRIVATE_KEY_PATTERN.flags),
+        "private_key_escaped": _maiden.PRIVATE_KEY_ESCAPED_PATTERN.pattern,
+        "identifier": _maiden.IDENTIFIER.pattern,
+        "delimiter": _maiden.DELIMITER.pattern,
+        "line_break": _maiden.LINE_BREAK.pattern,
+        "generic": _maiden.GENERIC_KEY,
+    }
+    digest = hashlib.sha256(json.dumps(overlay, sort_keys=True).encode()).hexdigest()
+
+    assert digest == OVERLAY_SHA256, (
+        'the overlay changed: bump RULESET["karazhan"] in _maiden.py and set OVERLAY_SHA256 to'
+        f" {digest}"
+    )
+    assert RULESET["karazhan"] == 1

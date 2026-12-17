@@ -276,7 +276,7 @@ class _Sync:
     ) -> None:
         text, encoding = decode(data)
         # Before anything reads the text, so titles, blocks and passages never hold a secret.
-        text, findings = redact(text)
+        text, findings = redact(text, file.path)
         parsed = parser().parse(text, f"{self.source.name}/{file.path}")
         passages = chunk(parsed, text.split("\n"), verbatim=parser.verbatim)
         record = DocumentRecord(

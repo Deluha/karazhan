@@ -1,6 +1,8 @@
 """Hypothesis generators of documents in each parser syntax, shared by the parser, chunker and
 curator property tests."""
 
+import base64
+import os
 import re
 import string
 
@@ -28,6 +30,12 @@ JWT = (
     ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 )
 VALUE = "Xk9fQ2mZpL7vRt4Y"  # high entropy, and no word of the stopword list in it
+HEX = "fef5525205" + "1a46857367" + "a9058677b8" + "76c5ac0074"  # 40 hex digits
+UUID = "9f434815-7724-4e20-" + "9d3a-5940eed68dea"
+_ALNUM = (string.digits + string.ascii_letters)[::-1]
+SENTRY = (  # a Sentry organization token: base64 of a JSON object, then its signature
+    "sntrys_" + "eyJpYXQiO" + _ALNUM[:20] + "LCJyZWdpb25fdXJs" + _ALNUM[20:40] + "_" + _ALNUM[10:53]
+)
 BEGIN = "-----BEGIN RSA " + "PRIVATE KEY-----"
 END = "-----END RSA " + "PRIVATE KEY-----"
 BODY = [
@@ -40,15 +48,24 @@ def key_block(newline: str = "\n") -> str:
     return newline.join([BEGIN, "Proc-Type: 4,ENCRYPTED", "", *BODY, END])
 
 
+def pem_body(size: int) -> list[str]:
+    """A key body as OpenSSL writes it: ``size`` random bytes of base64, 64 characters a line."""
+    text = base64.b64encode(os.urandom(size)).decode()
+    return [text[start : start + 64] for start in range(0, len(text), 64)]
+
+
 BASE64 = string.ascii_letters + string.digits + "+/="
 AWS_KEY = st.permutations("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567").map(
     lambda p: "AKIA" + "".join(p[:16])
 )
 PRIVATE_KEY_LABELS = st.sampled_from(["", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED "])
 PRIVATE_KEY_NEWLINES = st.sampled_from(["\n", "\r\n"])
-PRIVATE_KEY_BODY = st.lists(
-    st.text(alphabet=BASE64, min_size=16, max_size=64), min_size=1, max_size=5
-)
+# Full lines, then as often as not a short last line and a PGP checksum line, as a real key has.
+PRIVATE_KEY_BODY = st.tuples(
+    st.lists(st.text(alphabet=BASE64, min_size=16, max_size=64), min_size=1, max_size=5),
+    st.one_of(st.none(), st.text(alphabet=BASE64, min_size=1, max_size=15)),
+    st.one_of(st.none(), st.text(alphabet=BASE64[:-1], min_size=4, max_size=4).map("=".__add__)),
+).map(lambda parts: [*parts[0], *(line for line in parts[1:] if line)])
 PRIVATE_KEY_HEADERS = st.lists(
     st.sampled_from(["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,AB", ""]), max_size=3
 )

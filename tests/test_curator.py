@@ -1647,6 +1647,17 @@ def test_a_sync_stores_the_text_with_its_secrets_replaced_and_every_line_where_i
     ]
 
 
+def test_a_rules_allowlist_of_paths_is_given_the_documents_path_in_its_source(
+    tower: Tower, tmp_path: Path
+) -> None:
+    allowed = "node/@octokit/auth-token/README.md"  # where gitleaks expects a sample token
+    add_source(tower, tmp_path, files={allowed: f"{GITHUB}\n", "other/README.md": f"{GITHUB}\n"})
+
+    found = only(tower.sync())
+
+    assert list(found.redactions) == [Redaction("other/README.md", "github-pat", 1)]
+
+
 def test_a_sync_counts_each_redaction_and_names_its_rule_and_line_but_never_the_secret(
     tower: Tower, tmp_path: Path
 ) -> None:
@@ -1718,7 +1729,7 @@ def test_a_document_stored_before_redaction_is_read_again_and_its_secrets_leave_
     root = add_source(tower, tmp_path, files={"a.md": SECRET_NOTES})
     settle(root, "a.md")
     with monkeypatch.context() as before:  # the tower of the phase before this one
-        before.setattr(_curator, "redact", lambda text: (text, []))
+        before.setattr(_curator, "redact", lambda text, path: (text, []))
         tower.sync()
     with closing(sqlite3.connect(tower.path)) as raw:
         raw.execute("UPDATE documents SET redaction_version = ''")

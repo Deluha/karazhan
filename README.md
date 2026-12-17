@@ -139,13 +139,20 @@ document, or counted as unsupported, as below.
 - **Secrets are redacted.** Before a document is parsed, text that matches a credential pattern is replaced
   by `[REDACTED:<rule>]`, so the title, the passages and the heading paths never hold it, and the sync
   carries on with the file. The patterns are the default rules of gitleaks v8.30.1 (MIT; the file and its
-  licence are in the package), read on first use and applied to every file type, with two changes of
-  Karazhan's own: a private key is only a `BEGIN … PRIVATE KEY` line, lines of base64 and the matching
-  `END` line (its `BEGIN` and `END` lines stay, its first line of base64 becomes the marker and the others
-  are emptied), and a bare code identifier after an `=` (`token = self.token`) is never a generic secret.
-  Only the secret is replaced, and no newline is added or removed, so a passage's line range still points at
-  the same lines of your file. This is pattern matching and finds what the rules know: a secret in another
-  shape, or one written with escapes on a single line, is not found. The ruleset's version is in the
+  licence are in the package), read on first use. A rule that names a file type (the Terraform password
+  rule runs only on `.tf` and `.hcl`) runs only on a document whose path in its source matches, and an
+  allowlist of paths holds for that path. gitleaks' own list of whole files to skip (lockfiles, images,
+  `go.sum`) is not applied: every file Karazhan reads is redacted, which is the safe side. Three changes
+  are Karazhan's own. A private key is a `BEGIN … PRIVATE KEY` line, lines of base64 (the last may be
+  short, and a PGP block ends with a checksum line) and the matching `END` line, or the same key on one
+  line with `\n` escapes, as in a JSON service account; its `BEGIN` and `END` stay, the first line after
+  `BEGIN` (a header, or else the first line of base64) becomes the marker and the other lines are emptied,
+  each keeping its line ending. A bare code identifier on the right of an `=` that has a `_` or a `.` in
+  it (`token = self._token`) is never a generic secret; a word without them is judged like any other
+  value. And what closes a value (a quote, `;`, `)`) stays in the text. A value whose entropy only equals a
+  rule's threshold is not a secret, as in gitleaks. Only the secret is replaced, and no newline is added or
+  removed, so a passage's line range still points at the same lines of your file. This is pattern matching
+  and finds what the rules know: a secret in another shape is not found. The ruleset's version is in the
   tower's fingerprint, and a document redacted with another one is stale, so a tower built before this
   existed re-reads every file at its next sync.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)

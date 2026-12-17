@@ -19,17 +19,48 @@ REDACTION_VERSION = f"{RULESET['ruleset']}+{RULESET['karazhan']}"
 
 PRIVATE_KEY = "private-key"
 GENERIC_KEY = "generic-api-key"
-UNQUOTED_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
-QUOTES = "\"'`"
+# The rules of the vendored file that Karazhan drops: the private-key rule is replaced by the two
+# below, and the path-only pkcs12 rule looks at file names, which a document's text is not.
+DROPPED_RULES = ("pkcs12-file", PRIVATE_KEY)
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+LINE_BREAK = re.compile(r"\r?\n")
+# What a rule with no capture group takes in after its secret (``sentry-org-token`` ends in any
+# character that is not base64): one closing character, which stays in the text.
+DELIMITER = re.compile(r"(?:[`'\";,)\]}>\s]|\\[nr])\Z")
 # Karazhan's strict replacement for gitleaks' ``private-key`` rule: a BEGIN line, optional headers,
-# base64 lines and the matching END line. ``body`` is what is replaced, so both lines stay. Code
-# that only quotes the header strings has no body of base64 lines, so it never matches.
+# base64 lines (the last one may be short, and a PGP armor ends with a checksum line) and the
+# matching END line. ``body`` is what is replaced, so both lines stay. Code that only quotes the
+# header strings has no full line of base64, so it never matches.
 PRIVATE_KEY_PATTERN = re.compile(
     r"^[ \t]*-----BEGIN (?P<label>(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----[ \t]*\r?\n"
-    r"(?P<body>(?:[A-Za-z0-9-]+:.*\r?\n|[ \t]*\r?\n)*(?:[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*\r?\n)+)"
+    r"(?P<body>(?:[A-Za-z0-9-]+:.*\r?\n|[ \t]*\r?\n)*"
+    r"(?:[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*\r?\n)+"
+    r"(?:[ \t]*[A-Za-z0-9+/=]{1,15}[ \t]*\r?\n)?"
+    r"(?:[ \t]*=[A-Za-z0-9+/]{4}[ \t]*\r?\n)?)"
     r"[ \t]*-----END (?P=label)-----",
     re.MULTILINE,
 )
+# The same key written on one line, its newlines as the two characters ``\n`` (a JSON service
+# account's ``private_key``).
+PRIVATE_KEY_ESCAPED_PATTERN = re.compile(
+    r"-----BEGIN (?P<label>(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----(?:\\r)?\\n"
+    r"(?P<body>(?:[A-Za-z0-9+/=]{16,}(?:\\r)?\\n)+(?:[A-Za-z0-9+/=]{1,15}(?:\\r)?\\n)?)"
+    r"-----END (?P=label)-----"
+)
+# The settings of the vendored file that this module honours; any other fails the load.
+CONFIG_KEYS = frozenset({"title", "minVersion", "allowlist", "rules"})
+RULE_KEYS = frozenset(
+    {"id", "description", "regex", "keywords", "entropy", "secretGroup", "path", "allowlists"}
+)
+ALLOWLIST_KEYS = frozenset(
+    {"description", "regexes", "stopwords", "paths", "regexTarget", "condition"}
+)
+# How most of the keyword rules open: lazy runs of up to 50 characters of ``[\w.-]``, then a group.
+_RUN = r"[\w.-]{0,50}?"
+LEADS = (
+    (f"(?i){_RUN}", 50, 0),
+    (f"{_RUN}(?i:{_RUN}", 100, 1),
+)  # (opening, reach, depth of the group)
 POSIX_CLASSES = {"alnum": "0-9A-Za-z"}
 BARE_FLAGS = re.compile(r"\(\?([a-z]*(?:-[a-z]+)?)\)")
 POSIX_CLASS = re.compile(r"\[:(\w+):\]")
@@ -45,13 +76,21 @@ class Finding:
 
 @dataclass(frozen=True)
 class _Allowlist:
-    """A rule's allowlist; ``target`` is what its regexes are matched against."""
+    """An allowlist: it lets a finding through when its criteria hold (all of them, or any one)."""
 
-    target: str  # "secret", "match" or "line"
+    target: str  # what its regexes are matched against: "secret", "match" or "line"
     regexes: tuple[re.Pattern[str], ...]
     stopwords: tuple[str, ...]
-    has_paths: bool
+    paths: tuple[re.Pattern[str], ...]
     require_all: bool  # condition AND: every criterion must hold, else any one
+
+
+@dataclass(frozen=True)
+class _Anchor:
+    """Where a rule can start: ``reach`` characters before a place its first group matches."""
+
+    probe: re.Pattern[str]
+    reach: int
 
 
 @dataclass(frozen=True)
@@ -62,14 +101,15 @@ class _Rule:
     entropy: float
     secret_group: int | str | None
     allowlists: tuple[_Allowlist, ...]
+    path: re.Pattern[str] | None = None  # the rule runs only on a file whose path it matches
+    anchors: tuple[_Anchor, ...] = ()  # where the rule can match, if that is known
 
 
 @dataclass(frozen=True)
 class _Ruleset:
     rules: tuple[_Rule, ...]
     keywords: frozenset[str]  # every rule's keywords, so a text is searched for each only once
-    regexes: tuple[re.Pattern[str], ...]  # the global allowlist
-    stopwords: tuple[str, ...]
+    allowlists: tuple[_Allowlist, ...]  # the global ones
 
 
 def _class_end(pattern: str, start: int) -> int:
@@ -145,17 +185,109 @@ def _compile(pattern: str) -> re.Pattern[str]:
     return re.compile(translate(pattern), re.ASCII)
 
 
-def _allowlist(table: dict[str, Any]) -> _Allowlist:
+def _check_keys(table: dict[str, Any], known: frozenset[str], where: str) -> None:
+    """Fail on a setting of the ruleset that Karazhan does not honour, so a bump cannot skip it."""
+    unknown = sorted(set(table) - known)
+    if unknown:
+        raise ValueError(
+            f"the redaction ruleset has {', '.join(unknown)} in {where}, which is not read"
+        )
+
+
+def _allowlist(table: dict[str, Any], *, with_paths: bool = True) -> _Allowlist:
+    _check_keys(table, ALLOWLIST_KEYS, "an allowlist")
+    target = table.get("regexTarget", "secret")
+    condition = table.get("condition", "OR")
+    if target not in ("secret", "match", "line") or condition not in ("OR", "AND"):
+        raise ValueError(
+            f"the redaction ruleset has the allowlist target {target} or condition {condition}"
+        )
     return _Allowlist(
-        target=table.get("regexTarget", "secret"),
+        target=target,
         regexes=tuple(_compile(regex) for regex in table.get("regexes", [])),
         stopwords=tuple(word.lower() for word in table.get("stopwords", [])),
-        has_paths=bool(table.get("paths")),
-        require_all=table.get("condition") == "AND",
+        paths=tuple(_compile(regex) for regex in table.get("paths", [])) if with_paths else (),
+        require_all=condition == "AND",
+    )
+
+
+def _alternatives(pattern: str) -> list[str]:
+    """The top-level alternatives of ``pattern``; a leading ``(?i)`` also covers the later ones."""
+    flag = "(?i)" if pattern.startswith("(?i)") else ""
+    parts: list[str] = []
+    index = level = first = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            index += 1
+        elif char == "[":
+            index = _class_end(pattern, index) - 1
+        elif char in "()":
+            level += 1 if char == "(" else -1
+        elif char == "|" and level == 0:
+            parts.append(pattern[first:index])
+            first = index + 1
+        index += 1
+    parts.append(pattern[first:])
+    return [parts[0], *(flag + part for part in parts[1:])]
+
+
+def _anchor(alternative: str) -> _Anchor | None:
+    """Where an alternative that opens like most keyword rules of gitleaks can start, else ``None``.
+
+    Those rules open with one or two lazy runs of up to 50 characters of ``[\\w.-]`` and then a
+    group (``(?:okta|OKTA)``) that every match goes through. A match that starts at ``p`` therefore
+    has that group at some ``q`` with ``q - p`` at most the runs' total, so the rule need only be
+    tried at the starts near a place where the group matches.
+    """
+    opening = next((item for item in LEADS if alternative.startswith(item[0] + "(?:")), None)
+    if opening is None:
+        return None
+    lead, reach, depth = opening
+    index, level, end, closed = len(lead), depth, 0, False  # the group ends back at depth
+    while index < len(alternative):
+        char = alternative[index]
+        if char == "\\":
+            index += 1
+        elif char == "[":
+            index = _class_end(alternative, index) - 1
+        elif char == "(":
+            level += 1
+        elif char == ")":
+            level -= 1
+            end = end or (index + 1 if level == depth else 0)
+            closed = closed or level < depth
+        elif char == "|" and level == depth and not closed:
+            return None  # an alternative inside the opening group: a match need not go through it
+        index += 1
+    if alternative[end : end + 1] in ("?", "*", "+", "{"):
+        return None
+    return _Anchor(re.compile(f"(?i:{translate(alternative[len(lead) : end])})", re.ASCII), reach)
+
+
+def _anchors(pattern: str) -> tuple[_Anchor, ...]:
+    """What limits the starts a rule is tried at, or none if no alternative of it can be limited.
+
+    A match begins where one of the pattern's alternatives does, so the starts to try are those of
+    every alternative: near its group for one that opens as ``_anchor`` knows, else where the
+    alternative itself matches. They are the starts at which the rule over the whole text would
+    match, so trying only them finds the same matches and spares trying every start of a long run
+    of base64.
+    """
+    alternatives = _alternatives(pattern)
+    found = [_anchor(alternative) for alternative in alternatives]
+    if not any(found):
+        return ()
+    return tuple(
+        anchor or _Anchor(_compile(alternative), 0)
+        for anchor, alternative in zip(found, alternatives, strict=True)
     )
 
 
 def _rule(table: dict[str, Any]) -> _Rule:
+    _check_keys(table, RULE_KEYS, f"the rule {table['id']}")
+    if "regex" not in table:
+        raise ValueError(f"the redaction ruleset has the rule {table['id']} with no regex")
     return _Rule(
         id=table["id"],
         pattern=_compile(table["regex"]),
@@ -163,6 +295,8 @@ def _rule(table: dict[str, Any]) -> _Rule:
         entropy=table.get("entropy", 0.0),
         secret_group=table.get("secretGroup"),
         allowlists=tuple(_allowlist(item) for item in table.get("allowlists", [])),
+        path=_compile(table["path"]) if "path" in table else None,
+        anchors=_anchors(table["regex"]),
     )
 
 
@@ -171,18 +305,19 @@ def _ruleset() -> _Ruleset:
     """The rules, read from the vendored file on first use: never at import."""
     source = resources.files("karazhan") / "_redaction" / "gitleaks.toml"
     config = tomllib.loads(source.read_text(encoding="utf-8"))
-    # A rule with no regex looks at file paths only, which a text has none of; the private key rule
-    # is replaced by the overlay's.
-    kept = [r for r in config["rules"] if "regex" in r and r["id"] != PRIVATE_KEY]
-    overlay = _Rule(PRIVATE_KEY, PRIVATE_KEY_PATTERN, frozenset({"-----begin"}), 0.0, "body", ())
-    rules = (*(_rule(table) for table in kept), overlay)
-    allowlist = _allowlist(config["allowlist"])
-    return _Ruleset(
-        rules,
-        frozenset(word for rule in rules for word in rule.keywords),
-        allowlist.regexes,
-        allowlist.stopwords,
-    )
+    _check_keys(config, CONFIG_KEYS, "the file")
+    kept = [table for table in config["rules"] if table["id"] not in DROPPED_RULES]
+    keywords = frozenset({"-----begin"})
+    overlay = [
+        _Rule(PRIVATE_KEY, pattern, keywords, 0.0, "body", ())
+        for pattern in (PRIVATE_KEY_PATTERN, PRIVATE_KEY_ESCAPED_PATTERN)
+    ]
+    rules = (*(_rule(table) for table in kept), *overlay)
+    # The global allowlist's ``paths`` are not applied, unlike gitleaks, which skips the whole file
+    # when one matches (``go.sum``, lockfiles, images, ``gitleaks.toml``): Karazhan reads what a
+    # file holds, and redacting more than gitleaks would is the safe side.
+    allowlists = (_allowlist(config["allowlist"], with_paths=False),)
+    return _Ruleset(rules, frozenset(word for rule in rules for word in rule.keywords), allowlists)
 
 
 def _entropy(text: str) -> float:
@@ -191,76 +326,131 @@ def _entropy(text: str) -> float:
     return -sum(n / size * math.log2(n / size) for n in Counter(text).values())
 
 
-def _secret_group(rule: _Rule, match: re.Match[str]) -> int | str:
-    """The group that holds the secret: the rule's own, else the first that took part, else all."""
-    if rule.secret_group is not None:
-        return rule.secret_group
+def _hits(probe: re.Pattern[str], text: str) -> Iterator[int]:
+    """Every position at which ``probe`` matches, those inside another match too."""
+    position = 0
+    while hit := probe.search(text, position):
+        yield hit.start()
+        position = hit.start() + 1
+
+
+def _starts(anchors: tuple[_Anchor, ...], text: str) -> Iterator[int]:
+    """The starts a rule can match at, each once and in order."""
+    ranges = sorted(
+        (max(0, hit - anchor.reach), hit) for anchor in anchors for hit in _hits(anchor.probe, text)
+    )
+    tried = 0
+    for low, high in ranges:
+        yield from range(max(tried, low), high + 1)
+        tried = max(tried, high + 1)
+
+
+def _matches(rule: _Rule, text: str) -> Iterator[re.Match[str]]:
+    """What ``rule.pattern.finditer(text)`` finds, without trying every start of a long text."""
+    if not rule.anchors:
+        yield from rule.pattern.finditer(text)
+        return
+    cursor = 0
+    for start in _starts(rule.anchors, text):
+        if start >= cursor and (match := rule.pattern.match(text, start)):
+            yield match
+            cursor = max(match.end(), start + 1)
+
+
+def _secret_group(rule: _Rule, match: re.Match[str]) -> int | str | None:
+    """The group that holds the secret: the rule's own, else the first that took part, else all.
+
+    A rule's own group that is empty or out of range finds nothing, as in gitleaks.
+    """
+    if rule.secret_group:
+        try:
+            return rule.secret_group if match[rule.secret_group] else None
+        except IndexError:
+            return None
     return next((i for i in range(1, rule.pattern.groups + 1) if match[i]), 0)
 
 
-def _allowed(rule: _Rule, match: re.Match[str], secret: str, text: str, ruleset: _Ruleset) -> bool:
-    """Whether an allowlist, the rule's or the global one, lets this finding through."""
+def _allowed(
+    allowlist: _Allowlist, match: re.Match[str], secret: str, text: str, path: str
+) -> bool:
+    """Whether an allowlist lets this finding through."""
+    if allowlist.target == "match":
+        target = match[0]
+    elif allowlist.target == "line":
+        start = text.rfind("\n", 0, match.start()) + 1
+        end = text.find("\n", match.end())
+        target = text[start : end if end >= 0 else len(text)]
+    else:
+        target = secret
     lowered = secret.lower()
-    if any(regex.search(secret) for regex in ruleset.regexes):
-        return True
-    if any(word in lowered for word in ruleset.stopwords):
-        return True
-    for allowlist in rule.allowlists:
-        if allowlist.target == "match":
-            target = match[0]
-        elif allowlist.target == "line":
-            start = text.rfind("\n", 0, match.start()) + 1
-            end = text.find("\n", match.end())
-            target = text[start : end if end >= 0 else len(text)]
-        else:
-            target = secret
-        checks = []
-        if allowlist.regexes:
-            checks.append(any(regex.search(target) for regex in allowlist.regexes))
-        if allowlist.stopwords:
-            checks.append(any(word in lowered for word in allowlist.stopwords))
-        if allowlist.has_paths:
-            checks.append(False)  # a text has no path, so a condition on one never holds
-        if checks and (all(checks) if allowlist.require_all else any(checks)):
-            return True
-    return False
+    checks = []
+    if allowlist.regexes:
+        checks.append(any(regex.search(target) for regex in allowlist.regexes))
+    if allowlist.stopwords:
+        checks.append(any(word in lowered for word in allowlist.stopwords))
+    if allowlist.paths:
+        checks.append(any(regex.search(path) for regex in allowlist.paths))
+    return bool(checks) and (all(checks) if allowlist.require_all else any(checks))
 
 
-def _is_secret(rule: _Rule, secret: str, start: int, text: str) -> bool:
-    if rule.entropy and _entropy(secret) < rule.entropy:
+def _is_name(secret: str, start: int, text: str) -> bool:
+    """Karazhan's overlay: a code identifier on the right of an ``=`` is a name, not a value.
+
+    ``token = self._token`` and ``Key = rfc3447.Key`` hold a name. After a ``:`` or ``=>``, or with
+    neither a ``_`` nor a ``.`` in it, the value is judged like any other.
+    """
+    if not ("_" in secret or "." in secret) or not IDENTIFIER.fullmatch(secret):
         return False
-    # Karazhan's overlay: a bare code identifier is a name, not a value (`token = self.token`).
-    quoted = start > 0 and text[start - 1] in QUOTES
-    return not (rule.id == GENERIC_KEY and not quoted and UNQUOTED_IDENTIFIER.fullmatch(secret))
+    before = start
+    while before and text[before - 1].isspace():
+        before -= 1
+    return before > 0 and text[before - 1] == "="
 
 
-def _spans(text: str, ruleset: _Ruleset) -> Iterator[tuple[int, int, str]]:
+def _spans(text: str, ruleset: _Ruleset, path: str) -> Iterator[tuple[int, int, str]]:
     """The span of every secret in ``text`` with the id of the rule that found it."""
     lowered = text.lower()
     present = {word for word in ruleset.keywords if word in lowered}
     for rule in ruleset.rules:
-        if not rule.keywords & present:
+        # A rule with no keyword always runs, one with a path only on a file whose path matches.
+        if rule.keywords and not rule.keywords & present:
             continue
-        for match in rule.pattern.finditer(text):
+        if rule.path and not rule.path.search(path):
+            continue
+        for match in _matches(rule, text):
             group = _secret_group(rule, match)
+            if group is None:
+                continue
             secret = match[group]
             start, end = match.span(group)
-            if _is_secret(rule, secret, start, text) and not _allowed(
-                rule, match, secret, text, ruleset
+            if rule.entropy and _entropy(secret) <= rule.entropy:
+                continue
+            if rule.id == GENERIC_KEY and _is_name(secret, start, text):
+                continue
+            if any(
+                _allowed(allowlist, match, secret, text, path)
+                for allowlist in (*ruleset.allowlists, *rule.allowlists)
             ):
-                yield start, end, rule.id
+                continue
+            if group == 0 and (delimiter := DELIMITER.search(secret)):
+                end -= len(delimiter[0])  # the match is the secret and its delimiter: keep that out
+            yield start, end, rule.id
 
 
-def redact(text: str) -> tuple[str, list[Finding]]:
+def redact(text: str, path: str = "") -> tuple[str, list[Finding]]:
     """``text`` with each secret replaced by ``[REDACTED:<rule>]``, and what was found.
 
-    A newline is never added or removed, so the lines of the result are the lines of ``text``: a
-    secret that spans lines keeps its newlines after the marker, and a private key keeps its BEGIN
-    and END lines. Spans that overlap are redacted as one, so no part of a secret is left behind,
-    under the rule of the one that starts first (the longer, if they start together). Nothing here
-    is logged or printed.
+    ``path`` is the document's path in its source, relative and with ``/``: a rule with a path
+    condition runs only on a matching path, and an allowlist may hold for one. A newline is never
+    added or removed, so the lines of the result are the lines of ``text``: a secret that spans
+    lines keeps its line breaks after the marker, and a private key keeps its BEGIN and END lines.
+    Spans that overlap are redacted as one, so no part of a secret is left behind, under the rule
+    of the one that starts first (the longer if they start together, a specific rule before the
+    generic one if they are the same). Nothing here is logged or printed.
     """
-    spans = sorted(_spans(text, _ruleset()), key=lambda span: (span[0], -span[1]))
+    spans = sorted(
+        _spans(text, _ruleset(), path), key=lambda span: (span[0], -span[1], span[2] == GENERIC_KEY)
+    )
     merged: list[tuple[int, int, str]] = []
     for start, end, rule in spans:
         if merged and start < merged[-1][1]:
@@ -271,12 +461,12 @@ def redact(text: str) -> tuple[str, list[Finding]]:
     findings: list[Finding] = []
     cursor = line = 0  # the line, counted from 0, that the text up to the cursor ends on
     for start, end, rule in merged:
-        inside = text.count("\n", start, end)
+        breaks = LINE_BREAK.findall(text, start, end)
         line += text.count("\n", cursor, start)
         pieces.append(text[cursor:start])
-        pieces.append(f"[REDACTED:{rule}]" + "\n" * inside)
+        pieces.append(f"[REDACTED:{rule}]" + "".join(breaks))
         findings.append(Finding(rule, line + 1))
-        line += inside
+        line += len(breaks)
         cursor = end
     pieces.append(text[cursor:])
     return "".join(pieces), findings
