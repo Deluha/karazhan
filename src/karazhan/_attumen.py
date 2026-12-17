@@ -126,14 +126,17 @@ def _matches(
     terms = build_terms(query)
     if not terms:
         return []
-    found = _moroes.search(connection, " AND ".join(terms), limit, COLUMN_WEIGHTS, filters)
-    if len(found) >= limit or len(terms) < 2:
-        return found
-    total = _moroes.counts(connection)[2]
-    rare = [t for t in terms if 2 * _moroes.term_passages(connection, t) <= total]
-    any_term = " OR ".join(rare or terms)
-    # ``limit`` is enough: at most the passages already found leave the list.
-    more = _moroes.search(connection, any_term, limit, COLUMN_WEIGHTS, filters)
+    # One snapshot for both tiers and the counts between them: a sync that commits meanwhile must
+    # not show a rewritten passage in its old and its new version.
+    with _moroes.snapshot(connection):
+        found = _moroes.search(connection, " AND ".join(terms), limit, COLUMN_WEIGHTS, filters)
+        if len(found) >= limit or len(terms) < 2:
+            return found
+        total = _moroes.counts(connection)[2]
+        rare = [t for t in terms if 2 * _moroes.term_passages(connection, t) <= total]
+        any_term = " OR ".join(rare or terms)
+        # ``limit`` is enough: at most the passages already found leave the list.
+        more = _moroes.search(connection, any_term, limit, COLUMN_WEIGHTS, filters)
     taken = {hit.id for hit in found}
     return found + [hit for hit in more if hit.id not in taken][: limit - len(found)]
 

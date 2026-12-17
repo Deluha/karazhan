@@ -45,7 +45,7 @@ karazhan export notes.db   # one compacted, self-contained copy: the supported w
 karazhan migrate           # bring a tower up to this version and its configuration, after a backup
 karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
 karazhan source list       # the sources, with their document counts and when each was last synced
-karazhan source remove docs  # forget a source; its files are not touched, `purge` clears its text from the file
+karazhan source remove docs  # forget a source; its files are not touched, but its text stays in the file
 karazhan purge --text "an old password" --dry-run  # which documents hold that text; nothing is written
 karazhan purge --source docs --yes  # remove a source and clear its text from the tower file, no question
 karazhan sync              # read the sources and bring the index up to date
@@ -73,7 +73,9 @@ absolute path, so a name and a location are each registered once. The kind is `d
 below the folder) or `git` (the tracked files of a git work tree that is already cloned, which needs `git`
 installed); `--kind auto`, the default, picks `git` at the top of a work tree and `directory` anywhere else.
 `source remove NAME` deletes the source's rows, with its documents and passages, from the tower and asks no
-question; it never touches a file on disk. From Python: `Tower.add_source`, `Tower.sources` and
+question; it never touches a file on disk, and the removed text stays in the tower file (in the segments
+of the full-text index) until a purge that removes something merges them: to make the text leave the
+file, use `purge --source NAME` instead. From Python: `Tower.add_source`, `Tower.sources` and
 `Tower.remove_source`, which return `SourceInfo`; an unknown name raises `SourceNotFoundError`.
 
 ### Purging
@@ -105,9 +107,10 @@ The removed text does not only vanish from query results. The rows are deleted i
 the write lock, so the documents removed are the ones confirmed (if another command changed them while the
 question was open, nothing is removed and the command says so); SQLite then overwrites deleted pages
 (`secure_delete`), empties the write-ahead log (`wal_checkpoint(TRUNCATE)`) and rebuilds the file
-(`VACUUM`), so no free page or log frame keeps the text; the full-text index is merged (FTS5 `optimize`)
-first, so that it forgets the removed passages too. If another process is reading the tower and holds
-the log, the purge says so and exits 1: the rows are gone, and the next command that writes finishes the
+(`VACUUM`), so no free page or log frame keeps the text; in the same transaction as the delete the full-text
+index is merged (FTS5 `optimize`), so that it forgets the removed passages too (if that is refused, nothing
+is purged and the command says so; try again). If another process is reading the tower and holds the log,
+the purge says so and exits 1: the rows are gone, and the next command that writes finishes the
 job. It does not reach copies made earlier (`karazhan export` files and `.karazhan/backups/`) nor what the
 file system or a backup program keeps of blocks the tower file once held; when the backups folder holds
 backups, a purge that removed something says on standard error `karazhan: N backups in .karazhan/backups/
@@ -267,7 +270,8 @@ narrow the search and may each be repeated: a passage must match one value of ea
 is a source name (an unknown one is an error, exit 1); `--path` is a glob on the document's path in its
 source, with `/` between folders, by `fnmatch`, case-sensitively and with `*` also matching `/`; `--type`
 is a file type, one of `html`, `markdown`, `python`, `rst` and `text`. The limit applies after the
-filters, so `-n 3 --source docs` shows the three best passages of `docs`.
+filters, so `-n 3 --source docs` shows the three best passages of `docs`. A query that starts with `-` is
+taken as an option; put `--` before it: `karazhan search -- "-the"`.
 
 **What the words of the query do.** Karazhan never reads a query as search syntax, so a question typed as
 it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only words.

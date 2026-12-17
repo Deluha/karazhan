@@ -17,6 +17,7 @@ from karazhan import (
     PurgeReport,
     SourceNotFoundError,
     Tower,
+    TowerBusyError,
     _moroes,
 )
 from karazhan._cli import main
@@ -372,17 +373,45 @@ def test_a_vacuum_that_is_refused_still_leaves_the_text_out_of_the_file(tower: T
     assert not any(ALPHA.encode() in data for data in tower_files(tower).values())
 
 
-def test_a_merge_of_the_index_that_is_refused_is_said_not_a_busy_tower(tower: Tower) -> None:
-    # A reader that arrives after the delete commits can stop the merge as well as the VACUUM.
-    refusing = RefusingVacuum(_moroes.open_tower(tower._layout), refused="'optimize'")
+@pytest.mark.parametrize("refused", ["wal_checkpoint", "VACUUM"])
+def test_a_step_of_the_scrub_that_is_refused_is_finished_by_the_next_sync(
+    tower: Tower, refused: str
+) -> None:
+    # A source, so that the sync does not read its files again.
+    token = GAMMA.rsplit("-", 1)[1]
+    refusing = RefusingVacuum(_moroes.open_tower(tower._layout), refused=refused)
     with (
         closing(refusing._connection),
         pytest.raises(KarazhanError, match="another process is reading the tower"),
     ):
+        _moroes.purge(refusing, "docs", None, None, None)  # type: ignore[arg-type]
+
+    # The remedy the message names: a command that writes.
+    tower.sync()
+
+    assert token.encode() not in index_blocks(tower)
+    files = tower_files(tower)
+    assert not any(token.encode() in data for data in files.values()), sorted(files)
+
+
+def test_a_merge_of_the_index_that_is_refused_purges_nothing_and_says_so(tower: Tower) -> None:
+    # The merge is in the transaction of the delete: refused, the delete is rolled back with it.
+    token = ALPHA.rsplit("-", 1)[1]
+    before = documents(tower)
+    refusing = RefusingVacuum(_moroes.open_tower(tower._layout), refused="'optimize'")
+    with (
+        closing(refusing._connection),
+        pytest.raises(TowerBusyError, match="nothing was purged; try again"),
+    ):
         _moroes.purge(refusing, None, None, ALPHA, None)  # type: ignore[arg-type]
 
+    assert documents(tower) == before
+    assert indexed(tower, token) > 0
 
-def test_a_removed_source_leaves_its_terms_in_the_index_until_a_purge(tower: Tower) -> None:
+
+def test_a_removed_source_leaves_its_terms_in_the_index_until_a_purge_that_removes_something(
+    tower: Tower,
+) -> None:
     # A documented limit (SECURITY.md): remove_source deletes the rows, not the index's segments.
     token = GAMMA.rsplit("-", 1)[1]  # only in a document of the source
     assert token.encode() in index_blocks(tower)
@@ -391,6 +420,14 @@ def test_a_removed_source_leaves_its_terms_in_the_index_until_a_purge(tower: Tow
 
     assert indexed(tower, token) == 0
     assert token.encode() in index_blocks(tower)
+
+    # A purge that matches nothing writes nothing, so the segments stay ...
+    assert tower.purge(text="no such text anywhere").documents == ()
+    assert token.encode() in index_blocks(tower)
+
+    # ... and one that removes something merges the whole index, and clears what the source left.
+    tower.purge(source="other")
+    assert token.encode() not in index_blocks(tower)
 
 
 # The command line

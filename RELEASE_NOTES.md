@@ -117,8 +117,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
   triggers, so `sync` and `purge` update it in the same transaction; `karazhan migrate` upgrades a tower
   made by an earlier build, after a backup. The index holds the redacted text. `meta.fingerprint` records
   the `tokenizer` once a sync has run; `status` shows it, and no document becomes stale through it.
-  `purge` merges the index (FTS5 `optimize`) before it rebuilds the file, so the index forgets what was
-  removed.
+  A `purge` that removes something merges the index (FTS5 `optimize`) in the transaction of its delete,
+  before it rebuilds the file, so the index forgets what was removed; if the merge is refused, nothing is
+  purged.
 - Attumen, lexical search: `karazhan search QUERY [-n/--limit N] [--source NAME]... [--path GLOB]...
   [--type TYPE]...`, with `--tower` and `--json`, and `Tower.search(query, *, limit=10, sources=None,
   paths=None, types=None)`, which returns `SearchResult`s (new public names; `heading_path` is a tuple).
@@ -136,11 +137,14 @@ while the version is 0.x, a minor release may break a public item, and the entry
   them. Human output is the citation, the heading path and an indented snippet per result; with no match
   nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
   code is 0. At a terminal, when something matches, standard error also shows `Attumen found N passages
-  in T ms`. `--json` has `schema_version`, `query` and `results`. The limit is 1 to 2**63 - 1 (a larger one is a usage error, and
-  a `ValueError` from `Tower.search`). The human layout spells out control characters of the text as
-  `\x1b`, and every command prints a character the console cannot encode as `\u65e5` instead of failing.
-  `source remove`, like a `sync` that changes a passage, leaves the old terms in the full-text index until
-  a purge or FTS5 merges them.
+  in T ms`. `--json` has `schema_version`, `query` and `results`. The limit is 1 to 2**63 - 1 (a larger
+  one is a usage error, and a `ValueError` from `Tower.search`). A query that starts with `-` is taken as
+  an option: put `--` before it (`karazhan search -- "-the"`). Both tiers of a search read one snapshot of
+  the tower, so a sync that commits meanwhile cannot show a rewritten passage twice. The human layout
+  spells out control characters of the text as `\x1b`, and every command prints a character the console
+  cannot encode as `\u65e5` instead of failing. `source remove`, like a `sync` that changes a passage,
+  leaves the old terms in the full-text index until FTS5 merges them or a purge that removes something
+  does; to make a source's text leave the file, use `purge --source NAME`.
 - The latency check of the design envelope: `tests/test_latency.py` builds a generated tower of 100,000
   passages and times 200 searches (questions, keywords, an identifier, a prefix, a phrase) through
   `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It runs in CI as

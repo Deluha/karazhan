@@ -501,7 +501,8 @@ def search(
 
     A passage must hold every word of QUERY; when there are fewer than --limit, passages with some
     of the words fill the rest. "Words in quotes" are a phrase and a word ending in * is a prefix.
-    The filters combine: a passage must match one value of each filter given.
+    The filters combine: a passage must match one value of each filter given. A QUERY that starts
+    with - needs -- before it: karazhan search -- "-the".
     """
     with Tower.open(tower_path) as tower:
         started = time.perf_counter()

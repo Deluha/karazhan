@@ -234,9 +234,11 @@ def require_current(connection: sqlite3.Connection, layout: "Layout") -> None:
 
 
 @contextmanager
-def _transaction(connection: sqlite3.Connection) -> Iterator[None]:
-    """One ``BEGIN IMMEDIATE`` transaction: committed at the end of the block, else rolled back."""
-    connection.execute("BEGIN IMMEDIATE")
+def _transaction(connection: sqlite3.Connection, begin: str = "BEGIN IMMEDIATE") -> Iterator[None]:
+    """One transaction, ``BEGIN IMMEDIATE`` unless told: committed at the end of the block, else
+    rolled back.
+    """
+    connection.execute(begin)
     try:
         yield
         connection.execute("COMMIT")
@@ -246,6 +248,17 @@ def _transaction(connection: sqlite3.Connection) -> Iterator[None]:
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+@contextmanager
+def snapshot(connection: sqlite3.Connection) -> Iterator[None]:
+    """One deferred read transaction: every read of the block sees the tower as of one moment.
+
+    Without it each read is a transaction of its own, and a write committed in between (write-ahead
+    logging lets one) shows a rewritten passage in its old and its new version at once.
+    """
+    with _transaction(connection, "BEGIN"):
+        yield
 
 
 def _statements(sql: str) -> Iterator[str]:
@@ -682,6 +695,7 @@ class PurgePlan:
     passages: int
 
 
+PURGE_BUSY = "another process is using the tower, so nothing was purged; try again when it finishes"
 PURGE_INCOMPLETE = (
     "the rows were removed, but another process is reading the tower, so the removed text may"
     ' remain in its file; run a command that writes, such as "karazhan sync", once it has finished'
@@ -734,11 +748,10 @@ def _scrub(connection: sqlite3.Connection) -> bool:
     holds the old page until a checkpoint copies the new one over it, and the freed pages stay in
     the file until ``VACUUM`` rebuilds it. A reader in the way (a rollback journal needs the whole
     file, a checkpoint waits for readers) leaves the work undone: the answer is no. The search
-    index first merges its segments (``optimize``), which still hold the terms of the passages
-    just deleted; its own ``secure-delete`` option needs SQLite 3.42, newer than the floor.
+    index is not merged here: ``purge`` does that in its transaction, because no later command
+    would, and a command that writes does finish what this leaves.
     """
     try:
-        connection.execute("INSERT INTO passages_fts (passages_fts) VALUES ('optimize')")
         _checkpoint(connection)
         connection.execute("VACUUM")  # cannot run inside a transaction
     except sqlite3.OperationalError as error:
@@ -759,16 +772,30 @@ def purge(
 
     The selection is made again inside the write transaction, and when ``expected`` is given and
     differs, nothing is removed: what was shown to be confirmed is what goes. The caller holds the
-    writer. Then the file is scrubbed, and ``KarazhanError`` says when a reader prevented that.
+    writer. A purge that removes something also merges the search index (FTS5 ``optimize``), in
+    the same transaction: the segments still hold the terms of the deleted passages, and a
+    second purge would match nothing, so a merge refused after the commit would be lost for good.
+    When the transaction is refused, nothing is purged (``TowerBusyError``). Then the file is
+    scrubbed, and ``KarazhanError`` says when a reader prevented that. The index's own
+    ``secure-delete`` option needs SQLite 3.42, newer than the floor.
     """
-    with _transaction(connection):
-        plan, ids = _purge_matches(connection, source, path, text)
-        if expected is not None and plan != expected:
-            raise KarazhanError(PURGE_CHANGED)
-        if source is not None and path is None and text is None:
-            connection.execute("DELETE FROM sources WHERE name = ?", (source,))
-        else:
-            connection.executemany("DELETE FROM documents WHERE id = ?", [(id_,) for id_ in ids])
+    try:
+        with _transaction(connection):
+            plan, ids = _purge_matches(connection, source, path, text)
+            if expected is not None and plan != expected:
+                raise KarazhanError(PURGE_CHANGED)
+            if source is not None and path is None and text is None:
+                connection.execute("DELETE FROM sources WHERE name = ?", (source,))
+            else:
+                connection.executemany(
+                    "DELETE FROM documents WHERE id = ?", [(id_,) for id_ in ids]
+                )
+            if plan.sources:
+                connection.execute("INSERT INTO passages_fts (passages_fts) VALUES ('optimize')")
+    except sqlite3.OperationalError as error:
+        if not _is_busy(error):
+            raise
+        raise TowerBusyError(PURGE_BUSY) from error
     if plan.sources and not _scrub(connection):
         raise KarazhanError(PURGE_INCOMPLETE)
     return plan

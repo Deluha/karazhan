@@ -1163,6 +1163,18 @@ def test_search_with_no_match_says_so_on_standard_error_and_exits_0(tower: Layou
     assert result.stderr == 'karazhan: no passage matches "nothing"\n'
 
 
+def test_search_takes_a_query_that_starts_with_a_dash_after_two_dashes(tower: Layout) -> None:
+    searchable(tower.root, {"guides/a.md": NOTES["guides/a.md"]})
+
+    plain = run("search", "-zebra")
+    after = run("search", "--", "-zebra")
+
+    assert plain.exit_code == 2
+    assert (after.exit_code, after.stderr) == (0, "")
+    assert after.stdout.startswith("docs/guides/a.md:")
+    assert 'karazhan search -- "-the"' in run("search", "--help").output
+
+
 def test_search_spells_out_an_argument_that_is_not_text_in_its_message(tower: Layout) -> None:
     searchable(tower.root)
 

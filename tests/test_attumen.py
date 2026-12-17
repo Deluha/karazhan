@@ -11,6 +11,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import closing
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -506,6 +507,33 @@ def test_no_fallback_is_searched_when_every_term_fills_the_limit(
 
     assert len(ask(tower, "alpha gamma", limit=2)) == 2
     assert len(ask(tower, "alpha gamma", limit=1)) == 1
+
+
+def test_both_tiers_of_a_search_read_one_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "wal")  # a reader there does not stop a writer
+    monkeypatch.setattr(_moroes, "BUSY_TIMEOUT_SECONDS", 0.1)  # the sync's checkpoint waits for it
+    with Tower.create(tmp_path / "tower") as tower:
+        library(tower, tmp_path, {"a": "alpha beta", "z": "unrelated"})  # z: a is not the last id
+        real, calls = _moroes.search, list[list[_moroes.Hit]]()
+
+        def search_then_rewrite(*arguments: Any) -> list[_moroes.Hit]:
+            hits = real(*arguments)
+            calls.append(hits)
+            if len(calls) == 1:  # a sync of another process commits between the two tiers
+                (tmp_path / "docs" / "a.md").write_text("# Note\n\nalpha beta gamma delta\n")
+                with Tower.open(tmp_path / "tower") as other:
+                    other.sync()
+            return hits
+
+        monkeypatch.setattr(_moroes, "search", search_then_rewrite)
+
+        results = ask(tower, "alpha beta")
+
+        assert len(calls) == 2  # the any-term tier ran, after the rewrite was committed
+        assert [r.text for r in results] == ["# Note\n\nalpha beta"]  # the old passage, once
+        assert [r.text for r in ask(tower, "alpha beta")] == ["# Note\n\nalpha beta gamma delta"]
 
 
 def test_a_phrase_and_a_prefix_are_honoured_when_typed(tower: Tower, tmp_path: Path) -> None:
