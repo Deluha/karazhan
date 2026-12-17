@@ -498,6 +498,17 @@ Confirmed at sign-off (owner, 2026-12-16):
   `line`) is exported; the verbose line names the source, `karazhan: redacted N in SOURCE/PATH (rules)`;
   the module-map rows of `_maiden.py` and `_redaction/` and the staleness sentence of
   `workflows/adding-a-parser.md` stand.
+- After the first review (owner, 2026-12-17): the private-key rule also takes a shorter last body line and
+  a PGP checksum line after at least one full line, and a key written on one line with `\n` escapes; the
+  identifier exception holds only after `=` and only for a value containing `_` or `.`; a value at the
+  entropy threshold is not a secret, as in gitleaks; the rules' path conditions are honoured; the overlay
+  stays version 1, pinned by a test. After a purge, when backups exist: `karazhan: N backups in
+  .karazhan/backups/ predate this purge and may still hold the removed text`. The purge details filled in
+  stand: `purged`/`would purge N documents (M passages) from K sources` (singular for 1), the dry run's
+  `SOURCE/PATH` lines, `karazhan: purge cancelled; nothing was removed`, the three usage errors,
+  `--source` narrowing `--text`, the JSON `sources` list, `PurgedDocument` exported, the re-check under the
+  lock (`karazhan: the tower changed while waiting for the answer; nothing was purged, run it again`) and
+  the error when a reader blocks the scrub.
 
 ### Phase 6 — Attumen: lexical search
 
