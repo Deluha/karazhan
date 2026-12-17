@@ -14,7 +14,7 @@ from importlib import resources
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from karazhan import _maiden
@@ -280,6 +280,37 @@ def test_an_escaped_key_is_redacted_whatever_its_size_and_its_line_endings() -> 
 
             assert findings == [Finding("private-key", 1)], size
             assert redacted == f'"{begin}{newline}[REDACTED:private-key]{end}{newline}"'
+
+
+# What the global allowlist of gitleaks lets through: ``(?i)^true|false|null$`` (unanchored in its
+# middle) and its stopwords. Karazhan's own private-key rules are not subject to it: a whole key
+# block is never a placeholder, so a key that spells one of these is redacted all the same.
+ALLOWLISTED = ["null", "NULL", "false", "true", "abcdefghijklmnopqrstuvwxyz", "aaaaaa"]
+BODY_LINE = "MIIEowIBAAKCAQEA" + "x7Qm3ZkLp9Rt4YbN"
+
+
+def test_a_private_key_holding_an_allowlisted_word_is_redacted_in_both_forms() -> None:
+    full = "x7Qm{}3ZkLp9Rt4YbN"
+    for newline in ("\n", "\r\n"):
+        for word in ALLOWLISTED:
+            variants = {
+                "a full line": [full.format(word), BODY_LINE],
+                "a short last line": [BODY_LINE, word[:15]],
+                "a checksum line": [BODY_LINE, "=" + word[:4]],
+                "every line": [full.format(word), word[:15], "=" + word[:4]],
+            }
+            for where, lines in variants.items():
+                block = newline.join([BEGIN, *lines, END])
+                escaped = block.replace("\r", "\\r").replace("\n", "\\n")
+                texts = [f"top{newline}{block}{newline}end"]
+                if where != "every line":  # the one-line form has at most one short line
+                    texts.append(f'{{"key": "{escaped}"}}')
+                for text in texts:
+                    redacted, findings = redact(text)
+
+                    assert [f.rule for f in findings] == ["private-key"], (where, word, text)
+                    assert not any(line in redacted for line in lines if len(line) >= 16), text
+                    assert redacted.count("\n") == text.count("\n")
 
 
 @pytest.mark.parametrize(
@@ -653,6 +684,12 @@ def test_any_text_keeps_its_lines(text: str) -> None:
 
 
 @settings(max_examples=200)
+@example(
+    block="-----BEGIN "
+    + "PRIVATE KEY-----\n0000000000000000\n=NULL\n-----END "
+    + "PRIVATE KEY-----",
+    around=("", "\n"),
+)
 @given(
     block=PRIVATE_KEY,
     around=st.tuples(

@@ -427,7 +427,9 @@ def _spans(text: str, ruleset: _Ruleset, path: str) -> Iterator[tuple[int, int, 
                 continue
             if rule.id == GENERIC_KEY and _is_name(secret, start, text):
                 continue
-            if any(
+            # A whole key block is never a placeholder, whatever it spells (``null``, a stopword):
+            # the allowlists are gitleaks' and do not apply to Karazhan's own private-key rules.
+            if rule.id != PRIVATE_KEY and any(
                 _allowed(allowlist, match, secret, text, path)
                 for allowlist in (*ruleset.allowlists, *rule.allowlists)
             ):
