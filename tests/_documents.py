@@ -16,6 +16,60 @@ GAPS = st.sampled_from(["\n\n", "\n\n\n", "\n \n", "\n"])
 ENDINGS = st.sampled_from(["", "\n", "\n\n"])
 
 
+# Fake credentials, put together here so that no line of the repository looks like one. The AWS key
+# has distinct characters, as a real one is as good as random: nothing makes it a low-entropy match.
+# One of each, for the tests that look for them by name.
+AWS = "AKIA" + "QYLPMN5HHHFPZAM2"
+GITHUB = "ghp_" + "Xk9fQ2mZpL7vRt4YbN8cD3hJ6sW1aE5uTgFo"
+SLACK = "xoxb-" + "2748192038471-8374019283746-" + "Qm3Zk8Xp1Lw7Rt4Yb9NcD2hJ"
+JWT = (
+    "eyJhbGciOiJI" + "UzI1NiIsInR5cCI6IkpXVCJ9"
+    ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0"
+    ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+)
+VALUE = "Xk9fQ2mZpL7vRt4Y"  # high entropy, and no word of the stopword list in it
+BEGIN = "-----BEGIN RSA " + "PRIVATE KEY-----"
+END = "-----END RSA " + "PRIVATE KEY-----"
+BODY = [
+    "MIIEowIBAAKCAQEA" + "x7Qm3ZkLp9Rt4YbN",
+    "8cD2hJ6sW1aE5uTg" + "FoXk9fQ2mZpL7vRt",
+]
+
+
+def key_block(newline: str = "\n") -> str:
+    return newline.join([BEGIN, "Proc-Type: 4,ENCRYPTED", "", *BODY, END])
+
+
+BASE64 = string.ascii_letters + string.digits + "+/="
+AWS_KEY = st.permutations("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567").map(
+    lambda p: "AKIA" + "".join(p[:16])
+)
+PRIVATE_KEY_LABELS = st.sampled_from(["", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED "])
+PRIVATE_KEY_NEWLINES = st.sampled_from(["\n", "\r\n"])
+PRIVATE_KEY_BODY = st.lists(
+    st.text(alphabet=BASE64, min_size=16, max_size=64), min_size=1, max_size=5
+)
+PRIVATE_KEY_HEADERS = st.lists(
+    st.sampled_from(["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,AB", ""]), max_size=3
+)
+
+
+def _private_key(parts: tuple[str, str, list[str], list[str]]) -> str:
+    label, newline, headers, body = parts
+    begin = f"-----BEGIN {label}" + "PRIVATE KEY-----"
+    end = f"-----END {label}" + "PRIVATE KEY-----"
+    return newline.join([begin, *headers, *body, end])
+
+
+PRIVATE_KEY = st.tuples(
+    PRIVATE_KEY_LABELS, PRIVATE_KEY_NEWLINES, PRIVATE_KEY_HEADERS, PRIVATE_KEY_BODY
+).map(_private_key)
+# A block of lines that holds a credential, or none, as a document of prose might.
+SECRETS = st.one_of(
+    AWS_KEY.map("aws_access_key_id = {}".format), PRIVATE_KEY, AWS_KEY.map("Token {}".format)
+)
+
+
 def document_of(elements: st.SearchStrategy[str], max_elements: int = 8) -> st.SearchStrategy[str]:
     return st.tuples(st.lists(elements, max_size=max_elements), GAPS, ENDINGS).map(
         lambda parts: parts[1].join(parts[0]) + parts[2]

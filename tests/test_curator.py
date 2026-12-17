@@ -28,10 +28,12 @@ from karazhan import (
     _sources,
 )
 from karazhan._cli import main
+from karazhan._curator import Redaction
 from karazhan._parsers import PARSERS
 from karazhan._parsers.markdown import MarkdownParser
 from karazhan._sources import SourceFile
 from karazhan._tower import Layout
+from tests._documents import AWS, BEGIN, BODY, END, GITHUB, key_block
 from tests._git import commit, git, remove_git_folder, write_files
 from tests._towers import (
     RUNNING_AS_ROOT,
@@ -604,6 +606,7 @@ def test_a_tower_without_sources_has_an_empty_report(tower: Tower) -> None:
             "removed": 0,
             "unchanged": 0,
             "skipped": 0,
+            "redacted": 0,
             "passages": 0,
         },
     }
@@ -644,6 +647,8 @@ def test_the_report_is_the_json_the_owner_signed_off(tower: Tower, tmp_path: Pat
                 "unsupported": 1,
                 "fallback_encoding": [],
                 "oversized_passages": 0,
+                "redacted": 0,
+                "redactions": [],
                 "passages": 3,
             }
         ],
@@ -654,6 +659,7 @@ def test_the_report_is_the_json_the_owner_signed_off(tower: Tower, tmp_path: Pat
             "removed": 0,
             "unchanged": 0,
             "skipped": len(expected_skips),
+            "redacted": 0,
             "passages": 3,
         },
     }
@@ -792,11 +798,8 @@ def test_a_sync_records_what_the_tower_was_built_with_and_leaves_the_other_parts
 
     assert fingerprint["parsers"] == {name: parser.version for name, parser in PARSERS.items()}
     assert fingerprint["chunker"] == _chunker.chunker_fingerprint()
-    assert (fingerprint["tokenizer"], fingerprint["redaction"], fingerprint["embedding"]) == (
-        {"kept": True},
-        None,
-        None,
-    )
+    assert fingerprint["redaction"] == {"ruleset": "gitleaks-8.30.1", "karazhan": 1}
+    assert (fingerprint["tokenizer"], fingerprint["embedding"]) == ({"kept": True}, None)
 
 
 def test_a_sync_stamps_who_wrote_the_tower_and_the_engine_prints_nothing(
@@ -1166,11 +1169,12 @@ def test_sync_prints_the_signed_off_table(home: Path) -> None:
 
     assert (result.exit_code, result.stderr) == (0, "")
     assert result.stdout == (
-        "source    added  changed  renamed  removed  unchanged  skipped  passages  revision\n"
-        "docs          2        0        0        0          0        0         4  -\n"
-        "karazhan      2        0        0        0          0        0         2"
+        "source    added  changed  renamed  removed  unchanged  skipped  redacted  passages"
+        "  revision\n"
+        "docs          2        0        0        0          0        0         0         4  -\n"
+        "karazhan      2        0        0        0          0        0         0         2"
         f"  {head} (dirty)\n"
-        "total         4        0        0        0          0        0         6\n"
+        "total         4        0        0        0          0        0         0         6\n"
     )
 
 
@@ -1195,7 +1199,11 @@ def test_a_sync_of_a_synced_tower_says_nothing_changed(home: Path) -> None:
 
     result = run("sync")
 
-    assert result.stdout.splitlines()[1].split() == ["docs", "0", "0", "0", "0", "1", "0", "3", "-"]
+    assert result.stdout.splitlines()[1].split() == [
+        "docs",
+        *("0", "0", "0", "0", "1", "0", "0", "3"),
+        "-",
+    ]
 
 
 def test_sync_with_a_name_syncs_that_source_only(home: Path) -> None:
@@ -1575,7 +1583,8 @@ def test_a_dry_run_says_so_on_standard_error_and_writes_nothing(home: Path) -> N
 
     assert result.exit_code == 0
     assert result.stderr == "karazhan: dry run: nothing was written\n"
-    assert result.stdout.splitlines()[1].split()[:8] == ["docs", "1", "0", "0", "0", "0", "0", "3"]
+    counts_row = result.stdout.splitlines()[1].split()[:9]
+    assert counts_row == ["docs", "1", "0", "0", "0", "0", "0", "0", "3"]
     assert database.read_bytes() == before
     assert json.loads(run("status", "--json").stdout)["documents"] == 0
 
@@ -1599,3 +1608,173 @@ def test_a_dry_run_lists_the_skips_before_it_says_nothing_was_written(home: Path
         "karazhan: skipped docs/dump.txt: looks like a binary file: a NUL byte in the first 8 KiB",
         "karazhan: dry run: nothing was written",
     ]
+
+
+# A heading, a line and a block that each hold a secret: on lines 1 and 3, and from line 5 to 10,
+# where the marker of the block takes the first line after its BEGIN line.
+SECRET_NOTES = f"# Notes on {AWS}\n\nThe key is {AWS} for now.\n\n{key_block()}\n\nThe end.\n"
+REDACTED_NOTES = (
+    "# Notes on [REDACTED:aws-access-token]\n\nThe key is [REDACTED:aws-access-token] for now.\n\n"
+    f"{BEGIN}\n[REDACTED:private-key]\n\n\n\n{END}\n\nThe end.\n"
+)
+SECRET_FINDINGS = [
+    Redaction("a.md", "aws-access-token", 1),
+    Redaction("a.md", "aws-access-token", 3),
+    Redaction("a.md", "private-key", 6),
+]
+
+
+def test_a_sync_stores_the_text_with_its_secrets_replaced_and_every_line_where_it_was(
+    tower: Tower, tmp_path: Path
+) -> None:
+    add_source(tower, tmp_path, files={"a.md": SECRET_NOTES})
+
+    only(tower.sync())
+
+    [(title, texts)] = rows(
+        tower,
+        "SELECT d.title, group_concat(p.text, '|') FROM documents d JOIN passages p"
+        " ON p.document_id = d.id",
+    )
+    assert title == "Notes on [REDACTED:aws-access-token]"
+    assert texts == REDACTED_NOTES.rstrip("\n")
+    [(first, last)] = rows(tower, "SELECT min(start_line), max(end_line) FROM passages")
+    assert (first, last) == (1, SECRET_NOTES.count("\n"))  # the last line is where it was
+    stored = tower.path.read_bytes()
+    assert not any(secret.encode() in stored for secret in [AWS, *BODY])
+    assert rows(tower, "SELECT heading_path FROM passages WHERE ordinal = 0") == [
+        ('["Notes on [REDACTED:aws-access-token]"]',)
+    ]
+
+
+def test_a_sync_counts_each_redaction_and_names_its_rule_and_line_but_never_the_secret(
+    tower: Tower, tmp_path: Path
+) -> None:
+    add_source(tower, tmp_path, files={"a.md": SECRET_NOTES, "b.md": f"# B\n\n{GITHUB}\n"})
+
+    report = tower.sync()
+
+    found = only(report)
+    assert (found.redacted, report.redacted) == (4, 4)
+    assert list(found.redactions) == [*SECRET_FINDINGS, Redaction("b.md", "github-pat", 3)]
+    document = json.loads(json.dumps(report.to_dict()))
+    assert document["totals"]["redacted"] == document["sources"][0]["redacted"] == 4
+    assert document["sources"][0]["redactions"] == [
+        {"path": "a.md", "rule": "aws-access-token", "line": 1},
+        {"path": "a.md", "rule": "aws-access-token", "line": 3},
+        {"path": "a.md", "rule": "private-key", "line": 6},
+        {"path": "b.md", "rule": "github-pat", "line": 3},
+    ]
+    assert not any(secret in json.dumps(document) for secret in [AWS, GITHUB, *BODY])
+
+
+def test_a_document_that_is_not_read_again_adds_nothing_to_the_count(
+    tower: Tower, tmp_path: Path
+) -> None:
+    root = add_source(tower, tmp_path, files={"a.md": SECRET_NOTES})
+    settle(root, "a.md")
+    tower.sync()
+
+    second = only(tower.sync())
+
+    assert (second.unchanged, second.redacted, second.redactions) == (1, 0, ())
+
+
+def test_a_dry_run_counts_what_it_would_redact_and_writes_nothing(
+    tower: Tower, tmp_path: Path
+) -> None:
+    add_source(tower, tmp_path, files={"a.md": SECRET_NOTES})
+
+    dry = only(tower.sync(dry_run=True))
+
+    assert (dry.redacted, list(dry.redactions)) == (3, SECRET_FINDINGS)
+    assert rows(tower, "SELECT count(*) FROM documents") == [(0,)]
+    assert only(tower.sync()).redactions == dry.redactions
+
+
+def test_a_change_to_the_ruleset_makes_every_document_stale_and_a_sync_redacts_it_again(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = add_source(tower, tmp_path, files={"a.md": SECRET_NOTES, "b.txt": "text\n"})
+    settle(root, "a.md", "b.txt")
+    tower.sync()
+    assert tower.status().stale_documents == 0
+    monkeypatch.setattr(_curator, "REDACTION_VERSION", "next+2")
+    monkeypatch.setattr(_curator, "RULESET", {"ruleset": "next", "karazhan": 2})
+
+    assert tower.status().stale_documents == 2
+    report = only(tower.sync())
+
+    assert counts(report) == (0, 2, 0, 0, 0)
+    assert report.redacted == 3
+    assert tower.status().stale_documents == 0
+    assert tower.status().fingerprint["redaction"] == {"ruleset": "next", "karazhan": 2}
+    assert rows(tower, "SELECT DISTINCT redaction_version FROM documents") == [("next+2",)]
+
+
+def test_a_document_stored_before_redaction_is_read_again_and_its_secrets_leave_the_file(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = add_source(tower, tmp_path, files={"a.md": SECRET_NOTES})
+    settle(root, "a.md")
+    with monkeypatch.context() as before:  # the tower of the phase before this one
+        before.setattr(_curator, "redact", lambda text: (text, []))
+        tower.sync()
+    with closing(sqlite3.connect(tower.path)) as raw:
+        raw.execute("UPDATE documents SET redaction_version = ''")
+        raw.commit()
+    assert AWS.encode() in tower.path.read_bytes()
+    assert tower.status().stale_documents == 1
+
+    report = only(tower.sync())
+
+    assert (counts(report), report.redacted) == ((0, 1, 0, 0, 0), 3)
+    assert tower.status().stale_documents == 0
+    assert not any(secret.encode() in tower.path.read_bytes() for secret in [AWS, *BODY])
+    assert rows(tower, "SELECT DISTINCT redaction_version FROM documents") == [
+        ("gitleaks-8.30.1+1",)
+    ]
+
+
+def test_sync_has_a_redacted_column_between_skipped_and_passages(home: Path) -> None:
+    make_source(home, "docs", {"a.md": SECRET_NOTES, "b.md": "# B\n\nb\n"})
+
+    result = run("sync")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+    header, row, total = [line.split() for line in result.stdout.splitlines()]
+    assert header[5:9] == ["unchanged", "skipped", "redacted", "passages"]
+    assert row[:9] == ["docs", "2", "0", "0", "0", "0", "0", "3", "2"]
+    assert total[:9] == ["total", "2", "0", "0", "0", "0", "0", "3", "2"]
+
+
+def test_sync_json_lists_the_redactions_and_stays_quiet_on_standard_error(home: Path) -> None:
+    make_source(home, "docs", {"a.md": SECRET_NOTES})
+
+    result = run("sync", "--json", "--verbose")
+
+    assert result.stderr == ""
+    document = json.loads(result.stdout)
+    assert document["totals"]["redacted"] == document["sources"][0]["redacted"] == 3
+    assert document["sources"][0]["redactions"][2] == {
+        "path": "a.md",
+        "rule": "private-key",
+        "line": 6,
+    }
+    assert AWS not in result.stdout
+
+
+def test_verbose_sync_says_on_standard_error_which_documents_were_redacted_and_by_which_rules(
+    home: Path,
+) -> None:
+    make_source(home, "docs", {"a.md": SECRET_NOTES, "sub/c.txt": f"x {GITHUB}\n", "b.md": "# B\n"})
+
+    verbose = run("sync", "--verbose")
+    quiet = run("sync", "--dry-run")
+
+    assert verbose.stderr.splitlines() == [
+        "karazhan: redacted 3 in docs/a.md (aws-access-token, private-key)",
+        "karazhan: redacted 1 in docs/sub/c.txt (github-pat)",
+    ]
+    assert quiet.stderr == "karazhan: dry run: nothing was written\n"
+    assert AWS not in verbose.stdout + verbose.stderr

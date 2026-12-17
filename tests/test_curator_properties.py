@@ -9,6 +9,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from karazhan import Tower
+from karazhan._maiden import redact
 from karazhan._parsers import decode, parser_for
 from tests._documents import (
     HTML_ELEMENTS,
@@ -16,6 +17,7 @@ from tests._documents import (
     MINIFIED_HTML_ELEMENTS,
     PYTHON_ELEMENTS,
     RST_ELEMENTS,
+    SECRETS,
     TEXT_ELEMENTS,
     document_of,
 )
@@ -27,6 +29,10 @@ FILES = st.one_of(
     st.tuples(st.just(".md"), document_of(MARKDOWN_ELEMENTS)),
     st.tuples(st.just(".txt"), document_of(TEXT_ELEMENTS)),
     st.tuples(st.just(".rst"), document_of(RST_ELEMENTS)),
+    # Documents with credentials in them, which the sync redacts before it cuts passages.
+    st.tuples(st.just(".md"), document_of(st.one_of(MARKDOWN_ELEMENTS, SECRETS))),
+    st.tuples(st.just(".txt"), document_of(st.one_of(TEXT_ELEMENTS, SECRETS))),
+    st.tuples(st.just(".rst"), document_of(st.one_of(RST_ELEMENTS, SECRETS))),
     st.tuples(st.just(".html"), document_of(HTML_ELEMENTS)),
     st.tuples(st.just(".htm"), st.lists(MINIFIED_HTML_ELEMENTS, max_size=30).map("".join)),
     st.tuples(st.just(".py"), document_of(PYTHON_ELEMENTS)),
@@ -59,12 +65,15 @@ def write_tree(root: Path, tree: dict[str, tuple[str, str]]) -> dict[str, str]:
 def assert_faithful(passages: list[Row], texts: dict[str, str]) -> None:
     """Each passage lies inside its document and, from a verbatim parser, is its source lines.
 
+    The lines are those of the text after redaction, which keeps every line of the file in place.
     The text of an HTML or Python passage is extracted, so it need not equal the slice.
     """
     for _id, path, _ordinal, start, end, text in passages:
         parser = parser_for(path)
         assert parser is not None
-        lines = decode(texts[path].encode("utf-8"))[0].split("\n")
+        source = decode(texts[path].encode("utf-8"))[0]
+        lines = redact(source)[0].split("\n")
+        assert len(lines) == len(source.split("\n"))
         assert 1 <= start <= end <= len(lines)
         if parser.verbatim:
             assert text == "\n".join(lines[start - 1 : end])
@@ -86,6 +95,8 @@ def test_every_passage_lies_inside_its_document_and_reproduces_its_text(
             assert report.sources[0].added == len(tree)
             assert report.passages == len(passages)
             assert_faithful(passages, texts)
+            if any("AKIA" in text or "PRIVATE KEY" in text for text in texts.values()):
+                assert report.redacted > 0
 
 
 @settings(max_examples=40)

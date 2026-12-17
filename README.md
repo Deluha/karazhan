@@ -81,7 +81,7 @@ document, or counted as unsupported, as below.
   its current parser and chunker built, is not read. Otherwise it is read and hashed (SHA-256): the same
   hash means the document is unchanged and is not parsed again. A file modified within two seconds of the
   last sync is always read, as the clock may not tell a second edit apart. A document is parsed again when
-  its parser or the chunker has a new version, which `status` reports as stale.
+  its parser, the chunker or the redaction ruleset has a new version, which `status` reports as stale.
 - **Renames and deletions.** A new path whose content equals that of a path that left the source is the
   same document, re-pointed with its passages kept; documents whose path is gone are removed. A file
   that is skipped is never taken for gone: a document already indexed stays.
@@ -97,6 +97,18 @@ document, or counted as unsupported, as below.
   minified onto one line.
   A passage whose heading path and text are unchanged keeps its row when the document changes, so
   anything that points at it keeps working.
+- **Secrets are redacted.** Before a document is parsed, text that matches a credential pattern is replaced
+  by `[REDACTED:<rule>]`, so the title, the passages and the heading paths never hold it, and the sync
+  carries on with the file. The patterns are the default rules of gitleaks v8.30.1 (MIT; the file and its
+  licence are in the package), read on first use and applied to every file type, with two changes of
+  Karazhan's own: a private key is only a `BEGIN … PRIVATE KEY` line, lines of base64 and the matching
+  `END` line (its `BEGIN` and `END` lines stay, its first line of base64 becomes the marker and the others
+  are emptied), and a bare code identifier after an `=` (`token = self.token`) is never a generic secret.
+  Only the secret is replaced, and no newline is added or removed, so a passage's line range still points at
+  the same lines of your file. This is pattern matching and finds what the rules know: a secret in another
+  shape, or one written with escapes on a single line, is not found. The ruleset's version is in the
+  tower's fingerprint, and a document redacted with another one is stale, so a tower built before this
+  existed re-reads every file at its next sync.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
@@ -144,21 +156,26 @@ document, or counted as unsupported, as below.
 The summary has one row per source and a total:
 
 ```text
-source    added  changed  renamed  removed  unchanged  skipped  passages  revision
-docs         41        2        1        0        118        2      1204  -
-karazhan     63        0        0        3        210        0      2311  6651d2e (dirty)
-total       104        2        1        3        328        2      3515
+source    added  changed  renamed  removed  unchanged  skipped  redacted  passages  revision
+docs         41        2        1        0        118        2         1      1204  -
+karazhan     63        0        0        3        210        0         0      2311  6651d2e (dirty)
+total       104        2        1        3        328        2         1      3515
 ```
 
 `--dry-run` does the same work, reads the same files and reports what would change, passage counts
 included, but writes nothing: no document, no fingerprint, no stamp, and no lock is taken (the report
 says `dry_run`, and a line on standard error says `dry run: nothing was written`).
 
+`redacted` counts the secrets replaced in the documents this sync read: a file that is not read again
+adds nothing to it.
+
 `revision` is the commit a git source was read at, with `(dirty)` when tracked files differ from it, and
 `-` for a directory. `--verbose` adds, below the table, each source's counts of ignored files,
 unsupported files, symbolic links skipped, fallback encodings and oversized passages (a fence, table
 or list item, one line of Markdown, text or reStructuredText, or a heading, or a chain of headings,
-that leaves no room under the cap, which stays one passage). Each skipped file is one line on standard error,
+that leaves no room under the cap, which stays one passage), and, on standard error, one line for each
+document with redactions: `karazhan: redacted 2 in docs/setup.md (aws-access-token, generic-api-key)`,
+the number and the distinct rules. Each skipped file is one line on standard error,
 `karazhan: skipped docs/dump.md: <why>`, and the exit code stays 0. At a terminal a line on standard error
 shows the progress; piped, or with `--json`, there is none. With no sources `sync` says
 `no sources; add one with "karazhan source add PATH"`.
@@ -167,8 +184,10 @@ shows the progress; piped, or with `--json`, there is none. With no sources `syn
 `kind`, `revision`, `revision_dirty`, the counts `added`, `changed`, `renamed`, `removed` and
 `unchanged`, `skipped` (a list of `path`, `reason` and `detail`, the reason being `too_large`,
 `unreadable`, `binary` or `symlink_outside`), `ignored`, `unsupported`, `fallback_encoding` (a list of
-paths), `oversized_passages` and `passages`. From Python: `Tower.sync(names=None, *, dry_run=False)`
-returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s; an unknown name raises
+paths), `oversized_passages`, `redacted`, `redactions` (a list of `path`, `rule` and `line`, never the
+secret) and `passages`; `totals` has `redacted` too. From Python: `Tower.sync(names=None, *, dry_run=False)`
+returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s and whose `redacted` and
+`redactions` (`Redaction`s, each with `path`, `rule` and `line`) say what was replaced; an unknown name raises
 `SourceNotFoundError` before anything is written.
 
 ### Where a tower lives

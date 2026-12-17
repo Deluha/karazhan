@@ -12,6 +12,7 @@ from karazhan import _moroes
 from karazhan._chunker import CHUNKER_VERSION, Passage, chunk, chunker_fingerprint
 from karazhan._errors import reason, size_text
 from karazhan._ignore import IgnoreRules
+from karazhan._maiden import REDACTION_VERSION, RULESET, redact
 from karazhan._moroes import DocumentRecord, StoredDocument, StoredPassage
 from karazhan._parsers import (
     FALLBACK_ENCODINGS,
@@ -36,14 +37,27 @@ RACY_NS = 2 * 10**9
 
 
 @dataclass(frozen=True)
+class Redaction:
+    """A secret replaced in a document: its path in the source, the rule and the line it was on.
+
+    The secret itself is never recorded.
+    """
+
+    path: str
+    rule: str
+    line: int
+
+
+@dataclass(frozen=True)
 class SourceSync:
     """What a sync did to one source; ``to_dict()`` is its part of the ``--json`` document.
 
     ``skipped`` are the files a scan or a read left out; ``ignored`` counts those the ignore rules
     removed and ``unsupported`` those no parser handles. ``fallback_encoding`` lists the documents
     read as cp1252 or latin-1, and ``oversized_passages`` counts the passages this sync made that no
-    rule could cut under the size cap (a heading is never cut). ``passages`` is what the source
-    holds after the sync (as it would hold, in a dry run).
+    rule could cut under the size cap (a heading is never cut). ``redactions`` lists the secrets
+    replaced in the documents this sync read, ``redacted`` counts them. ``passages`` is what the
+    source holds after the sync (as it would hold, in a dry run).
     """
 
     name: str
@@ -60,6 +74,8 @@ class SourceSync:
     unsupported: int
     fallback_encoding: tuple[str, ...]
     oversized_passages: int
+    redacted: int
+    redactions: tuple[Redaction, ...]
     passages: int
 
     def to_dict(self) -> dict[str, object]:
@@ -81,6 +97,11 @@ class SourceSync:
             "unsupported": self.unsupported,
             "fallback_encoding": list(self.fallback_encoding),
             "oversized_passages": self.oversized_passages,
+            "redacted": self.redacted,
+            "redactions": [
+                {"path": item.path, "rule": item.rule, "line": item.line}
+                for item in self.redactions
+            ],
             "passages": self.passages,
         }
 
@@ -95,6 +116,7 @@ class _Tally:
     unchanged: int = 0
     unsupported: int = 0
     oversized: int = 0
+    redactions: list[Redaction] = field(default_factory=list)
     skipped: list[SkippedFile] = field(default_factory=list)
     fallback: list[str] = field(default_factory=list)
 
@@ -106,12 +128,19 @@ def parser_versions() -> dict[str, int]:
 
 def current_fingerprint(previous: dict[str, object]) -> dict[str, object]:
     """``previous`` with the parts a sync builds filled in; the other parts are left as they are."""
-    return {**previous, "parsers": parser_versions(), "chunker": chunker_fingerprint()}
+    return {
+        **previous,
+        "parsers": parser_versions(),
+        "chunker": chunker_fingerprint(),
+        "redaction": dict(RULESET),
+    }
 
 
 def stale_documents(connection: _moroes.Connection) -> int:
-    """How many documents were built by a parser or chunker other than the current code's."""
-    return _moroes.stale_documents(connection, parser_versions(), CHUNKER_VERSION)
+    """How many documents were built by a parser, chunker or redaction other than the current's."""
+    return _moroes.stale_documents(
+        connection, parser_versions(), CHUNKER_VERSION, REDACTION_VERSION
+    )
 
 
 def _is_current(document: StoredDocument, parser: type[Parser]) -> bool:
@@ -119,6 +148,7 @@ def _is_current(document: StoredDocument, parser: type[Parser]) -> bool:
         document.parser == parser.name
         and document.parser_version == parser.version
         and document.chunker_version == CHUNKER_VERSION
+        and document.redaction_version == REDACTION_VERSION
     )
 
 
@@ -245,6 +275,8 @@ class _Sync:
         renamed: bool,
     ) -> None:
         text, encoding = decode(data)
+        # Before anything reads the text, so titles, blocks and passages never hold a secret.
+        text, findings = redact(text)
         parsed = parser().parse(text, f"{self.source.name}/{file.path}")
         passages = chunk(parsed, text.split("\n"), verbatim=parser.verbatim)
         record = DocumentRecord(
@@ -257,8 +289,10 @@ class _Sync:
             CHUNKER_VERSION,
             parsed.title,
             encoding,
+            REDACTION_VERSION,
         )
         self._note_encoding(file.path, encoding)
+        self.tally.redactions += [Redaction(file.path, item.rule, item.line) for item in findings]
         self.tally.oversized += sum(passage.oversized for passage in passages)
         if document is None:
             if not self.dry_run:
@@ -329,6 +363,8 @@ def _sync_source(
         unsupported=tally.unsupported,
         fallback_encoding=tuple(sorted(tally.fallback)),
         oversized_passages=tally.oversized,
+        redacted=len(tally.redactions),
+        redactions=tuple(tally.redactions),
         passages=work.passages - sum(document.passages for document in removed),
     )
 

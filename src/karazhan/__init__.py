@@ -2,7 +2,7 @@
 
 from importlib.metadata import version as _distribution_version
 
-from karazhan._curator import SourceSync
+from karazhan._curator import Redaction, SourceSync
 from karazhan._errors import (
     KarazhanError,
     SourceNotFoundError,
@@ -30,6 +30,7 @@ __all__ = [
     "ExportResult",
     "KarazhanError",
     "MigrateResult",
+    "Redaction",
     "SkippedFile",
     "SourceInfo",
     "SourceNotFoundError",

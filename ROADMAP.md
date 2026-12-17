@@ -493,6 +493,11 @@ Confirmed at sign-off (owner, 2026-12-16):
   the operating system's write calls so it runs as root. Review stops at a round with no important
   finding, at most four rounds on the rule translation; what remains goes to the pull request's known
   limitations.
+- During implementation (owner, 2026-12-17): `.pre-commit-config.yaml` excludes `src/karazhan/_redaction/`
+  from `end-of-file-fixer`, so the vendored file stays byte-for-byte upstream; `Redaction` (`path`, `rule`,
+  `line`) is exported; the verbose line names the source, `karazhan: redacted N in SOURCE/PATH (rules)`;
+  the module-map rows of `_maiden.py` and `_redaction/` and the staleness sentence of
+  `workflows/adding-a-parser.md` stand.
 
 ### Phase 6 — Attumen: lexical search
 

@@ -19,6 +19,7 @@ from karazhan import (
     KarazhanError,
     MigrateResult,
     SourceInfo,
+    SourceSync,
     Status,
     SyncReport,
     Tower,
@@ -311,7 +312,14 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
         (
             s.name,
             *counts(
-                s.added, s.changed, s.renamed, s.removed, s.unchanged, len(s.skipped), s.passages
+                s.added,
+                s.changed,
+                s.renamed,
+                s.removed,
+                s.unchanged,
+                len(s.skipped),
+                s.redacted,
+                s.passages,
             ),
             _revision_text(s.revision, s.revision_dirty),
         )
@@ -327,6 +335,7 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
                 report.removed,
                 report.unchanged,
                 report.skipped,
+                report.redacted,
                 report.passages,
             ),
             "",
@@ -340,10 +349,11 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
         "removed",
         "unchanged",
         "skipped",
+        "redacted",
         "passages",
         "revision",
     )
-    text = _table(header, rows, right=frozenset(range(1, 8)))
+    text = _table(header, rows, right=frozenset(range(1, 9)))
     if verbose:
         text += "\n\n" + "\n".join(
             f"{s.name}: {s.ignored} ignored, {s.unsupported} unsupported,"
@@ -355,6 +365,19 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
     return text
 
 
+def _echo_redactions(source_report: SourceSync) -> None:
+    """One line on standard error for each document with secrets redacted: how many, which rules."""
+    by_path: dict[str, list[str]] = {}
+    for item in source_report.redactions:
+        by_path.setdefault(item.path, []).append(item.rule)
+    for path, rules in by_path.items():
+        where = f"{source_report.name}/{path}"
+        click.echo(
+            f"karazhan: redacted {len(rules)} in {where} ({', '.join(sorted(set(rules)))})",
+            err=True,
+        )
+
+
 @main.command(cls=_Command)
 @click.argument("names", nargs=-1, metavar="[NAME]...")
 @click.option("--dry-run", is_flag=True, help="Report what would change and write nothing.")
@@ -362,7 +385,7 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
     "--verbose",
     is_flag=True,
     help="Also count the ignored files, unsupported types, symbolic links, fallback encodings and"
-    " oversized passages of each source.",
+    " oversized passages of each source, and list the files with secrets redacted.",
 )
 def sync(
     tower_path: Path | None, as_json: bool, names: tuple[str, ...], dry_run: bool, verbose: bool
@@ -376,5 +399,7 @@ def sync(
             for file in source_report.skipped:
                 where = f"{source_report.name}/{file.path}" if file.path else source_report.name
                 click.echo(f"karazhan: skipped {where}: {file.detail}", err=True)
+            if verbose:
+                _echo_redactions(source_report)
         if dry_run:
             click.echo("karazhan: dry run: nothing was written", err=True)

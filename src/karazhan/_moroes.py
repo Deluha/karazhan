@@ -133,6 +133,9 @@ def _open(path: Path) -> sqlite3.Connection:
 def connect(database: Path) -> sqlite3.Connection:
     connection = _open(database)
     connection.execute("PRAGMA foreign_keys = ON")
+    # A deleted page is overwritten with zeros, so text that was removed (a document that changed, a
+    # purge) does not stay readable in the file's free pages.
+    connection.execute("PRAGMA secure_delete = ON")
     return connection
 
 
@@ -695,6 +698,7 @@ class StoredDocument:
     chunker_version: int
     synced_at: str
     encoding: str
+    redaction_version: str
     passages: int
 
 
@@ -722,13 +726,14 @@ class DocumentRecord:
     chunker_version: int
     title: str
     encoding: str
+    redaction_version: str
 
 
 def stored_documents(connection: sqlite3.Connection, source_id: int) -> dict[str, StoredDocument]:
     """The documents of a source, by path."""
     rows = connection.execute(
         "SELECT d.id, d.path, d.content_hash, d.size, d.modified_ns, d.parser, d.parser_version,"
-        " d.chunker_version, d.synced_at, d.encoding,"
+        " d.chunker_version, d.synced_at, d.encoding, d.redaction_version,"
         " (SELECT count(*) FROM passages p WHERE p.document_id = d.id)"
         " FROM documents d WHERE d.source_id = ?",
         (source_id,),
@@ -785,8 +790,8 @@ def add_document(
     with _transaction(connection):
         row = connection.execute(
             "INSERT INTO documents (source_id, path, content_hash, size, modified_ns, parser,"
-            " parser_version, chunker_version, synced_at, title, encoding)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            " parser_version, chunker_version, synced_at, title, encoding, redaction_version)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             (
                 source_id,
                 record.path,
@@ -799,6 +804,7 @@ def add_document(
                 _utc_now(ISO_TIME),
                 _storable(record.title),
                 record.encoding,
+                record.redaction_version,
             ),
         ).fetchone()
         _insert_passages(connection, row[0], passages)
@@ -821,7 +827,7 @@ def rewrite_document(
         connection.execute(
             "UPDATE documents SET path = ?, content_hash = ?, size = ?, modified_ns = ?,"
             " parser = ?, parser_version = ?, chunker_version = ?, synced_at = ?, title = ?,"
-            " encoding = ? WHERE id = ?",
+            " encoding = ?, redaction_version = ? WHERE id = ?",
             (
                 record.path,
                 record.content_hash,
@@ -833,6 +839,7 @@ def rewrite_document(
                 _utc_now(ISO_TIME),
                 _storable(record.title),
                 record.encoding,
+                record.redaction_version,
                 document_id,
             ),
         )
@@ -887,21 +894,27 @@ def write_fingerprint(connection: sqlite3.Connection, fingerprint: dict[str, obj
 
 
 def stale_documents(
-    connection: sqlite3.Connection, parser_versions: Mapping[str, int], chunker_version: int
+    connection: sqlite3.Connection,
+    parser_versions: Mapping[str, int],
+    chunker_version: int,
+    redaction_version: str,
 ) -> int:
-    """How many documents were built by a parser or chunker other than the current code's.
+    """How many documents were built by a parser, chunker or redaction other than the current one's.
 
     ``parser_versions`` maps each registered parser to its current version: a document of a parser
-    that is not there, or of another version, is stale, as is one chunked by another chunker.
+    that is not there, or of another version, is stale, as is one chunked by another chunker or
+    redacted by another ruleset.
     """
     groups = connection.execute(
-        "SELECT parser, parser_version, chunker_version, count(*) FROM documents"
-        " GROUP BY parser, parser_version, chunker_version"
+        "SELECT parser, parser_version, chunker_version, redaction_version, count(*) FROM documents"
+        " GROUP BY parser, parser_version, chunker_version, redaction_version"
     )
     return sum(
         count
-        for parser, parser_version, chunked_with, count in groups
-        if parser_versions.get(parser) != parser_version or chunked_with != chunker_version
+        for parser, parser_version, chunked_with, redacted_with, count in groups
+        if parser_versions.get(parser) != parser_version
+        or chunked_with != chunker_version
+        or redacted_with != redaction_version
     )
 
 

@@ -406,7 +406,8 @@ class SourceInfo:
 class SyncReport:
     """What ``sync`` did, source by source; ``to_dict()`` is its ``--json`` document.
 
-    The totals add up the sources; ``skipped`` counts files. A dry run reports what a sync would do.
+    The totals add up the sources; ``skipped`` counts files and ``redacted`` the secrets replaced. A
+    dry run reports what a sync would do.
     """
 
     dry_run: bool
@@ -437,6 +438,10 @@ class SyncReport:
         return sum(len(source.skipped) for source in self.sources)
 
     @property
+    def redacted(self) -> int:
+        return sum(source.redacted for source in self.sources)
+
+    @property
     def passages(self) -> int:
         return sum(source.passages for source in self.sources)
 
@@ -452,6 +457,7 @@ class SyncReport:
                 "removed": self.removed,
                 "unchanged": self.unchanged,
                 "skipped": self.skipped,
+                "redacted": self.redacted,
                 "passages": self.passages,
             },
         }
