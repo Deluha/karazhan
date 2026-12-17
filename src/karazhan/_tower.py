@@ -34,6 +34,7 @@ JOURNAL_MODES = ("auto", "wal", "delete")
 DEFAULT_JOURNAL_MODE = "auto"
 MAX_FILE_SIZE_ENV = "KARAZHAN_MAX_FILE_SIZE"
 DEFAULT_MAX_FILE_SIZE = 1024**2
+MAX_LIMIT = 2**63 - 1  # the largest integer SQLite binds, so the largest limit a search can take
 
 GITIGNORE = """\
 # A tower holds the text of the files it indexes, which can be private: never commit it.
@@ -883,11 +884,14 @@ class Tower:
         case-sensitive) on the document's path in its source, ``types`` are parser names such as
         ``markdown``. A passage must match one value of each filter given; the limit applies after
         the filters. An unknown source raises ``SourceNotFoundError`` and an unknown type
-        ``KarazhanError``; a ``limit`` below 1 raises ``ValueError``. A ``SearchResult``'s score
-        compares only within one query. Nothing is written.
+        ``KarazhanError``; a ``limit`` below 1 or above 9223372036854775807 (2**63 - 1) raises
+        ``ValueError``. A ``SearchResult``'s score compares only within one query. Nothing is
+        written.
         """
         if limit < 1:
             raise ValueError("limit must be at least 1")
+        if limit > MAX_LIMIT:
+            raise ValueError(f"limit must be at most {MAX_LIMIT}")
         with self._working("read") as connection:
             return _attumen.search(
                 connection,

@@ -1,6 +1,9 @@
 """Moroes' and the tower's expected failures: typed errors the Opera renders as one line."""
 
+import re
 from pathlib import Path
+
+_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 def reason(error: OSError) -> str:
@@ -18,8 +21,13 @@ def is_utf8(text: str) -> bool:
 
 
 def printable(text: str) -> str:
-    """``text`` with each lone surrogate of an undecodable file name spelled out, to be shown."""
-    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+    """``text`` as it is safe to show: lone surrogates and control characters spelled out.
+
+    A control character (escape, the C1 range, delete) in indexed text could drive the terminal it
+    is printed on, so it shows as ``\\x1b``, the way a character the console cannot encode does.
+    """
+    spelled = text.encode("utf-8", "backslashreplace").decode("utf-8")
+    return _CONTROLS.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), spelled)
 
 
 def size_text(size_bytes: int) -> str:

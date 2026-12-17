@@ -1033,6 +1033,12 @@ def test_tower_search_refuses_a_limit_below_one(tower: Tower, limit: int) -> Non
         tower.search("alpha", limit=limit)
 
 
+def test_tower_search_refuses_a_limit_no_integer_of_sqlite_holds(tower: Tower) -> None:
+    assert tower.search("alpha", limit=2**63 - 1) == []
+    with pytest.raises(ValueError, match="limit must be at most 9223372036854775807"):
+        tower.search("alpha", limit=2**63)
+
+
 def test_tower_search_takes_a_filter_as_one_string_or_as_a_sequence(
     two_sources: Tower,
 ) -> None:

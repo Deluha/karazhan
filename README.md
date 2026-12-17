@@ -262,7 +262,7 @@ returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile
 
 `karazhan search QUERY [-n N] [--source NAME]... [--path GLOB]... [--type TYPE]...` finds the passages that
 best answer QUERY and prints them best first, each with its citation. It reads the tower and writes
-nothing. `-n` or `--limit` is how many to show (at least 1, default 10). `--source`, `--path` and `--type`
+nothing. `-n` or `--limit` is how many to show (1 to 2**63 - 1, default 10). `--source`, `--path` and `--type`
 narrow the search and may each be repeated: a passage must match one value of each filter given. `--source`
 is a source name (an unknown one is an error, exit 1); `--path` is a glob on the document's path in its
 source, with `/` between folders, by `fnmatch`, case-sensitively and with `*` also matching `/`; `--type`
@@ -306,6 +306,11 @@ docs/faq.txt:40
   To reset your password, open Settings and choose Security...
 ```
 
+The human layout spells out the control characters of the text (escape, the C1 range and delete) as
+`\x1b`, so that a document cannot drive your terminal; `--json` keeps the text as indexed. On a console
+that cannot encode a character (a redirect on Windows uses the code page) every command prints it as
+`\u65e5` instead of failing.
+
 With no match nothing goes to standard output; `karazhan: no passage matches "QUERY"` goes to standard
 error and the exit code is 0. At a terminal only, standard error also gets the line
 `Attumen found 3 passages in 12 ms` (`1 passage` for one), never with `--json`.
@@ -327,8 +332,10 @@ it locally.
 
 From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None)` returns a list of
 `SearchResult`, each filter being a string (one value) or a sequence of strings. A `SearchResult` is a
-frozen dataclass with the fields above in the same order (`heading_path` is a tuple) and the property
-`citation`; `limit` below 1 raises `ValueError`, an unknown source `SourceNotFoundError` and an unknown
+frozen dataclass with the fields `source`, `path`, `title`, `heading_path` (a tuple), `start_line`,
+`end_line`, `text`, `snippet`, `score`, `content_hash`, `synced_at`, `revision` and `revision_dirty` (in that
+order, which is not the JSON's) and the property `citation`; a `limit` below 1 or above 2**63 - 1 raises
+`ValueError`, an unknown source `SourceNotFoundError` and an unknown
 type `KarazhanError`.
 
 ```python
@@ -406,7 +413,7 @@ redaction misses and what a purge does not reach.
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
 | 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, or a failed `doctor` check |
-| 2 | Usage error (also an unknown `search --type`, or a `--limit` below 1) |
+| 2 | Usage error (also an unknown `search --type`, or a `--limit` outside 1 to 2**63 - 1) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command but `migrate` stops with this) |
 
 ## Codenames

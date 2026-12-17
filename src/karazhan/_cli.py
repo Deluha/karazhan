@@ -3,6 +3,7 @@
 A command parses its arguments, calls the engine and renders the result; it holds no other logic.
 """
 
+import io
 import json
 import logging
 import sys
@@ -38,6 +39,7 @@ from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
 from karazhan._tower import (
     BACKUPS_NAME,
     DIRECTORY_NAME,
+    MAX_LIMIT,
     CreateResult,
     results_to_dict,
     sources_to_dict,
@@ -202,11 +204,23 @@ def _progress_line(show: bool) -> Iterator[None]:
         handler.clear()
 
 
+def _spell_out_unencodable() -> None:
+    """Make a character the console cannot encode print as ``\\u65e5``, not raise.
+
+    A redirect on Windows encodes with the code page, which holds few of the characters of indexed
+    text. The streams keep their encoding; only what it cannot hold is escaped.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+
+
 @click.group()
 @click.version_option(__version__, prog_name="karazhan", message="%(prog)s %(version)s")
 @click.pass_context
 def main(ctx: click.Context) -> None:
     """Karazhan: a local-first knowledge library."""
+    _spell_out_unencodable()
     engine, handler = logging.getLogger("karazhan"), _Diagnostics()
     engine.addHandler(handler)
     ctx.call_on_close(lambda: engine.removeHandler(handler))
@@ -427,12 +441,16 @@ def sync(
 
 
 def _search_text(results: list[SearchResult]) -> str:
-    """Each result as its citation, heading path and indented snippet, a blank line apart."""
+    """Each result as its citation, heading path and indented snippet, a blank line apart.
+
+    Control characters of the indexed text are spelled out, so a document cannot drive the terminal.
+    """
     blocks = []
     for result in results:
-        heading = " > ".join(result.heading_path)
-        lines = [f"{result.citation}  {heading}" if heading else result.citation]
-        snippet = " ".join(result.snippet.split())
+        heading = printable(" > ".join(result.heading_path))
+        citation = printable(result.citation)
+        lines = [f"{citation}  {heading}" if heading else citation]
+        snippet = printable(" ".join(result.snippet.split()))
         lines.append(textwrap.fill(snippet, width=78, initial_indent="  ", subsequent_indent="  "))
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
@@ -443,7 +461,7 @@ def _search_text(results: list[SearchResult]) -> str:
 @click.option(
     "-n",
     "--limit",
-    type=click.IntRange(min=1),
+    type=click.IntRange(min=1, max=MAX_LIMIT),
     default=10,
     show_default=True,
     help="The most passages to show.",

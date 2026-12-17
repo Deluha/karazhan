@@ -3,11 +3,13 @@
 import errno
 import itertools
 import json
+import os
 import re
 import runpy
 import shutil
 import sqlite3  # noqa: TID251 - plants a damaged, newer or foreign tower and reads a backup
 import stat
+import subprocess
 import sys
 import types
 from contextlib import closing
@@ -1068,6 +1070,44 @@ def test_search_separates_the_results_by_a_blank_line_and_wraps_the_snippet(
     assert max(len(line) for line in result.stdout.splitlines()) <= 78
 
 
+def test_search_spells_out_the_control_characters_of_the_text_and_json_keeps_them(
+    tower: Layout,
+) -> None:
+    hostile = "zebra \x1b]0;pwned\x07 and \x9b31m and \x7f"
+    searchable(tower.root, {"a.md": f"# Head\x1b[2J\n\n{hostile}\n"})
+
+    result = run("search", "zebra")
+
+    assert result.exit_code == 0
+    assert result.stdout == (
+        "docs/a.md:1-3  Head\\x1b[2J\n"
+        "  # Head\\x1b[2J zebra \\x1b]0;pwned\\x07 and \\x9b31m and \\x7f\n"
+    )
+    document = json.loads(run("search", "zebra", "--json").stdout)
+    assert hostile in document["results"][0]["text"]
+
+
+def test_search_does_not_fail_on_a_character_the_console_cannot_encode(tower: Layout) -> None:
+    # A redirect on Windows encodes with the code page; PYTHONIOENCODING stands in for it.
+    searchable(tower.root, {"a.md": "# Notes\n\nzebra 日本語 and ✓ \u00e9\n"})
+    environment = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+
+    done = subprocess.run(
+        [sys.executable, "-m", "karazhan", "search", "zebra"],
+        cwd=tower.root,
+        env=environment,
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert b"Traceback" not in done.stderr
+    assert done.stdout.decode("cp1252") == (
+        "docs/a.md:1-3  Notes\n  # Notes zebra \\u65e5\\u672c\\u8a9e and \\u2713 \xe9\n"
+    )
+
+
 def test_search_wraps_a_snippet_at_78_columns_indent_included(tower: Layout) -> None:
     words = (
         " ".join(f"x{i:04d}" for i in range(15))
@@ -1246,6 +1286,7 @@ def test_search_with_an_unknown_source_exits_1(tower: Layout) -> None:
         ["search", "zebra", "--limit", "0"],
         ["search", "zebra", "-n", "-3"],
         ["search", "zebra", "-n", "many"],
+        ["search", "zebra", "-n", "99999999999999999999"],
     ],
 )
 def test_search_usage_errors_exit_2(tower: Layout, arguments: list[str]) -> None:

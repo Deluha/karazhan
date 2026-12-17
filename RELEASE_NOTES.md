@@ -136,7 +136,11 @@ while the version is 0.x, a minor release may break a public item, and the entry
   them. Human output is the citation, the heading path and an indented snippet per result; with no match
   nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
   code is 0. At a terminal, standard error also shows `Attumen found N passages in T ms`. `--json` has
-  `schema_version`, `query` and `results`.
+  `schema_version`, `query` and `results`. The limit is 1 to 2**63 - 1 (a larger one is a usage error, and
+  a `ValueError` from `Tower.search`). The human layout spells out control characters of the text as
+  `\x1b`, and every command prints a character the console cannot encode as `\u65e5` instead of failing.
+  `source remove`, like a `sync` that changes a passage, leaves the old terms in the full-text index until
+  a purge or FTS5 merges them.
 - The latency check of the design envelope: `tests/test_latency.py` builds a generated tower of 100,000
   passages and times 200 searches (questions, keywords, an identifier, a prefix, a phrase) through
   `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It runs in CI as
