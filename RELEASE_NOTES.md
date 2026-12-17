@@ -124,9 +124,11 @@ while the version is 0.x, a minor release may break a public item, and the entry
   [--type TYPE]...`, with `--tower` and `--json`, and `Tower.search(query, *, limit=10, sources=None,
   paths=None, types=None)`, which returns `SearchResult`s (new public names; `heading_path` is a tuple).
   A query is never search syntax: text in a pair of `"` is a phrase, a word ending in `*` is a prefix, a
-  word with no letter or digit is dropped, and at most 32 words are used. Passages with every word come
-  first; when there are fewer than the limit and the query has two words or more, passages with any word
-  fill the rest, leaving out a word found in more than half of all the passages unless every word is.
+  word with no letter or digit is dropped, and a query uses at most 32 words in all, counting every word
+  of a phrase and every run of letters and digits of a word (a term past the limit is cut after its last
+  word within it, and a prefix loses its `*`). Passages with every word come first; when there are fewer
+  than the limit and the query has two words or more, passages with any word fill the rest, leaving out a
+  word found in more than half of all the passages unless every word is.
   Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1, provisional); the
   order is the contract and `score`, the negated BM25, compares only within one query. Each result
   carries its citation (`SOURCE/PATH:START-END`, or `SOURCE/PATH:N` for one line), title, heading path,

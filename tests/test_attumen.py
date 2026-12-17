@@ -334,14 +334,83 @@ def test_a_repeated_term_is_kept_once_whatever_its_case_or_form() -> None:
     assert _attumen.build_terms('"a b" "A  B" a b') == ['"a b"', '"a"', '"b"']
 
 
-def test_only_the_first_32_terms_are_used() -> None:
+def test_only_the_first_32_words_are_used() -> None:
     words = [f"w{i}" for i in range(100)]
 
     terms = _attumen.build_terms(" ".join(words))
 
-    assert _attumen.MAX_TERMS == 32
+    assert _attumen.MAX_WORDS == 32
     assert terms == [f'"{word}"' for word in words[:32]]
     assert _attumen.build_terms(" ".join(["!!!", *words, "a"] * 2)) == terms
+
+
+def phrase(count: int, start: int = 0) -> str:
+    return " ".join(f"w{i}" for i in range(start, start + count))
+
+
+def test_a_phrase_is_cut_after_its_last_word_within_the_limit() -> None:
+    assert _attumen.build_terms(f'"{phrase(40)}"') == [f'"{phrase(32)}"']
+    assert _attumen.build_terms(f'"{phrase(32)}"') == [f'"{phrase(32)}"']
+    assert _attumen.build_terms(f'"{phrase(33)}" w99') == [f'"{phrase(32)}"']
+
+
+def test_the_limit_is_shared_by_every_term_of_the_query() -> None:
+    assert _attumen.build_terms(f'{phrase(20)} "{phrase(20, 100)}"') == [
+        *(f'"w{i}"' for i in range(20)),
+        f'"{phrase(12, 100)}"',
+    ]
+    assert _attumen.build_terms(f'"{phrase(32)}" more words') == [f'"{phrase(32)}"']
+    assert _attumen.build_terms(f'{phrase(31)} "x y z"') == [
+        *(f'"w{i}"' for i in range(31)),
+        '"x"',
+    ]
+
+
+def test_a_repeated_term_costs_no_words() -> None:
+    assert _attumen.build_terms(f"{phrase(31)} {phrase(31)} last more") == [
+        *(f'"w{i}"' for i in range(31)),
+        '"last"',
+    ]
+
+
+def test_a_word_counts_one_per_run_of_letters_and_digits() -> None:
+    letters = "_".join("abcdefghijklmnopqrstuvwxyz0123456789")
+
+    assert _attumen.build_terms(letters) == [
+        '"' + "_".join("abcdefghijklmnopqrstuvwxyz012345") + '"'
+    ]
+    assert _attumen.build_terms(f"{phrase(30)} parse_config") == [
+        *(f'"w{i}"' for i in range(30)),
+        '"parse_config"',
+    ]
+    assert _attumen.build_terms(f"{phrase(31)} parse_config") == [
+        *(f'"w{i}"' for i in range(31)),
+        '"parse"',
+    ]
+
+
+def test_a_term_that_is_cut_loses_its_star_and_one_that_fits_keeps_it() -> None:
+    assert _attumen.build_terms(f"{phrase(31)} ab_cd*") == [
+        *(f'"w{i}"' for i in range(31)),
+        '"ab"',
+    ]
+    assert _attumen.build_terms(f"{phrase(30)} ab_cd*") == [
+        *(f'"w{i}"' for i in range(30)),
+        '"ab_cd"*',
+    ]
+    assert _attumen.build_terms(f"{phrase(31)} ab*") == [
+        *(f'"w{i}"' for i in range(31)),
+        '"ab"*',
+    ]
+    assert _attumen.build_terms(f"{phrase(32)} ab*") == [f'"w{i}"' for i in range(32)]
+
+
+def test_the_limit_counts_private_use_characters_and_ignores_the_rest() -> None:
+    private = "\ue000\ue001"
+    assert _attumen.build_terms(f"{phrase(31)} {private}-x") == [
+        *(f'"w{i}"' for i in range(31)),
+        f'"{private}"',
+    ]
 
 
 @pytest.mark.parametrize("separator", ["\x00", chr(0xD800), chr(0xDFFF)])
@@ -637,7 +706,7 @@ def test_no_input_breaks_the_query_or_the_search(
     assert len(hits) <= limit
     assert len({(hit.path, hit.start_line, hit.end_line) for hit in hits}) == len(hits)
     terms = _attumen.build_terms(query)
-    assert len(terms) <= _attumen.MAX_TERMS
+    assert sum(_attumen._take_words(term, 10**9)[1] for term in terms) <= _attumen.MAX_WORDS
     assert all(re.fullmatch(r'"[^"]*"\*?', term, re.DOTALL) for term in terms)
 
 
@@ -660,6 +729,8 @@ def test_a_word_that_is_in_the_tower_is_found_whatever_noise_follows_it(
         " ".join(["ab"] * 10_000),
         " ".join(f"w{i}" for i in range(10_000)),
         "AND " * 100_000,
+        '"' + "alpha beta " * 50_000 + '"',
+        "alpha_" * 100_000,
     ],
     ids=[
         "quotes",
@@ -671,6 +742,8 @@ def test_a_word_that_is_in_the_tower_is_found_whatever_noise_follows_it(
         "repeated-words",
         "many-words",
         "operators",
+        "long-phrase",
+        "long-word-of-runs",
     ],
 )
 def test_adversarial_input_is_searched_in_well_under_a_second(

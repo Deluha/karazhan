@@ -16,7 +16,10 @@ TOKENIZER = "porter unicode61 remove_diacritics 2"
 # BM25's weight of each column of the index, in its order: text, heading path, title, path.
 # Provisional, like the tokenizer.
 COLUMN_WEIGHTS = (1.0, 2.0, 2.0, 1.0)
-MAX_TERMS = 32
+# A query uses at most this many words in all, however they are grouped: a phrase of 2,000 words
+# would otherwise be one term and cost as much as 2,000. Every term holds a word, so this bounds the
+# number of terms too, and no cap of its own is needed.
+MAX_WORDS = 32
 
 # SQLite cannot bind a lone surrogate, and a NUL ends what some of its functions read: both are
 # read as a space.
@@ -84,15 +87,32 @@ def tokenizer_fingerprint() -> dict[str, object]:
     return {"tokenize": TOKENIZER}
 
 
-def _has_token_character(text: str) -> bool:
-    """Whether the index's tokenizer can find a token in ``text``.
+def _is_token_character(character: str) -> bool:
+    """Whether the index's tokenizer reads ``character`` as part of a token.
 
     The categories are those of unicode61: letters, numbers and private use.
     """
-    return any(
-        (category := unicodedata.category(character))[0] in "LN" or category == "Co"
-        for character in text
-    )
+    category = unicodedata.category(character)
+    return category[0] in "LN" or category == "Co"
+
+
+def _take_words(text: str, budget: int) -> tuple[str, int]:
+    """``text`` cut right after its last word within ``budget``, and how many words it holds.
+
+    A word is a run of token characters, so ``parse_config`` is two. A text within the budget comes
+    back whole, with whatever follows its last word.
+    """
+    words, end, inside = 0, 0, False
+    for index, character in enumerate(text):
+        if _is_token_character(character):
+            if not inside:
+                if words == budget:
+                    return text[:end], words
+                words, inside = words + 1, True
+            end = index + 1
+        else:
+            inside = False
+    return text, words
 
 
 def build_terms(query: str) -> list[str]:
@@ -100,10 +120,13 @@ def build_terms(query: str) -> list[str]:
 
     Text between a pair of quotes is a phrase, and a word that ends in stars is a prefix. Each term
     is a quoted string, so ``AND``, ``NOT``, ``col:`` and the like are only words in it. A term
-    without a letter or a digit is dropped, a repeated one is kept once, and at most ``MAX_TERMS``
-    are used.
+    without a letter or a digit is dropped and a repeated one is kept once. At most ``MAX_WORDS``
+    words are used in all, a word being a run of letters, digits or private use characters: the
+    term that goes past the limit is cut after its last word within it, and loses its prefix star
+    if that shortened it, and the terms after it are dropped.
     """
     terms: dict[str, str] = {}  # by the casefolded literal, in order
+    budget = MAX_WORDS
     for piece in _PIECES.finditer(_UNREADABLE.sub(" ", query)):
         phrase, word = piece.groups()
         if phrase is not None:
@@ -111,11 +134,16 @@ def build_terms(query: str) -> list[str]:
         else:
             text = word.rstrip("*")
             prefix = "*" if len(text) < len(word) else ""
-        if not _has_token_character(text):
+        cut, words = _take_words(text, budget)
+        if words == 0:
             continue
-        literal = f'"{text}"{prefix}'
-        terms.setdefault(literal.casefold(), literal)
-        if len(terms) == MAX_TERMS:
+        if len(cut) < len(text):
+            prefix = ""
+        literal = f'"{cut}"{prefix}'
+        if literal.casefold() not in terms:
+            terms[literal.casefold()] = literal
+            budget -= words
+        if budget == 0:
             break
     return list(terms.values())
 

@@ -286,8 +286,10 @@ it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only wor
   and next to each other: `"reset a password"`. A word ending in `*` is a prefix: `auth*` finds `auth`,
   `authentication` and `authorize`. A `"` with no partner is ignored.
 - **What is dropped.** A word or phrase with no letter or digit (`--`, `???`) is dropped; a repeated word
-  counts once, whatever its case; only the first 32 words are used; a query with nothing left finds
-  nothing.
+  counts once, whatever its case; a query with nothing left finds nothing.
+- **At most 32 words.** A query uses 32 words in all, counting every word of a phrase and every run of
+  letters and digits of a word (`parse_config` is two). The term that goes past the limit is cut after its
+  last word within it (a prefix loses its `*`), and the terms after it are dropped.
 - **How text is read.** Case, accents and word endings do not matter (`Résumé` finds `resume`, `running`
   finds `run`). A word is looked for in the passage's text, the headings above it, the document's title and
   the file's path; a word in a heading or the title counts for twice as much as one in the text.
