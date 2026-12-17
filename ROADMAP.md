@@ -513,6 +513,10 @@ Confirmed at sign-off (owner, 2026-12-16):
   file is redacted; the singular note `karazhan: 1 backup in .karazhan/backups/ predates this purge and may
   still hold the removed text`; a private-key block's first line after `BEGIN`, header or not, becomes the
   marker; a closing quote or delimiter after a secret stays outside the marker.
+- After the phase review (owner, 2026-12-17): the private-key rule takes any text before `-----BEGIN` on its
+  line, and body lines with a short prefix (whitespace, `#`, `//`, `--`, `;`, `>`, `*`, a quote) and suffix
+  (`\n`, a closing quote, `+`, `,`); it still needs base64 body lines, is re-measured on the sign-off corpus
+  (every real key file found, no code that only quotes the headers), and stays overlay version 1.
 
 ### Phase 6 — Attumen: lexical search
 
