@@ -105,10 +105,12 @@ question was open, nothing is removed and the command says so); SQLite then over
 (`VACUUM`), so no free page or log frame keeps the text. If another process is reading the tower and holds
 the log, the purge says so and exits 1: the rows are gone, and the next command that writes finishes the
 job. It does not reach copies made earlier (`karazhan export` files and `.karazhan/backups/`) nor what the
-file system or a backup program keeps of blocks the tower file once held. From Python, `Tower.purge(*,
-source=None, path=None, text=None, dry_run=False)` returns a `PurgeReport` (its documents are
-`PurgedDocument`s), never asks, and raises `ValueError` for a selection that is missing, empty or both a
-path and a text.
+file system or a backup program keeps of blocks the tower file once held; when the backups folder holds
+backups, a purge that removed something says on standard error `karazhan: N backups in .karazhan/backups/
+predate this purge and may still hold the removed text` (`1 backup … predates`), and not with `--json`.
+From Python, `Tower.purge(*, source=None, path=None, text=None, dry_run=False)` returns a `PurgeReport`
+(its documents are `PurgedDocument`s), never asks, and raises `ValueError` for a selection that is
+missing, empty or both a path and a text.
 
 ### Syncing
 

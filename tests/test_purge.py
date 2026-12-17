@@ -375,6 +375,80 @@ def test_a_text_purge_says_the_same_and_a_source_narrows_it(home: Path) -> None:
         assert "other/guides/other.md" in documents(tower)
 
 
+def make_backups(home: Path, count: int, *others: str) -> None:
+    """Backups as a migration leaves them in the tower's folder, and any ``others`` that are not."""
+    folder = home / "tower" / ".karazhan" / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    for number in range(count):
+        (folder / f"tower-v1-20260101T00000{number}Z.db").write_bytes(b"a backup")
+    for name in others:
+        (folder / name).write_bytes(b"not a backup")
+
+
+BACKUPS_NOTE = (
+    "karazhan: {} in .karazhan/backups/ {} this purge and may still hold the removed text\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("count", "note"),
+    [
+        (1, BACKUPS_NOTE.format("1 backup", "predates")),
+        (2, BACKUPS_NOTE.format("2 backups", "predate")),
+        (7, BACKUPS_NOTE.format("7 backups", "predate")),
+    ],
+)
+def test_a_purge_says_that_the_backups_made_before_it_may_still_hold_the_removed_text(
+    home: Path, count: int, note: str
+) -> None:
+    make_backups(home, count, "notes.txt", "tower-v1.db-journal")
+
+    result = run(home, "--source", "other", "--yes")
+
+    assert (result.exit_code, result.stdout) == (0, "purged 1 document (1 passage) from 1 source\n")
+    assert result.stderr == note
+
+
+def test_the_backups_note_follows_the_one_about_the_files_in_the_source(home: Path) -> None:
+    make_backups(home, 2)
+
+    result = run(home, "--text", BETA, "--yes")
+
+    assert result.stderr == (
+        "karazhan: the files are still in the source; the next sync indexes them again"
+        " unless they are ignored\n" + BACKUPS_NOTE.format("2 backups", "predate")
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--source", "other", "--yes", "--json"],
+        ["--source", "other", "--dry-run"],
+        ["--text", "no such text anywhere"],
+        ["--source", "docs", "--yes", "--dry-run"],
+    ],
+)
+def test_the_backups_note_is_left_out_with_json_a_dry_run_or_nothing_removed(
+    home: Path, arguments: list[str]
+) -> None:
+    make_backups(home, 2)
+
+    result = run(home, *arguments)
+
+    assert result.exit_code == 0
+    assert "backup" not in result.stderr
+
+
+def test_a_backups_folder_that_cannot_be_read_is_no_backups(home: Path) -> None:
+    folder = home / "tower" / ".karazhan" / "backups"
+    folder.write_bytes(b"a file where the folder should be")
+
+    result = run(home, "--source", "other", "--yes")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+
+
 def test_a_purge_that_matches_nothing_asks_nothing_and_says_zero(home: Path) -> None:
     result = run(home, "--text", "no such text anywhere")
 

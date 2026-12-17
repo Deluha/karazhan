@@ -31,7 +31,7 @@ from karazhan import (
 from karazhan._curator import progress
 from karazhan._errors import size_text
 from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
-from karazhan._tower import CreateResult, sources_to_dict
+from karazhan._tower import BACKUPS_NAME, DIRECTORY_NAME, CreateResult, sources_to_dict
 
 EXIT_FAILURE = 1
 EXIT_NEEDS_MIGRATION = 3
@@ -100,6 +100,14 @@ def _passages(count: int) -> str:
 
 def _sources_count(count: int) -> str:
     return f"{count} source{'' if count == 1 else 's'}"
+
+
+def _backups_note(count: int) -> str:
+    """The note after a purge: backups made earlier may still hold what it removed."""
+    return (
+        f"karazhan: {count} backup{'' if count == 1 else 's'} in {DIRECTORY_NAME}/{BACKUPS_NAME}/"
+        f" {'predates' if count == 1 else 'predate'} this purge and may still hold the removed text"
+    )
 
 
 def _sources_text(sources: list[SourceInfo]) -> str:
@@ -485,6 +493,7 @@ def purge(
         raise click.UsageError("--path and --text cannot be used together")
     if glob == "" or text == "":
         raise click.UsageError("--path and --text must not be empty")
+    backups = 0
     with Tower.open(tower_path) as tower:
         plan = tower.purge(source=source_name, path=glob, text=text, dry_run=True)
         if dry_run or not plan.sources:
@@ -494,6 +503,7 @@ def purge(
                 _confirm_purge(plan)
             # Not the public purge: it removes only what the answer was for (see Tower._purge).
             report = tower._purge(source_name, glob, text, dry_run=False, confirmed=plan)
+            backups = tower._backup_count() if report.documents else 0
     if as_json:
         _show(report.to_dict(), True, "")
         return
@@ -509,3 +519,5 @@ def purge(
             " unless they are ignored",
             err=True,
         )
+    if backups:
+        click.echo(_backups_note(backups), err=True)

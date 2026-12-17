@@ -26,6 +26,7 @@ from karazhan._errors import (
 PathLike = str | os.PathLike[str]
 
 DIRECTORY_NAME = ".karazhan"
+BACKUPS_NAME = "backups"
 TOWER_ENV = "KARAZHAN_TOWER"
 JOURNAL_MODE_ENV = "KARAZHAN_JOURNAL_MODE"
 JOURNAL_MODES = ("auto", "wal", "delete")
@@ -80,7 +81,7 @@ class Layout:
 
     @property
     def backups(self) -> Path:
-        return self.directory / "backups"
+        return self.directory / BACKUPS_NAME
 
     @property
     def gitignore(self) -> Path:
@@ -793,6 +794,15 @@ class Tower:
         text purge does not stick: the next sync indexes them again unless they are ignored.
         """
         return self._purge(source, path, text, dry_run=dry_run, confirmed=None)
+
+    def _backup_count(self) -> int:
+        """How many backups, written by a migration, the tower's backups folder holds."""
+        try:
+            return sum(1 for entry in self._layout.backups.iterdir() if entry.suffix == ".db")
+        except (
+            OSError
+        ):  # no folder, or none to read: a note on a purge that is done is not worth a failure
+            return 0
 
     def _purge(
         self,
