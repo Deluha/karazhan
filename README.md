@@ -45,7 +45,7 @@ karazhan export notes.db   # one compacted, self-contained copy: the supported w
 karazhan migrate           # bring a tower up to this version and its configuration, after a backup
 karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
 karazhan source list       # the sources, with their document counts and when each was last synced
-karazhan source remove docs  # forget a source and its indexed text; the files are not touched
+karazhan source remove docs  # forget a source; its files are not touched, `purge` clears its text from the file
 karazhan purge --text "an old password" --dry-run  # which documents hold that text; nothing is written
 karazhan purge --source docs --yes  # remove a source and clear its text from the tower file, no question
 karazhan sync              # read the sources and bring the index up to date

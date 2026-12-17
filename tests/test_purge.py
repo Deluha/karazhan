@@ -343,13 +343,14 @@ def test_a_reader_in_the_way_is_said_not_hidden(
 
 
 class RefusingVacuum:
-    """A connection of the store that answers a VACUUM as a busy tower would."""
+    """A connection of the store that answers one statement (the VACUUM) as a busy tower would."""
 
-    def __init__(self, connection: sqlite3.Connection) -> None:
+    def __init__(self, connection: sqlite3.Connection, refused: str = "VACUUM") -> None:
         self._connection = connection
+        self._refused = refused
 
     def execute(self, sql: str, *arguments: object) -> sqlite3.Cursor:
-        if sql == "VACUUM":
+        if self._refused in sql:
             error = sqlite3.OperationalError("database is locked")
             error.sqlite_errorcode = sqlite3.SQLITE_BUSY
             raise error
@@ -369,6 +370,27 @@ def test_a_vacuum_that_is_refused_still_leaves_the_text_out_of_the_file(tower: T
         _moroes.purge(refusing, None, None, ALPHA, None)  # type: ignore[arg-type]
 
     assert not any(ALPHA.encode() in data for data in tower_files(tower).values())
+
+
+def test_a_merge_of_the_index_that_is_refused_is_said_not_a_busy_tower(tower: Tower) -> None:
+    # A reader that arrives after the delete commits can stop the merge as well as the VACUUM.
+    refusing = RefusingVacuum(_moroes.open_tower(tower._layout), refused="'optimize'")
+    with (
+        closing(refusing._connection),
+        pytest.raises(KarazhanError, match="another process is reading the tower"),
+    ):
+        _moroes.purge(refusing, None, None, ALPHA, None)  # type: ignore[arg-type]
+
+
+def test_a_removed_source_leaves_its_terms_in_the_index_until_a_purge(tower: Tower) -> None:
+    # A documented limit (SECURITY.md): remove_source deletes the rows, not the index's segments.
+    token = GAMMA.rsplit("-", 1)[1]  # only in a document of the source
+    assert token.encode() in index_blocks(tower)
+
+    tower.remove_source("docs")
+
+    assert indexed(tower, token) == 0
+    assert token.encode() in index_blocks(tower)
 
 
 # The command line

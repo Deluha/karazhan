@@ -12,7 +12,7 @@ import random
 import statistics
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -169,17 +169,17 @@ def _report(line: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def tower(tmp_path_factory: pytest.TempPathFactory) -> Tower:
+def tower(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tower]:
     root = tmp_path_factory.mktemp("latency") / "tower"
     started = time.perf_counter()
     passages = _build(root)
-    opened = Tower.open(root)
-    _report(
-        f"built {passages} passages in {time.perf_counter() - started:.1f} s;"
-        f" the tower is {opened.path.stat().st_size / 1e6:.0f} MB"
-    )
-    assert passages == DOCUMENTS * PASSAGES_PER_DOCUMENT
-    return opened
+    with Tower.open(root) as opened:
+        _report(
+            f"built {passages} passages in {time.perf_counter() - started:.1f} s;"
+            f" the tower is {opened.path.stat().st_size / 1e6:.0f} MB"
+        )
+        assert passages == DOCUMENTS * PASSAGES_PER_DOCUMENT
+        yield opened
 
 
 def test_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) -> None:

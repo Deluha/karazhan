@@ -133,7 +133,8 @@ def _open(path: Path) -> sqlite3.Connection:
 
 
 def _path_matches(path: str, glob: str | None) -> bool:
-    """The SQL function behind a path filter: ``purge``'s rule, ``fnmatch`` and case-sensitive."""
+    """The one path rule, for a search filter (as an SQL function) and for ``purge``: ``fnmatch``,
+    case-sensitive."""
     return glob is not None and fnmatch.fnmatchcase(path, glob)
 
 
@@ -707,7 +708,7 @@ def _purge_matches(
         " ORDER BY s.name, d.path",
         {"source": source, "text": text},
     ).fetchall()
-    found = [row for row in rows if path is None or fnmatch.fnmatchcase(row[2], path)]
+    found = [row for row in rows if path is None or _path_matches(row[2], path)]
     sources = (source,) if source and path is None and text is None else ()
     return (
         PurgePlan(
@@ -736,9 +737,9 @@ def _scrub(connection: sqlite3.Connection) -> bool:
     index first merges its segments (``optimize``), which still hold the terms of the passages
     just deleted; its own ``secure-delete`` option needs SQLite 3.42, newer than the floor.
     """
-    connection.execute("INSERT INTO passages_fts (passages_fts) VALUES ('optimize')")
-    _checkpoint(connection)
     try:
+        connection.execute("INSERT INTO passages_fts (passages_fts) VALUES ('optimize')")
+        _checkpoint(connection)
         connection.execute("VACUUM")  # cannot run inside a transaction
     except sqlite3.OperationalError as error:
         if not _is_busy(error):
@@ -1099,7 +1100,10 @@ class Filters:
 
 # The index ranks and cuts first, so the joins for the fields of a hit run on the few passages that
 # stay and not on every passage a common word matches. The snippet is made in the same query as the
-# rank, where the index's cursor is: it costs less than finding the passage again.
+# rank, where the index's cursor is. It is not free before the LIMIT: SQLite's sorter keeps it for
+# every match (measured on 100,000 passages, "the" took 96 ms with it here and 69 ms without). It
+# stays here because matching the query again for each top row, to snippet only those, was slower on
+# prefixes.
 TOP_SELECT = (
     "SELECT passages_fts.rowid AS id, bm25(passages_fts, ?, ?, ?, ?) AS rank,"
     " snippet(passages_fts, 0, '', '', '...', 24) AS excerpt FROM passages_fts{joins}"

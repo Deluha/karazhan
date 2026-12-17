@@ -98,8 +98,9 @@ claim a scrub it did not do. Pages that a build without `secure_delete` (before 
 scrubbed only by a `purge` that removes something, which rebuilds the file (`VACUUM`); one that matches
 nothing writes nothing and rebuilds nothing.
 
-A `sync` that changes or removes a passage is not a purge: the terms of the old text stay in the segments
-of the full-text index until FTS5 merges them or a purge runs, as the freed pages of the file do.
+A `sync` that changes or removes a passage, or `source remove`, is not a purge: the terms of the old text
+stay in the segments of the full-text index until FTS5 merges them or a purge runs, as the freed pages of
+the file do. A `purge` that removes something also merges the index, so it clears what a removed source left.
 
 It does not reach:
 
