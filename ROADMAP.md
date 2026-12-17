@@ -123,7 +123,7 @@ Phase 6 on, not first at release.
 | 2 — Foundations: agent guidance | Merged | [#4](https://github.com/Deluha/karazhan/pull/4) |
 | 3 — Moroes: the store | Merged | [#5](https://github.com/Deluha/karazhan/pull/5) |
 | 4 — The Curator: ingestion | Merged | [#6](https://github.com/Deluha/karazhan/pull/6) |
-| 5 — Maiden of Virtue: hygiene | Not started | |
+| 5 — Maiden of Virtue: hygiene | In review | [#7](https://github.com/Deluha/karazhan/pull/7) |
 | 6 — Attumen: lexical search | Not started | |
 | 7 — Chess Event: evaluation | Not started | |
 | 8 — Shade of Aran: embeddings and vector search | Not started | |
