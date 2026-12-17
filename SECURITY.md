@@ -103,7 +103,8 @@ A `sync` that changes or removes a passage, or `source remove`, is not a purge: 
 stay in the segments of the full-text index until FTS5 merges them or a purge runs, as the freed pages of
 the file do. A `purge` that removes something also merges the index, so it clears what a removed source
 left; one that matches nothing writes nothing and merges nothing. To make a source's text leave the file,
-use `purge --source NAME` rather than `source remove`.
+use `purge --source NAME` rather than `source remove`. A `karazhan export` copies those segments too
+(`VACUUM INTO` keeps them), so run a purge that removes something before you export.
 
 It does not reach:
 

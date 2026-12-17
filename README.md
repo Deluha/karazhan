@@ -74,9 +74,10 @@ below the folder) or `git` (the tracked files of a git work tree that is already
 installed); `--kind auto`, the default, picks `git` at the top of a work tree and `directory` anywhere else.
 `source remove NAME` deletes the source's rows, with its documents and passages, from the tower and asks no
 question; it never touches a file on disk, and the removed text stays in the tower file (in the segments
-of the full-text index) until a purge that removes something merges them: to make the text leave the
-file, use `purge --source NAME` instead. From Python: `Tower.add_source`, `Tower.sources` and
-`Tower.remove_source`, which return `SourceInfo`; an unknown name raises `SourceNotFoundError`.
+of the full-text index, and so in a `karazhan export`) until a purge that removes something merges them:
+to make the text leave the file, use `purge --source NAME` instead. From Python: `Tower.add_source`,
+`Tower.sources` and `Tower.remove_source`, which return `SourceInfo`; an unknown name raises
+`SourceNotFoundError`.
 
 ### Purging
 
@@ -287,9 +288,10 @@ it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only wor
   `authentication` and `authorize`. A `"` with no partner is ignored.
 - **What is dropped.** A word or phrase with no letter or digit (`--`, `???`) is dropped; a repeated word
   counts once, whatever its case; a query with nothing left finds nothing.
-- **At most 32 words.** A query uses 32 words in all, counting every word of a phrase and every run of
-  letters and digits of a word (`parse_config` is two). The term that goes past the limit is cut after its
-  last word within it (a prefix loses its `*`), and the terms after it are dropped.
+- **At most 32 words.** A query uses 32 words in all, counting every word of a phrase and every word
+  of a term as the index reads it (letters and digits, by SQLite's tokenizer; `parse_config` is two). The
+  term that goes past the limit is cut after its last word within it (a prefix loses its `*`), and the
+  terms after it are dropped.
 - **How text is read.** Case, accents and word endings do not matter (`Résumé` finds `resume`, `running`
   finds `run`). A word is looked for in the passage's text, the headings above it, the document's title and
   the file's path; a word in a heading or the title counts for twice as much as one in the text.

@@ -430,6 +430,27 @@ def test_a_removed_source_leaves_its_terms_in_the_index_until_a_purge_that_remov
     assert token.encode() not in index_blocks(tower)
 
 
+def test_an_export_copies_the_terms_a_removed_source_left_until_a_purge_removes_something(
+    tower: Tower, tmp_path: Path
+) -> None:
+    # SECURITY.md: VACUUM INTO copies the index's stale segments, so the export holds them too.
+    token = GAMMA.rsplit("-", 1)[1]
+    tower.remove_source("docs")
+
+    before = tmp_path / "before.db"
+    tower.export(before)
+    with closing(sqlite3.connect(before)) as copy:
+        blocks = b"".join(row[0] for row in copy.execute("SELECT block FROM passages_fts_data"))
+    assert token.encode() in blocks
+
+    tower.purge(source="other")
+    after = tmp_path / "after.db"
+    tower.export(after)
+    with closing(sqlite3.connect(after)) as copy:
+        blocks = b"".join(row[0] for row in copy.execute("SELECT block FROM passages_fts_data"))
+    assert token.encode() not in blocks
+
+
 # The command line
 
 

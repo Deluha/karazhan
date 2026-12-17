@@ -125,7 +125,7 @@ while the version is 0.x, a minor release may break a public item, and the entry
   paths=None, types=None)`, which returns `SearchResult`s (new public names; `heading_path` is a tuple).
   A query is never search syntax: text in a pair of `"` is a phrase, a word ending in `*` is a prefix, a
   word with no letter or digit is dropped, and a query uses at most 32 words in all, counting every word
-  of a phrase and every run of letters and digits of a word (a term past the limit is cut after its last
+  of a phrase and every word of a term as the index reads it (a term past the limit is cut after its last
   word within it, and a prefix loses its `*`). Passages with every word come first; when there are fewer
   than the limit and the query has two words or more, passages with any word fill the rest, leaving out a
   word found in more than half of all the passages unless every word is.
@@ -146,8 +146,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   meanwhile cannot show a rewritten passage twice. The human layout spells out control characters of the
   text as `\x1b`, and every command prints a character the console cannot encode as `\u65e5` instead of
   failing. `source remove`, like a `sync` that changes a passage, leaves the old terms in the full-text
-  index until FTS5 merges them or
-  a purge that removes something does; to make a source's text leave the file, use `purge --source NAME`.
+  index, and so in a `karazhan export`, until FTS5 merges them or a purge that removes something does; to
+  make a source's text leave the file, use `purge --source NAME`.
 - The latency check of the design envelope: `tests/test_latency.py` builds a generated tower of 100,000
   passages and times 200 searches (questions, keywords, an identifier, a prefix, a phrase) through
   `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It runs in CI as
