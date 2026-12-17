@@ -118,7 +118,25 @@ while the version is 0.x, a minor release may break a public item, and the entry
   made by an earlier build, after a backup. The index holds the redacted text. `meta.fingerprint` records
   the `tokenizer` once a sync has run; `status` shows it, and no document becomes stale through it.
   `purge` merges the index (FTS5 `optimize`) before it rebuilds the file, so the index forgets what was
-  removed. Nothing searches the index yet.
+  removed.
+- Attumen, lexical search: `karazhan search QUERY [-n/--limit N] [--source NAME]... [--path GLOB]...
+  [--type TYPE]...`, with `--tower` and `--json`, and `Tower.search(query, *, limit=10, sources=None,
+  paths=None, types=None)`, which returns `SearchResult`s (new public names; `heading_path` is a tuple).
+  A query is never search syntax: text in a pair of `"` is a phrase, a word ending in `*` is a prefix, a
+  word with no letter or digit is dropped, and at most 32 words are used. Passages with every word come
+  first; when there are fewer than the limit and the query has two words or more, passages with any word
+  fill the rest, leaving out a word found in more than half of all the passages unless every word is.
+  Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1, provisional); the
+  order is the contract and `score`, the negated BM25, compares only within one query. Each result
+  carries its citation (`SOURCE/PATH:START-END`, or `SOURCE/PATH:N` for one line), title, heading path,
+  line range, text, snippet, the document's content hash and sync time, and the source's revision and
+  whether its work tree was dirty at the last sync. The filters are repeatable, any value of one and all
+  of the three: a source by name (an unknown one is an error), a path by `fnmatch` glob on the path in the
+  source, a type by parser name (`html`, `markdown`, `python`, `rst`, `text`); the limit applies after
+  them. Human output is the citation, the heading path and an indented snippet per result; with no match
+  nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
+  code is 0. At a terminal, standard error also shows `Attumen found N passages in T ms`. `--json` has
+  `schema_version`, `query` and `results`.
 - A test that runs every command against a read-only source, and against sources whose write calls are
   guarded, so that a write to, a move of or a deletion in a source fails it. Git is run with
   `--no-optional-locks`.

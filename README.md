@@ -4,10 +4,11 @@ A local-first knowledge library: it indexes the documents you already have into 
 questions with ranked, cited passages, from a command line, a Python API and an MCP server, so that AI coding
 agents can consult your library instead of guessing.
 
-**Status: pre-alpha.** The engineering base, the store and ingestion are in place; search arrives phase by
-phase as planned in [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can
-create a tower, look at it, check it, copy it, migrate it, register the folders it will index and sync
-them into passages; nothing searches yet.
+**Status: pre-alpha.** The engineering base, the store, ingestion and keyword search are in place; the rest
+arrives phase by phase as planned in
+[`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can create a tower, look
+at it, check it, copy it, migrate it, register the folders it will index, sync them into passages and search
+them by keyword; search by meaning is not there yet.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -49,6 +50,8 @@ karazhan purge --text "an old password" --dry-run  # which documents hold that t
 karazhan purge --source docs --yes  # remove a source and clear its text from the tower file, no question
 karazhan sync              # read the sources and bring the index up to date
 karazhan sync docs --dry-run  # what a sync would do, without writing anything
+karazhan search "reset a password"  # the best passages, each with its citation
+karazhan search "reset password" --source docs --type markdown -n 5  # narrowed, at most five
 ```
 
 Every command takes `--tower DIR` (the directory that holds `.karazhan/`) and `--json` (one JSON document
@@ -255,6 +258,80 @@ returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile
 `redactions` (`Redaction`s, each with `path`, `rule` and `line`) say what was replaced; an unknown name raises
 `SourceNotFoundError` before anything is written.
 
+### Searching
+
+`karazhan search QUERY [-n N] [--source NAME]... [--path GLOB]... [--type TYPE]...` finds the passages that
+best answer QUERY and prints them best first, each with its citation. It reads the tower and writes
+nothing. `-n` or `--limit` is how many to show (at least 1, default 10). `--source`, `--path` and `--type`
+narrow the search and may each be repeated: a passage must match one value of each filter given. `--source`
+is a source name (an unknown one is an error, exit 1); `--path` is a glob on the document's path in its
+source, with `/` between folders, by `fnmatch`, case-sensitively and with `*` also matching `/`; `--type`
+is a file type, one of `html`, `markdown`, `python`, `rst` and `text`. The limit applies after the
+filters, so `-n 3 --source docs` shows the three best passages of `docs`.
+
+**What the words of the query do.** Karazhan never reads a query as search syntax, so a question typed as
+it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only words.
+
+- **All the words, then any of them.** Passages that hold every word come first. When that finds fewer
+  than the limit and the query has two words or more, passages that hold some of the words fill the
+  rest, after the first ones. A question does not have to find all its words in one passage.
+- **The common-word rule.** For that second step, a word found in more than half of all the passages
+  of the tower is left out, since it tells passages apart too little to rank by and makes the search slow,
+  unless every word of the query is that common. The first step still needs every word.
+- **Phrases and prefixes only when typed.** Words between a pair of `"` are a phrase, found in that order
+  and next to each other: `"reset a password"`. A word ending in `*` is a prefix: `auth*` finds `auth`,
+  `authentication` and `authorize`. A `"` with no partner is ignored.
+- **What is dropped.** A word or phrase with no letter or digit (`--`, `???`) is dropped; a repeated word
+  counts once, whatever its case; only the first 32 words are used; a query with nothing left finds
+  nothing.
+- **How text is read.** Case, accents and word endings do not matter (`Résumé` finds `resume`, `running`
+  finds `run`). A word is looked for in the passage's text, the headings above it, the document's title and
+  the file's path; a word in a heading or the title counts for twice as much as one in the text.
+
+**The citation** names the source, the document's path in it and the lines of the passage:
+`SOURCE/PATH:START-END`, or `SOURCE/PATH:N` when the passage is one line. It is the same in every output
+and in the Python API.
+
+The human layout has, for each result, its citation, two spaces and the heading path joined by ` > `
+(only the citation when there is none), then a snippet of the passage, its whitespace collapsed to single
+spaces and wrapped at 78 columns, indented by two spaces; a blank line separates the results:
+
+```text
+$ karazhan search "reset password"
+docs/guides/accounts.md:12-18  Accounts > Passwords
+  ...an admin can reset a password from the users page; the person gets a link
+  that works for one hour...
+
+docs/faq.txt:40
+  To reset your password, open Settings and choose Security...
+```
+
+With no match nothing goes to standard output; `karazhan: no passage matches "QUERY"` goes to standard
+error and the exit code is 0. At a terminal only, standard error also gets the line
+`Attumen found 3 passages in 12 ms` (`1 passage` for one), never with `--json`.
+
+`--json` prints one document: `schema_version`, `query` and `results` (an empty list for no match). Each
+result has, in this order, `citation`, `source`, `path`, `title`, `heading_path` (a list), `start_line`,
+`end_line`, `score`, `snippet`, `text` (the whole passage), `content_hash` and `synced_at` (the
+document's), and `revision` and `revision_dirty` (the source's as of its last sync, null for a folder), so
+that a surface can say "the source changed since this was indexed". `score` is the negated BM25 rank:
+higher is better, and it compares only between the results of one query. The order of the results is what
+counts.
+
+From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None)` returns a list of
+`SearchResult`, each filter being a string (one value) or a sequence of strings. A `SearchResult` is a
+frozen dataclass with the fields above in the same order (`heading_path` is a tuple) and the property
+`citation`; `limit` below 1 raises `ValueError`, an unknown source `SourceNotFoundError` and an unknown
+type `KarazhanError`.
+
+```python
+from karazhan import Tower
+
+with Tower.open() as tower:
+    for found in tower.search("reset a password", limit=5, sources="docs", types=["markdown"]):
+        print(found.citation, found.score)
+```
+
 ### Where a tower lives
 
 `karazhan init` makes `.karazhan/` in the directory `--tower DIR` names, else the one `KARAZHAN_TOWER`
@@ -269,7 +346,7 @@ The directory is readable by its owner only (mode `0700`, the database `0600`). 
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
 A command that writes (`init`, `migrate`, `source add`, `source remove`, `purge`, `sync`) holds a lock on
-`.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export` and
+`.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export`, `search` and
 `sync --dry-run` only read and take no lock; `export` copies one consistent snapshot, even while
 another command writes.
 
@@ -322,7 +399,7 @@ redaction misses and what a purge does not reach.
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
 | 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, or a failed `doctor` check |
-| 2 | Usage error |
+| 2 | Usage error (also an unknown `search --type`, or a `--limit` below 1) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command but `migrate` stops with this) |
 
 ## Codenames

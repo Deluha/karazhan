@@ -11,7 +11,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from karazhan import _curator, _moroes, _sources
+from karazhan import _attumen, _curator, _moroes, _sources
 from karazhan._attumen import SearchResult
 from karazhan._curator import SourceSync
 from karazhan._errors import (
@@ -510,6 +510,13 @@ def results_to_dict(query: str, results: Sequence[SearchResult]) -> dict[str, ob
     }
 
 
+def _values(chosen: str | Sequence[str] | None) -> tuple[str, ...]:
+    """A filter's values: a single string is one value, never its characters."""
+    if chosen is None:
+        return ()
+    return (chosen,) if isinstance(chosen, str) else tuple(chosen)
+
+
 def _source_info(row: _moroes.SourceRow) -> SourceInfo:
     return SourceInfo(
         name=row.name,
@@ -855,6 +862,41 @@ class Tower:
             with _moroes.write_session(self._layout, connection, self._config.journal_mode):
                 plan = _moroes.purge(connection, source, path, text, expected)
             return _purge_report(False, plan)
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        sources: str | Sequence[str] | None = None,
+        paths: str | Sequence[str] | None = None,
+        types: str | Sequence[str] | None = None,
+    ) -> list[SearchResult]:
+        """The passages that best answer ``query``, best first, at most ``limit`` (at least 1).
+
+        Passages that hold every word come first; when there are fewer than ``limit`` and the
+        query has two words or more, passages that hold some of them fill the rest, leaving out a
+        word found in more than half of all the passages unless every word is. Text between a pair
+        of ``"`` is a phrase, and a word that ends in ``*`` is a prefix; nothing else in the query
+        is syntax, and a query with no letter or digit finds nothing. Each filter is a string or a
+        sequence of them: ``sources`` are source names, ``paths`` are globs (``fnmatch``,
+        case-sensitive) on the document's path in its source, ``types`` are parser names such as
+        ``markdown``. A passage must match one value of each filter given; the limit applies after
+        the filters. An unknown source raises ``SourceNotFoundError`` and an unknown type
+        ``KarazhanError``; a ``limit`` below 1 raises ``ValueError``. A ``SearchResult``'s score
+        compares only within one query. Nothing is written.
+        """
+        if limit < 1:
+            raise ValueError("limit must be at least 1")
+        with self._working("read") as connection:
+            return _attumen.search(
+                connection,
+                query,
+                limit,
+                sources=_values(sources),
+                paths=_values(paths),
+                types=_values(types),
+            )
 
     def sync(self, names: Sequence[str] | None = None, *, dry_run: bool = False) -> SyncReport:
         """Bring the index up to date with the sources: all of them, or the ones ``names`` give.

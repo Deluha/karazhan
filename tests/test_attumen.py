@@ -20,6 +20,7 @@ from karazhan import (
     SearchResult,
     SourceNotFoundError,
     Tower,
+    TowerNeedsMigrationError,
     _attumen,
     _moroes,
 )
@@ -27,6 +28,7 @@ from karazhan._parsers import PARSERS
 from karazhan._tower import results_to_dict
 from tests._documents import AWS
 from tests._git import commit, git, write_files
+from tests._towers import old_tower
 
 SECTIONS = "# Guide\n\n## Alpha\n\nalpha text\n\n## Beta\n\nbeta text\n"
 OTHER = "# Other\n\nunrelated words\n"
@@ -999,3 +1001,79 @@ def test_the_fallback_honours_the_filters_too(tower: Tower, tmp_path: Path) -> N
     assert everywhere[0] == "both.md"
     assert sorted(everywhere) == ["alpha.md", "beta.md", "both.md", "docs-alpha.md"]
     assert sorted(named(ask(tower, "alpha beta", sources=["other"]))) == ["alpha.md", "beta.md"]
+
+
+def test_tower_search_returns_the_search_results_of_the_engine(
+    tower: Tower, tmp_path: Path
+) -> None:
+    library(tower, tmp_path, {"a": "alpha", "b": "alpha alpha"})
+
+    found = tower.search("alpha")
+
+    assert isinstance(found, list)
+    assert all(isinstance(result, SearchResult) for result in found)
+    assert named(found) == ["b.md", "a.md"]
+    assert found == ask(tower, "alpha")
+
+
+def test_tower_search_shows_ten_by_default_and_the_limit_caps_it(
+    tower: Tower, tmp_path: Path
+) -> None:
+    library(tower, tmp_path, {f"n{i:02d}": "alpha" for i in range(12)})
+
+    assert len(tower.search("alpha")) == 10
+    assert len(tower.search("alpha", limit=3)) == 3
+    assert len(tower.search("alpha", limit=50)) == 12
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_tower_search_refuses_a_limit_below_one(tower: Tower, limit: int) -> None:
+    with pytest.raises(ValueError, match="limit must be at least 1"):
+        tower.search("alpha", limit=limit)
+
+
+def test_tower_search_takes_a_filter_as_one_string_or_as_a_sequence(
+    two_sources: Tower,
+) -> None:
+    assert where(two_sources.search("zebra", sources="other")) == [
+        "other/guides/a.md",
+        "other/z.md",
+    ]  # never the letters o, t, h, e and r, which would be unknown sources
+    assert where(two_sources.search("zebra", sources=("other",))) == where(
+        two_sources.search("zebra", sources=["other"])
+    )
+    assert where(two_sources.search("zebra", paths="c.txt")) == ["docs/c.txt"]
+    assert where(two_sources.search("zebra", types="rst")) == ["docs/d.rst"]
+    assert where(two_sources.search("zebra", paths="z.md", types=["markdown"])) == ["other/z.md"]
+    assert len(two_sources.search("zebra", sources=None, paths=None, types=None)) == 7
+
+
+def test_tower_search_takes_only_keywords_after_the_query(tower: Tower) -> None:
+    with pytest.raises(TypeError):
+        tower.search("alpha", 5)  # type: ignore[call-arg]
+
+
+def test_tower_search_on_a_closed_tower_is_an_error(tmp_path: Path) -> None:
+    opened = Tower.create(tmp_path / "t")
+    opened.close()
+
+    with pytest.raises(KarazhanError, match="is closed"):
+        opened.search("alpha")
+
+
+def test_tower_search_on_an_older_tower_needs_a_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = old_tower(tmp_path, monkeypatch)
+
+    with Tower.open(layout.root) as opened, pytest.raises(TowerNeedsMigrationError):
+        opened.search("alpha")
+
+
+def test_a_search_writes_nothing(tower: Tower, tmp_path: Path) -> None:
+    library(tower, tmp_path, {"a": "alpha"})
+    before = tower.path.read_bytes()
+
+    tower.search("alpha beta")
+
+    assert tower.path.read_bytes() == before
