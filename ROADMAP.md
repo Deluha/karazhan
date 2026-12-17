@@ -519,6 +519,11 @@ Confirmed at sign-off (owner, 2026-12-16):
   (every real key file found, no code that only quotes the headers), and stays overlay version 1.
   The lesson from the click 8.2 prompt bug goes into `qa-and-ci.md`: a change that calls a dependency API
   the code did not use before runs the suite at the lowest supported versions before review.
+- After the second phase review (owner, 2026-12-17): a renamed document is read again, so path-conditioned
+  rules see its new path (its passages keep their rows by content hash); the one-line private-key rule also
+  takes `\/` escapes, and `SECURITY.md` lists the shapes still missed. The command line's private purge
+  re-check and backups count stay private until Phase 10 decides their public shape; early Python 3.11
+  patch releases and the timing tests' limits go to the pull request's known limitations.
 
 ### Phase 6 — Attumen: lexical search
 
