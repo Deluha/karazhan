@@ -1053,6 +1053,38 @@ def compile_options(connection: sqlite3.Connection) -> list[str]:
     return [row[0] for row in connection.execute("PRAGMA compile_options")]
 
 
+@dataclass(frozen=True)
+class Hit:
+    """A passage the index found: its id, and ``score``, the negated BM25 (higher is better)."""
+
+    id: int
+    score: float
+
+
+def search(
+    connection: sqlite3.Connection, match: str, limit: int, weights: Sequence[float]
+) -> list[Hit]:
+    """The passages an FTS5 ``match`` expression finds, best first, at most ``limit``.
+
+    ``weights`` are BM25's, one per column of the index in its order; equal scores keep the order
+    of the passage ids, so the answer is the same every time.
+    """
+    rows = connection.execute(
+        "SELECT rowid, bm25(passages_fts, ?, ?, ?, ?) AS rank FROM passages_fts"
+        " WHERE passages_fts MATCH ? ORDER BY rank, rowid LIMIT ?",
+        (*weights, match, limit),
+    )
+    return [Hit(id_, -rank) for id_, rank in rows]
+
+
+def term_passages(connection: sqlite3.Connection, literal: str) -> int:
+    """How many passages the index finds for one term's FTS5 literal; the tokenizer decides."""
+    row = connection.execute(
+        "SELECT count(*) FROM passages_fts WHERE passages_fts MATCH ?", (literal,)
+    ).fetchone()
+    return int(row[0])
+
+
 def export_to(connection: sqlite3.Connection, destination: Path) -> None:
     """Write a compacted, self-contained copy of the tower; never overwrite a file.
 
