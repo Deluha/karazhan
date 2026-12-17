@@ -509,6 +509,10 @@ Confirmed at sign-off (owner, 2026-12-16):
   `--source` narrowing `--text`, the JSON `sources` list, `PurgedDocument` exported, the re-check under the
   lock (`karazhan: the tower changed while waiting for the answer; nothing was purged, run it again`) and
   the error when a reader blocks the scrub.
+- After the fixes (owner, 2026-12-17): gitleaks' global path allowlist is not applied, so every indexed
+  file is redacted; the singular note `karazhan: 1 backup in .karazhan/backups/ predates this purge and may
+  still hold the removed text`; a private-key block's first line after `BEGIN`, header or not, becomes the
+  marker; a closing quote or delimiter after a secret stays outside the marker.
 
 ### Phase 6 — Attumen: lexical search
 
