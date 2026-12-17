@@ -609,6 +609,12 @@ Confirmed at sign-off (owner, 2026-12-17):
   phrase took 3.3 s). `purge` merges the index inside its delete transaction, so a refused merge purges
   nothing; each search reads one snapshot. Known limitations: a heading with a tab or newline indexes a
   glued word, duplicate terms collapse by `casefold`, bidirectional controls are not escaped.
+- After the third review (owner, 2026-12-17): the cap counts words as the index's tokenizer reads them
+  (SQLite decides which characters are letters and digits; Python's tables let a crafted query past the
+  cap). The texts stand: `another process is using the tower, so nothing was purged; try again when it
+  finishes`; the `search` help line `A QUERY that starts with - needs -- before it: karazhan search --
+  "-the".`; the README's sentences on `source remove`, purge and the cap; `TypeError("limit must be an
+  int")` from `Tower.search`.
 
 ### Phase 7 — Chess Event: evaluation
 
