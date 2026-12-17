@@ -342,7 +342,7 @@ From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=N
 frozen dataclass with the fields `source`, `path`, `title`, `heading_path` (a tuple), `start_line`,
 `end_line`, `text`, `snippet`, `score`, `content_hash`, `synced_at`, `revision` and `revision_dirty` (in that
 order, which is not the JSON's) and the property `citation`; a `limit` below 1 or above 2**63 - 1 raises
-`ValueError`, an unknown source `SourceNotFoundError` and an unknown
+`ValueError`, one that is not an `int` `TypeError`, an unknown source `SourceNotFoundError` and an unknown
 type `KarazhanError`.
 
 ```python

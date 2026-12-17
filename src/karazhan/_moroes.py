@@ -10,7 +10,7 @@ import os
 import re
 import sqlite3  # noqa: TID251 - Moroes is the store
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1235,6 +1235,45 @@ def term_passages(connection: sqlite3.Connection, literal: str) -> int:
         "SELECT count(*) FROM passages_fts WHERE passages_fts MATCH ?", (literal,)
     ).fetchone()
     return int(row[0])
+
+
+# The answers of ``token_characters`` so far, by tokenizer and character; it starts over when full.
+_TOKEN_CHARACTERS: dict[tuple[str, str], bool] = {}
+TOKEN_CHARACTERS_LIMIT = 100_000
+
+
+def token_characters(tokenizer: str, characters: Iterable[str]) -> set[str]:
+    """Those of ``characters`` that the FTS5 ``tokenizer`` reads as part of a token.
+
+    SQLite's own tables decide, since they differ from Unicode's (U+19B0 is a letter to Python and
+    a separator to unicode61). A character is tried alone: one token means a token character, none
+    a separator. A combining mark that SQLite folds away alone (U+0301) is a separator here though
+    it joins the word before it, so "e" and U+0301 and "x" count as two words where FTS5 reads one:
+    a count that errs high keeps a query within its cap. A character that is a token alone is one
+    between letters too (checked over all of Unicode), so a run of them is never split or
+    undercounted. The characters not seen before are tried together, in a private in-memory index.
+    """
+    wanted = set(characters)
+    answers = {
+        c: _TOKEN_CHARACTERS[tokenizer, c] for c in wanted if (tokenizer, c) in _TOKEN_CHARACTERS
+    }
+    unknown = sorted(wanted - answers.keys())
+    if unknown:
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute(
+                f"CREATE VIRTUAL TABLE probe USING fts5(text, tokenize = '{tokenizer}')"
+            )
+            connection.execute("CREATE VIRTUAL TABLE tokens USING fts5vocab(probe, 'instance')")
+            connection.executemany(
+                "INSERT INTO probe (rowid, text) VALUES (?, ?)",
+                [(number, c) for number, c in enumerate(unknown, 1)],
+            )
+            counts = dict(connection.execute("SELECT doc, count(*) FROM tokens GROUP BY doc"))
+        if len(_TOKEN_CHARACTERS) + len(unknown) > TOKEN_CHARACTERS_LIMIT:
+            _TOKEN_CHARACTERS.clear()
+        for number, c in enumerate(unknown, 1):
+            answers[c] = _TOKEN_CHARACTERS[tokenizer, c] = counts.get(number) == 1
+    return {c for c, is_token in answers.items() if is_token}
 
 
 def export_to(connection: sqlite3.Connection, destination: Path) -> None:

@@ -413,6 +413,125 @@ def test_the_limit_counts_private_use_characters_and_ignores_the_rest() -> None:
     ]
 
 
+def test_a_term_cut_short_ends_the_query_even_when_it_repeats_an_earlier_one() -> None:
+    # The cut term collapses into one already held, so it adds nothing, yet the terms after it go.
+    assert _attumen.build_terms(f'{phrase(31)} "w0 more" baz') == [f'"w{i}"' for i in range(31)]
+    assert _attumen.build_terms(f'{phrase(30)} ab "AB more words" baz') == [
+        *(f'"w{i}"' for i in range(30)),
+        '"ab"',
+    ]
+    # A repeated term that fits is no cut: what follows it is still read.
+    assert _attumen.build_terms(f"{phrase(30)} w0 baz") == [
+        *(f'"w{i}"' for i in range(30)),
+        '"baz"',
+    ]
+
+
+def tokens_read_by_fts5(texts: Sequence[str]) -> int:
+    """How many tokens the index's tokenizer reads from ``texts``, counted by SQLite itself."""
+    with closing(sqlite3.connect(":memory:")) as raw:
+        raw.execute(f"CREATE VIRTUAL TABLE t USING fts5(text, tokenize = '{_attumen.TOKENIZER}')")
+        raw.execute("CREATE VIRTUAL TABLE v USING fts5vocab(t, 'instance')")
+        raw.executemany("INSERT INTO t (text) VALUES (?)", [(text,) for text in texts])
+        return int(raw.execute("SELECT count(*) FROM v").fetchone()[0])
+
+
+def words_in(terms: Sequence[str]) -> int:
+    """The tokens FTS5 reads from the text of the terms: what a query costs."""
+    texts = []
+    for term in terms:
+        found = re.fullmatch(r'"(.*)"\*?', term, re.DOTALL)
+        assert found
+        texts.append(found.group(1))
+    return tokens_read_by_fts5(texts)
+
+
+def test_ascii_token_characters_are_the_letters_and_digits_as_the_tokenizer_reads_them() -> None:
+    for code in range(128):
+        character = chr(code)
+        read = tokens_read_by_fts5([f"x{character}x"])
+        assert (read == 1) == character.isalnum(), hex(code)
+    assert [c for c in map(chr, range(128)) if c.isalnum()] == [
+        *"0123456789",
+        *"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        *"abcdefghijklmnopqrstuvwxyz",
+    ]
+
+
+def test_the_tokenizer_decides_which_other_characters_are_token_characters() -> None:
+    mismatching = [chr(code) for code in range(0x19B0, 0x19BA)]  # letters to Python, not to SQLite
+
+    assert _moroes.token_characters(_attumen.TOKENIZER, mismatching) == set()
+    assert _moroes.token_characters(_attumen.TOKENIZER, ["é", "日", "\ue000", "٣", "\u19b0"]) == {
+        "é",
+        "日",
+        "\ue000",
+        "٣",
+    }
+    assert _moroes.token_characters(_attumen.TOKENIZER, []) == set()
+    # Asked again, the answers come from what was kept and stay the same.
+    assert _moroes.token_characters(_attumen.TOKENIZER, ["日", "\u19b0"]) == {"日"}
+
+
+def test_the_cache_of_token_characters_starts_over_when_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_moroes, "TOKEN_CHARACTERS_LIMIT", 3)
+    monkeypatch.setattr(_moroes, "_TOKEN_CHARACTERS", {})
+
+    assert _moroes.token_characters(_attumen.TOKENIZER, "éèêë\u19b0日") == set("éèêë日")
+    assert len(_moroes._TOKEN_CHARACTERS) == 6
+    assert _moroes.token_characters(_attumen.TOKENIZER, "éñ") == set("éñ")
+    assert len(_moroes._TOKEN_CHARACTERS) == 1  # only ñ was new: the rest was dropped, then asked
+    assert _moroes.token_characters(_attumen.TOKENIZER, "éñ\u19b0") == set("éñ")
+
+
+def test_a_character_the_tokenizer_cannot_see_does_not_glue_words() -> None:
+    glued = "the\u19b0of\u19b0" * 1000
+
+    terms = _attumen.build_terms(glued)
+
+    assert terms == ['"' + ("the\u19b0of\u19b0" * 16)[:-1] + '"']
+    assert words_in(terms) == _attumen.MAX_WORDS
+    assert words_in([f'"{glued}"']) == 2000  # what the term would have cost
+
+
+def test_a_combining_mark_never_makes_the_count_fall_below_what_fts5_reads() -> None:
+    # FTS5 folds U+0301 away alone and joins it to its word, so "e\u0301x" is one token to it and
+    # two words here: the count errs high, never low.
+    assert _attumen.build_terms("e\u0301x") == ['"e\u0301x"']
+    assert _attumen.build_terms("\u0301") == []
+    assert _attumen.build_terms(f"{phrase(31)} e\u0301x y") == [
+        *(f'"w{i}"' for i in range(31)),
+        '"e"',
+    ]
+    for text in [
+        "e\u0301x",
+        "\u0301",
+        "a \u0301 b",
+        "e\u0301\u0301",
+        "x\u0301 y\u0301",
+        "1\u0301\u20dd2",
+    ]:
+        for before in (0, 1, 30, 31, 32):
+            terms = _attumen.build_terms(f'{phrase(before)} "{text}" tail')
+            assert words_in(terms) <= _attumen.MAX_WORDS, (text, before)
+
+
+def test_a_query_of_thousands_of_different_characters_is_built_fast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_moroes, "_TOKEN_CHARACTERS", {})
+    query = " ".join(chr(code) for code in range(0x4E00, 0x4E00 + 8000))  # 16,000 characters
+
+    started = time.perf_counter()
+    terms = _attumen.build_terms(query)
+
+    # About 0.02 s here, 0.1 s under coverage on a busy machine.
+    assert time.perf_counter() - started < 0.25
+    assert len(terms) == _attumen.MAX_WORDS
+
+
 @pytest.mark.parametrize("separator", ["\x00", chr(0xD800), chr(0xDFFF)])
 def test_a_nul_or_a_lone_surrogate_is_read_as_a_space(separator: str) -> None:
     assert _attumen.build_terms(f"a{separator}b") == ['"a"', '"b"']
@@ -673,9 +792,32 @@ SPECIAL = st.sampled_from(
         chr(0xDFFF),
     ]
 )
+# Characters that Python's Unicode tables and SQLite's older ones class differently (U+19B0 to
+# U+19B9 are letters to one and separators to the other), among words and quotes.
+MISMATCHES = st.text(
+    alphabet=st.one_of(
+        st.characters(),
+        st.sampled_from([*map(chr, range(0x19B0, 0x19BA)), *'\u0301\u20dd "ab1_*']),
+    ),
+    max_size=300,
+)
+# Words with such a character between them: more than the cap if they are read apart, one if glued.
+GLUED = st.tuples(
+    st.lists(
+        st.tuples(
+            st.sampled_from(["a", "bc", "日", "é"]),
+            st.one_of(st.sampled_from([*map(chr, range(0x19B0, 0x19BA)), " "]), st.characters()),
+        ),
+        min_size=30,
+        max_size=80,
+    ),
+    st.sampled_from(["", '"']),
+).map(lambda made: made[1] + "".join(word + gap for word, gap in made[0]) + made[1])
 QUESTIONS = st.one_of(
     st.text(),
     st.text(alphabet=st.characters(exclude_categories=[])),  # surrogates too
+    MISMATCHES,
+    GLUED,
     st.lists(SPECIAL, max_size=40).map("".join),
 )
 
@@ -706,7 +848,7 @@ def test_no_input_breaks_the_query_or_the_search(
     assert len(hits) <= limit
     assert len({(hit.path, hit.start_line, hit.end_line) for hit in hits}) == len(hits)
     terms = _attumen.build_terms(query)
-    assert sum(_attumen._take_words(term, 10**9)[1] for term in terms) <= _attumen.MAX_WORDS
+    assert words_in(terms) <= _attumen.MAX_WORDS
     assert all(re.fullmatch(r'"[^"]*"\*?', term, re.DOTALL) for term in terms)
 
 
@@ -731,6 +873,8 @@ def test_a_word_that_is_in_the_tower_is_found_whatever_noise_follows_it(
         "AND " * 100_000,
         '"' + "alpha beta " * 50_000 + '"',
         "alpha_" * 100_000,
+        "the\u19b0of\u19b0" * 1000,
+        '"' + "the\u19b0of\u19b0" * 1000 + '"',
     ],
     ids=[
         "quotes",
@@ -744,12 +888,14 @@ def test_a_word_that_is_in_the_tower_is_found_whatever_noise_follows_it(
         "operators",
         "long-phrase",
         "long-word-of-runs",
+        "glued-by-separators-python-misreads",
+        "phrase-glued-by-separators-python-misreads",
     ],
 )
 def test_adversarial_input_is_searched_in_well_under_a_second(
     tower: Tower, tmp_path: Path, query: str
 ) -> None:
-    library(tower, tmp_path, {"a": "alpha beta", "b": "gamma"})
+    library(tower, tmp_path, {"a": "alpha beta", "b": "gamma", "c": "the of"})
 
     started = time.perf_counter()
     hits = ask(tower, query)
@@ -1138,6 +1284,12 @@ def test_tower_search_refuses_a_limit_no_integer_of_sqlite_holds(tower: Tower) -
     assert tower.search("alpha", limit=2**63 - 1) == []
     with pytest.raises(ValueError, match="limit must be at most 9223372036854775807"):
         tower.search("alpha", limit=2**63)
+
+
+@pytest.mark.parametrize("limit", [2.5, 3.0, True, False, "3", None])
+def test_tower_search_refuses_a_limit_that_is_not_an_int(tower: Tower, limit: Any) -> None:
+    with pytest.raises(TypeError, match="limit must be an int"):
+        tower.search("alpha", limit=limit)
 
 
 def test_tower_search_takes_a_filter_as_one_string_or_as_a_sequence(

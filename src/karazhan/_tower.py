@@ -885,9 +885,11 @@ class Tower:
         ``markdown``. A passage must match one value of each filter given; the limit applies after
         the filters. An unknown source raises ``SourceNotFoundError`` and an unknown type
         ``KarazhanError``; a ``limit`` below 1 or above 9223372036854775807 (2**63 - 1) raises
-        ``ValueError``. A ``SearchResult``'s score compares only within one query. Nothing is
-        written.
+        ``ValueError``, and one that is not an ``int`` (a ``bool`` included) ``TypeError``. A
+        ``SearchResult``'s score compares only within one query. Nothing is written.
         """
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an int")
         if limit < 1:
             raise ValueError("limit must be at least 1")
         if limit > MAX_LIMIT:

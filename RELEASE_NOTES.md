@@ -140,13 +140,14 @@ while the version is 0.x, a minor release may break a public item, and the entry
   nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
   code is 0. At a terminal, when something matches, standard error also shows `Attumen found N passages
   in T ms`. `--json` has `schema_version`, `query` and `results`. The limit is 1 to 2**63 - 1 (a larger
-  one is a usage error, and a `ValueError` from `Tower.search`). A query that starts with `-` is taken as
-  an option: put `--` before it (`karazhan search -- "-the"`). Both tiers of a search read one snapshot of
-  the tower, so a sync that commits meanwhile cannot show a rewritten passage twice. The human layout
-  spells out control characters of the text as `\x1b`, and every command prints a character the console
-  cannot encode as `\u65e5` instead of failing. `source remove`, like a `sync` that changes a passage,
-  leaves the old terms in the full-text index until FTS5 merges them or a purge that removes something
-  does; to make a source's text leave the file, use `purge --source NAME`.
+  one is a usage error, and a `ValueError` from `Tower.search`, which raises a `TypeError` for a limit that
+  is not an `int`). A query that starts with `-` is taken as an option: put `--` before it (`karazhan
+  search -- "-the"`). Both tiers of a search read one snapshot of the tower, so a sync that commits
+  meanwhile cannot show a rewritten passage twice. The human layout spells out control characters of the
+  text as `\x1b`, and every command prints a character the console cannot encode as `\u65e5` instead of
+  failing. `source remove`, like a `sync` that changes a passage, leaves the old terms in the full-text
+  index until FTS5 merges them or
+  a purge that removes something does; to make a source's text leave the file, use `purge --source NAME`.
 - The latency check of the design envelope: `tests/test_latency.py` builds a generated tower of 100,000
   passages and times 200 searches (questions, keywords, an identifier, a prefix, a phrase) through
   `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It runs in CI as

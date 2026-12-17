@@ -2,7 +2,6 @@
 
 import json
 import re
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -87,24 +86,16 @@ def tokenizer_fingerprint() -> dict[str, object]:
     return {"tokenize": TOKENIZER}
 
 
-def _is_token_character(character: str) -> bool:
-    """Whether the index's tokenizer reads ``character`` as part of a token.
-
-    The categories are those of unicode61: letters, numbers and private use.
-    """
-    category = unicodedata.category(character)
-    return category[0] in "LN" or category == "Co"
-
-
-def _take_words(text: str, budget: int) -> tuple[str, int]:
+def _take_words(text: str, budget: int, token_characters: set[str]) -> tuple[str, int]:
     """``text`` cut right after its last word within ``budget``, and how many words it holds.
 
-    A word is a run of token characters, so ``parse_config`` is two. A text within the budget comes
-    back whole, with whatever follows its last word.
+    A word is a run of token characters, so ``parse_config`` is two. An ASCII letter or digit is
+    one, other ASCII is not, and ``token_characters`` holds the non-ASCII ones. A text within the
+    budget comes back whole, with whatever follows its last word.
     """
     words, end, inside = 0, 0, False
     for index, character in enumerate(text):
-        if _is_token_character(character):
+        if character.isalnum() if character.isascii() else character in token_characters:
             if not inside:
                 if words == budget:
                     return text[:end], words
@@ -121,29 +112,35 @@ def build_terms(query: str) -> list[str]:
     Text between a pair of quotes is a phrase, and a word that ends in stars is a prefix. Each term
     is a quoted string, so ``AND``, ``NOT``, ``col:`` and the like are only words in it. A term
     without a letter or a digit is dropped and a repeated one is kept once. At most ``MAX_WORDS``
-    words are used in all, a word being a run of letters, digits or private use characters: the
-    term that goes past the limit is cut after its last word within it, and loses its prefix star
-    if that shortened it, and the terms after it are dropped.
+    words are used in all, a word being a run of characters that the index's tokenizer reads as
+    part of a token (``parse_config`` is two): the term that goes past the limit is cut after its
+    last word within it, and loses its prefix star if that shortened it, and the terms after it are
+    dropped.
     """
+    readable = _UNREADABLE.sub(" ", query)
+    token_characters = _moroes.token_characters(
+        TOKENIZER, {character for character in readable if not character.isascii()}
+    )
     terms: dict[str, str] = {}  # by the casefolded literal, in order
     budget = MAX_WORDS
-    for piece in _PIECES.finditer(_UNREADABLE.sub(" ", query)):
+    for piece in _PIECES.finditer(readable):
         phrase, word = piece.groups()
         if phrase is not None:
             text, prefix = " ".join(phrase.split()), ""
         else:
             text = word.rstrip("*")
             prefix = "*" if len(text) < len(word) else ""
-        cut, words = _take_words(text, budget)
+        cut, words = _take_words(text, budget, token_characters)
         if words == 0:
             continue
-        if len(cut) < len(text):
+        shortened = len(cut) < len(text)
+        if shortened:
             prefix = ""
         literal = f'"{cut}"{prefix}'
         if literal.casefold() not in terms:
             terms[literal.casefold()] = literal
             budget -= words
-        if budget == 0:
+        if shortened or budget == 0:
             break
     return list(terms.values())
 

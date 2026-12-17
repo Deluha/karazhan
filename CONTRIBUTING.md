@@ -42,9 +42,9 @@ pull request it also checks that the docs moved with the code (`[skip-docs]` on 
 body exempts that commit). A pull request merges only when the `CI gate` check passes.
 
 The latency check of the design envelope (lexical search over a generated tower of 100,000 passages, 95th
-percentile under 100 ms, failing at 200 ms) is not one of the gates of `tools/verify.py`: it builds the tower, which takes about
-half a minute, so `tests/test_latency.py` is skipped unless asked for, and CI runs it as `ci-latency`. Run it
-with the figures shown:
+percentile under 100 ms, failing at 200 ms) is not one of the gates of `tools/verify.py`: it builds the
+tower, which takes about half a minute, so `tests/test_latency.py` is skipped unless asked for, and CI runs
+it as `ci-latency`. Run it with the figures shown:
 
 ```bash
 KARAZHAN_LATENCY=1 uv run pytest tests/test_latency.py -s --no-cov
