@@ -1,6 +1,7 @@
 """Moroes: the store, the only module that opens a SQLite connection or runs a statement."""
 
 import ctypes
+import fnmatch
 import functools
 import itertools
 import json
@@ -28,6 +29,7 @@ from karazhan._errors import (
     TowerNeedsMigrationError,
     TowerTooNewError,
     UnsupportedSQLiteError,
+    is_utf8,
     reason,
 )
 
@@ -133,6 +135,9 @@ def _open(path: Path) -> sqlite3.Connection:
 def connect(database: Path) -> sqlite3.Connection:
     connection = _open(database)
     connection.execute("PRAGMA foreign_keys = ON")
+    # A deleted page is overwritten with zeros, so text that was removed (a document that changed, a
+    # purge) does not stay readable in the file's free pages.
+    connection.execute("PRAGMA secure_delete = ON")
     return connection
 
 
@@ -422,13 +427,14 @@ def _set_meta(connection: sqlite3.Connection, rows: dict[str, str]) -> None:
         )
 
 
-def _checkpoint(connection: sqlite3.Connection) -> None:
-    """Fold the write-ahead log into the database and empty it.
+def _checkpoint(connection: sqlite3.Connection) -> bool:
+    """Fold the write-ahead log into the database and empty it; say whether it all was.
 
     Best effort: a reader that is still reading holds part of the log, and the next write command
-    folds it instead.
+    folds it instead. In a rollback journal there is no log, and the answer is yes.
     """
-    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    busy, _log, _moved = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    return bool(busy == 0)
 
 
 def create_tower(layout: "Layout", journal_mode: str) -> None:
@@ -598,6 +604,10 @@ SOURCE_SELECT = (
 
 
 def _source_rows(connection: sqlite3.Connection, where: str, *values: str) -> list[SourceRow]:
+    # A name that is not UTF-8 (a lone surrogate from the command line) cannot be bound, and no
+    # source holds one: the one place every lookup by name or location passes.
+    if not all(is_utf8(value) for value in values):
+        return []
     rows = connection.execute(f"{SOURCE_SELECT} {where} ORDER BY s.name", values)
     return [
         SourceRow(
@@ -657,6 +667,104 @@ def remove_source(connection: sqlite3.Connection, name: str) -> SourceRow:
 
 
 @dataclass(frozen=True)
+class PurgePlan:
+    """What a purge removes: the sources it touches, its documents by source and path, passages."""
+
+    sources: tuple[str, ...]
+    documents: tuple[tuple[str, str], ...]
+    passages: int
+
+
+PURGE_INCOMPLETE = (
+    "the rows were removed, but another process is reading the tower, so the removed text may"
+    ' remain in its file; run a command that writes, such as "karazhan sync", once it has finished'
+)
+PURGE_CHANGED = "the tower changed while waiting for the answer; nothing was purged, run it again"
+
+
+def _purge_matches(
+    connection: sqlite3.Connection, source: str | None, path: str | None, text: str | None
+) -> tuple[PurgePlan, list[int]]:
+    """The plan and the ids of its documents: ``path`` is an ``fnmatch`` glob on the relative path.
+
+    The text is matched by ``instr`` on the bound value, never by building a pattern from it, so it
+    is a literal and a case-sensitive one. An unknown source is an error.
+    """
+    if source is not None and not _source_rows(connection, "WHERE s.name = ?", source):
+        raise _no_such_source(source)
+    rows = connection.execute(
+        "SELECT d.id, s.name, d.path, (SELECT count(*) FROM passages p WHERE p.document_id = d.id)"
+        " FROM documents d JOIN sources s ON s.id = d.source_id"
+        " WHERE (:source IS NULL OR s.name = :source)"
+        " AND (:text IS NULL OR EXISTS (SELECT 1 FROM passages p"
+        "  WHERE p.document_id = d.id AND instr(p.text, :text) > 0))"
+        " ORDER BY s.name, d.path",
+        {"source": source, "text": text},
+    ).fetchall()
+    found = [row for row in rows if path is None or fnmatch.fnmatchcase(row[2], path)]
+    sources = (source,) if source and path is None and text is None else ()
+    return (
+        PurgePlan(
+            sources=sources or tuple(dict.fromkeys(row[1] for row in found)),
+            documents=tuple((row[1], row[2]) for row in found),
+            passages=sum(row[3] for row in found),
+        ),
+        [row[0] for row in found],
+    )
+
+
+def purge_plan(
+    connection: sqlite3.Connection, source: str | None, path: str | None, text: str | None
+) -> PurgePlan:
+    """What ``purge`` would remove, writing nothing."""
+    return _purge_matches(connection, source, path, text)[0]
+
+
+def _scrub(connection: sqlite3.Connection) -> bool:
+    """Make the file itself forget what was deleted, and say whether it did.
+
+    ``secure_delete`` zeroes a page when its row goes, but in write-ahead logging the file still
+    holds the old page until a checkpoint copies the new one over it, and the freed pages stay in
+    the file until ``VACUUM`` rebuilds it. A reader in the way (a rollback journal needs the whole
+    file, a checkpoint waits for readers) leaves the work undone: the answer is no.
+    """
+    _checkpoint(connection)
+    try:
+        connection.execute("VACUUM")  # cannot run inside a transaction
+    except sqlite3.OperationalError as error:
+        if not _is_busy(error):
+            raise
+        return False
+    return _checkpoint(connection)
+
+
+def purge(
+    connection: sqlite3.Connection,
+    source: str | None,
+    path: str | None,
+    text: str | None,
+    expected: PurgePlan | None,
+) -> PurgePlan:
+    """Remove the documents a selection finds (a source alone: the source with all it holds).
+
+    The selection is made again inside the write transaction, and when ``expected`` is given and
+    differs, nothing is removed: what was shown to be confirmed is what goes. The caller holds the
+    writer. Then the file is scrubbed, and ``KarazhanError`` says when a reader prevented that.
+    """
+    with _transaction(connection):
+        plan, ids = _purge_matches(connection, source, path, text)
+        if expected is not None and plan != expected:
+            raise KarazhanError(PURGE_CHANGED)
+        if source is not None and path is None and text is None:
+            connection.execute("DELETE FROM sources WHERE name = ?", (source,))
+        else:
+            connection.executemany("DELETE FROM documents WHERE id = ?", [(id_,) for id_ in ids])
+    if plan.sources and not _scrub(connection):
+        raise KarazhanError(PURGE_INCOMPLETE)
+    return plan
+
+
+@dataclass(frozen=True)
 class SyncSource:
     """A registered source as a sync needs it: where it is and which kind reads it."""
 
@@ -695,6 +803,7 @@ class StoredDocument:
     chunker_version: int
     synced_at: str
     encoding: str
+    redaction_version: str
     passages: int
 
 
@@ -722,13 +831,14 @@ class DocumentRecord:
     chunker_version: int
     title: str
     encoding: str
+    redaction_version: str
 
 
 def stored_documents(connection: sqlite3.Connection, source_id: int) -> dict[str, StoredDocument]:
     """The documents of a source, by path."""
     rows = connection.execute(
         "SELECT d.id, d.path, d.content_hash, d.size, d.modified_ns, d.parser, d.parser_version,"
-        " d.chunker_version, d.synced_at, d.encoding,"
+        " d.chunker_version, d.synced_at, d.encoding, d.redaction_version,"
         " (SELECT count(*) FROM passages p WHERE p.document_id = d.id)"
         " FROM documents d WHERE d.source_id = ?",
         (source_id,),
@@ -785,8 +895,8 @@ def add_document(
     with _transaction(connection):
         row = connection.execute(
             "INSERT INTO documents (source_id, path, content_hash, size, modified_ns, parser,"
-            " parser_version, chunker_version, synced_at, title, encoding)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            " parser_version, chunker_version, synced_at, title, encoding, redaction_version)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             (
                 source_id,
                 record.path,
@@ -799,6 +909,7 @@ def add_document(
                 _utc_now(ISO_TIME),
                 _storable(record.title),
                 record.encoding,
+                record.redaction_version,
             ),
         ).fetchone()
         _insert_passages(connection, row[0], passages)
@@ -821,7 +932,7 @@ def rewrite_document(
         connection.execute(
             "UPDATE documents SET path = ?, content_hash = ?, size = ?, modified_ns = ?,"
             " parser = ?, parser_version = ?, chunker_version = ?, synced_at = ?, title = ?,"
-            " encoding = ? WHERE id = ?",
+            " encoding = ?, redaction_version = ? WHERE id = ?",
             (
                 record.path,
                 record.content_hash,
@@ -833,6 +944,7 @@ def rewrite_document(
                 _utc_now(ISO_TIME),
                 _storable(record.title),
                 record.encoding,
+                record.redaction_version,
                 document_id,
             ),
         )
@@ -850,13 +962,13 @@ def rewrite_document(
 
 
 def restat_document(
-    connection: sqlite3.Connection, document_id: int, path: str, size: int, modified_ns: int
+    connection: sqlite3.Connection, document_id: int, size: int, modified_ns: int
 ) -> None:
-    """Record a new path or stat data for a document whose content is the one stored."""
+    """Record new stat data for a document whose content is the one stored."""
     with _transaction(connection):
         connection.execute(
-            "UPDATE documents SET path = ?, size = ?, modified_ns = ?, synced_at = ? WHERE id = ?",
-            (path, size, modified_ns, _utc_now(ISO_TIME), document_id),
+            "UPDATE documents SET size = ?, modified_ns = ?, synced_at = ? WHERE id = ?",
+            (size, modified_ns, _utc_now(ISO_TIME), document_id),
         )
 
 
@@ -887,21 +999,27 @@ def write_fingerprint(connection: sqlite3.Connection, fingerprint: dict[str, obj
 
 
 def stale_documents(
-    connection: sqlite3.Connection, parser_versions: Mapping[str, int], chunker_version: int
+    connection: sqlite3.Connection,
+    parser_versions: Mapping[str, int],
+    chunker_version: int,
+    redaction_version: str,
 ) -> int:
-    """How many documents were built by a parser or chunker other than the current code's.
+    """How many documents were built by a parser, chunker or redaction other than the current one's.
 
     ``parser_versions`` maps each registered parser to its current version: a document of a parser
-    that is not there, or of another version, is stale, as is one chunked by another chunker.
+    that is not there, or of another version, is stale, as is one chunked by another chunker or
+    redacted by another ruleset.
     """
     groups = connection.execute(
-        "SELECT parser, parser_version, chunker_version, count(*) FROM documents"
-        " GROUP BY parser, parser_version, chunker_version"
+        "SELECT parser, parser_version, chunker_version, redaction_version, count(*) FROM documents"
+        " GROUP BY parser, parser_version, chunker_version, redaction_version"
     )
     return sum(
         count
-        for parser, parser_version, chunked_with, count in groups
-        if parser_versions.get(parser) != parser_version or chunked_with != chunker_version
+        for parser, parser_version, chunked_with, redacted_with, count in groups
+        if parser_versions.get(parser) != parser_version
+        or chunked_with != chunker_version
+        or redacted_with != redaction_version
     )
 
 

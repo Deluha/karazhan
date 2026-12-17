@@ -122,8 +122,8 @@ Phase 6 on, not first at release.
 | 1 — Foundations: engineering | Merged | [#3](https://github.com/Deluha/karazhan/pull/3) |
 | 2 — Foundations: agent guidance | Merged | [#4](https://github.com/Deluha/karazhan/pull/4) |
 | 3 — Moroes: the store | Merged | [#5](https://github.com/Deluha/karazhan/pull/5) |
-| 4 — The Curator: ingestion | In review | [#6](https://github.com/Deluha/karazhan/pull/6) |
-| 5 — Maiden of Virtue: hygiene | Not started | |
+| 4 — The Curator: ingestion | Merged | [#6](https://github.com/Deluha/karazhan/pull/6) |
+| 5 — Maiden of Virtue: hygiene | In review | [#7](https://github.com/Deluha/karazhan/pull/7) |
 | 6 — Attumen: lexical search | Not started | |
 | 7 — Chess Event: evaluation | Not started | |
 | 8 — Shade of Aran: embeddings and vector search | Not started | |
@@ -454,6 +454,83 @@ before the first index and the first baseline exist.
 Sign-off: the ruleset and where it comes from, the replacement text, whether an entropy rule is used (decided
 on measured false positives over documentation text), the behaviour on a match (*confirmed 2026-11-25:*
 redact and continue, not skip the file), the `purge` confirmation prompt.
+
+Confirmed at sign-off (owner, 2026-12-16):
+
+- Ruleset: the default config of gitleaks v8.30.1 (MIT, the version the pre-commit hook pins), vendored
+  unchanged (sha256 `e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf`) with its licence,
+  read with `tomllib` on first use; no dependency, no download. RE2 syntax is translated (`(?i)` mid-pattern
+  to a scoped group, `\z`, `[[:alnum:]]`) and every rule must compile; the path-only `pkcs12-file` is
+  dropped. Karazhan's overlay, version 1: a strict private-key rule (`BEGIN … PRIVATE KEY` line, base64
+  body lines, matching `END` line) replaces gitleaks'; an unquoted code identifier on the right of `=` is
+  never a generic secret.
+- Replacement: only the secret is replaced, by `[REDACTED:<rule-id>]`; a private-key block keeps its
+  `BEGIN` and `END` lines, its first body line becomes the marker and the others empty. No newline is added
+  or removed; the verbatim-parser property holds against the redacted text.
+- Entropy: gitleaks' `generic-api-key` (entropy 3.5 and its stopwords) is used. Measured over 7,497 local
+  files (2,988 documentation, 4,509 Python; 71.8 MB): 3 hits in documentation, all fake example passwords;
+  26 in all with the identifier exception, about 7 of them clearly not secrets.
+- On a match: redact and continue (*confirmed 2026-11-25*).
+- Fingerprint `redaction` = `{"ruleset": "gitleaks-8.30.1", "karazhan": 1}`; migration `0003` adds
+  `documents.redaction_version` (text, default `''`), a differing value makes the document stale;
+  `PRAGMA secure_delete = ON` on every writing connection.
+- `sync`: a `redacted` column (matches) between `skipped` and `passages`; JSON per source `redacted` and
+  `redactions` (`path`, `rule`, `line`; never the secret), `totals.redacted`; `SourceSync.redacted`,
+  `SourceSync.redactions`, `SyncReport.redacted`; with `--verbose`, `karazhan: redacted N in PATH (rules)`
+  on standard error.
+- `karazhan purge (--source NAME | --path GLOB [--source NAME] | --text TEXT) [--yes] [--dry-run]` with
+  `--tower` and `--json`: a source, documents by `fnmatch` on the relative POSIX path, or every whole
+  document with a passage containing the literal text; then a `TRUNCATE` checkpoint and `VACUUM`. Output
+  `purged N documents (M passages) from K source(s)`; for a path or text purge a standard-error note that
+  the next sync indexes the files again unless they are ignored. `Tower.purge(*, source=None, path=None,
+  text=None, dry_run=False) -> PurgeReport` (in `__all__`; `to_dict`: `schema_version`, `dry_run`,
+  `documents` of `source` and `path`, `passages`). A text purge does not stick; extra redaction patterns
+  are a v0.2 candidate.
+- Prompt on standard error: `karazhan: purge N documents (M passages) from source "NAME"? This cannot be
+  undone. [y/N]:`; `--yes` skips it; without a terminal and without `--yes`, exit 1 with `karazhan: purge
+  needs --yes when not run at a terminal`; `--dry-run` lists and writes nothing; the Python API never asks.
+- Test secrets are assembled at run time, so `.gitleaks.toml` is unchanged. The read-only test also patches
+  the operating system's write calls so it runs as root. Review stops at a round with no important
+  finding, at most four rounds on the rule translation; what remains goes to the pull request's known
+  limitations.
+- During implementation (owner, 2026-12-17): `.pre-commit-config.yaml` excludes `src/karazhan/_redaction/`
+  from `end-of-file-fixer`, so the vendored file stays byte-for-byte upstream; `Redaction` (`path`, `rule`,
+  `line`) is exported; the verbose line names the source, `karazhan: redacted N in SOURCE/PATH (rules)`;
+  the module-map rows of `_maiden.py` and `_redaction/` and the staleness sentence of
+  `workflows/adding-a-parser.md` stand.
+- After the first review (owner, 2026-12-17): the private-key rule also takes a shorter last body line and
+  a PGP checksum line after at least one full line, and a key written on one line with `\n` escapes; the
+  identifier exception holds only after `=` and only for a value containing `_` or `.`; a value at the
+  entropy threshold is not a secret, as in gitleaks; the rules' path conditions are honoured; the overlay
+  stays version 1, pinned by a test. After a purge, when backups exist: `karazhan: N backups in
+  .karazhan/backups/ predate this purge and may still hold the removed text`. The purge details filled in
+  stand: `purged`/`would purge N documents (M passages) from K sources` (singular for 1), the dry run's
+  `SOURCE/PATH` lines, `karazhan: purge cancelled; nothing was removed`, the three usage errors,
+  `--source` narrowing `--text`, the JSON `sources` list, `PurgedDocument` exported, the re-check under the
+  lock (`karazhan: the tower changed while waiting for the answer; nothing was purged, run it again`) and
+  the error when a reader blocks the scrub.
+- After the fixes (owner, 2026-12-17): gitleaks' global path allowlist is not applied, so every indexed
+  file is redacted; the singular note `karazhan: 1 backup in .karazhan/backups/ predates this purge and may
+  still hold the removed text`; a private-key block's first line after `BEGIN`, header or not, becomes the
+  marker; a closing quote or delimiter after a secret stays outside the marker.
+- After the phase review (owner, 2026-12-17): the private-key rule takes any text before `-----BEGIN` on its
+  line, and body lines with a short prefix (whitespace, `#`, `//`, `--`, `;`, `>`, `*`, a quote) and suffix
+  (`\n`, a closing quote, `+`, `,`); it still needs base64 body lines, is re-measured on the sign-off corpus
+  (every real key file found, no code that only quotes the headers), and stays overlay version 1.
+  The lesson from the click 8.2 prompt bug goes into `qa-and-ci.md`: a change that calls a dependency API
+  the code did not use before runs the suite at the lowest supported versions before review.
+- After the second phase review (owner, 2026-12-17): a renamed document is read again, so path-conditioned
+  rules see its new path (its passages keep their rows by content hash); the one-line private-key rule also
+  takes `\/` escapes, and `SECURITY.md` lists the shapes still missed. The command line's private purge
+  re-check and backups count stay private until Phase 10 decides their public shape; early Python 3.11
+  patch releases and the timing tests' limits go to the pull request's known limitations.
+- After the last review round (owner, 2026-12-17): the translator joins the nested lazy leads of five rules
+  and rewrites the two `curl` rules to break lines only at `\n` and start at the word; when a lone `\r`
+  breaks lines after the `curl` line and two headers are in reach, the first header's token is redacted
+  where gitleaks takes the second, a known limitation pinned by a test. `nuget-config-password` stays slow
+  on a crafted line (it runs on no v0.1 file type), a known limitation. Step 8 of
+  `workflows/adding-a-parser.md` (a path-conditioned rule starts to run when a parser adds its suffix)
+  stands, as does `karazhan: the source name is not valid UTF-8; choose another with --name`.
 
 ### Phase 6 — Attumen: lexical search
 

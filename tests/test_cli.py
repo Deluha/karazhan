@@ -30,7 +30,7 @@ from tests._towers import (
     writing,
 )
 
-COMMANDS = ["init", "status", "doctor", "export", "migrate"]
+COMMANDS = ["init", "status", "doctor", "export", "migrate", "purge"]
 SOURCE_COMMANDS = [["source", "add"], ["source", "list"], ["source", "remove"]]
 
 

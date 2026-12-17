@@ -66,6 +66,9 @@ def tables(layout: Layout) -> set[str]:
 MIGRATION_HASHES = {
     "0001_initial.sql": "c27b12861f4307d22181e9525cd6674b11eb37df971cf956fc47b18c78622b7a",
     "0002_document_title.sql": "f221fdab0e9d99d8a6583e79a7ddba52d6facb150138865d4dd63b02a4ac60bf",
+    "0003_redaction_version.sql": (
+        "6229ccbf92414c2a619640ffebb108c585d51883c3fd897b2c8ea1df190f4755"
+    ),
 }
 
 
@@ -466,23 +469,50 @@ def test_a_fixture_tower_migrates_to_the_current_schema(tmp_path: Path, fixture:
         assert connection.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
 
 
-def test_migrating_the_first_schema_gives_each_document_an_empty_title_and_utf8(
-    tmp_path: Path,
-) -> None:
+def test_migrating_the_first_schema_gives_each_document_its_defaults(tmp_path: Path) -> None:
     layout = create_layout(tmp_path, {})
     shutil.copyfile(FIXTURES / "schema-0001.db", layout.database)
 
     with closing(open_tower(layout)) as connection:
         result = migrate_tower(connection, layout)
 
-        assert (result.from_version, result.to_version) == (1, 2)
-        assert connection.execute("SELECT path, title, encoding FROM documents").fetchall() == [
-            ("a.md", "", "utf-8")
-        ]
+        assert (result.from_version, result.to_version) == (1, SCHEMA)
+        rows = connection.execute("SELECT path, title, encoding FROM documents").fetchall()
+        assert rows == [("a.md", "", "utf-8")]
         assert connection.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
 
 
-def test_a_document_is_stale_when_its_parser_or_chunker_is_not_the_current_one(
+def test_migrating_a_tower_built_before_redaction_leaves_its_documents_unredacted(
+    tmp_path: Path,
+) -> None:
+    layout = create_layout(tmp_path, {})
+    shutil.copyfile(FIXTURES / "schema-0002.db", layout.database)
+
+    with closing(open_tower(layout)) as connection:
+        result = migrate_tower(connection, layout)
+
+        assert (result.from_version, result.to_version) == (2, SCHEMA)
+        rows = connection.execute("SELECT path, title, redaction_version FROM documents")
+        assert rows.fetchall() == [("a.md", "A", "")]
+        assert connection.execute("SELECT text FROM passages").fetchall() == [("hello tower",)]
+        # Not the current version, so the next sync re-parses it.
+        assert _moroes.stale_documents(connection, {"markdown": 1}, 1, "gitleaks-8.30.1+1") == 1
+
+
+def test_a_fresh_tower_has_the_redaction_version_column_with_an_empty_default(
+    tmp_path: Path,
+) -> None:
+    layout = fresh_tower(tmp_path)
+    add_rows(layout)
+
+    with closing(open_tower(layout)) as connection:
+        columns = connection.execute("PRAGMA table_info(documents)").fetchall()
+        [column] = [c for c in columns if c[1] == "redaction_version"]
+        assert (column[2], column[3], column[4]) == ("TEXT", 1, "''")
+        assert connection.execute("SELECT redaction_version FROM documents").fetchall() == [("",)]
+
+
+def test_a_document_is_stale_when_its_parser_chunker_or_redaction_is_not_the_current_one(
     tmp_path: Path,
 ) -> None:
     layout = fresh_tower(tmp_path)
@@ -492,10 +522,11 @@ def test_a_document_is_stale_when_its_parser_or_chunker_is_not_the_current_one(
         raw.commit()
 
     with closing(open_tower(layout)) as connection:
-        assert _moroes.stale_documents(connection, {"markdown": 2}, 1) == 0
-        assert _moroes.stale_documents(connection, {"markdown": 3}, 1) == 1
-        assert _moroes.stale_documents(connection, {"markdown": 2}, 2) == 1
-        assert _moroes.stale_documents(connection, {"text": 2}, 1) == 1
+        assert _moroes.stale_documents(connection, {"markdown": 2}, 1, "") == 0
+        assert _moroes.stale_documents(connection, {"markdown": 3}, 1, "") == 1
+        assert _moroes.stale_documents(connection, {"markdown": 2}, 2, "") == 1
+        assert _moroes.stale_documents(connection, {"text": 2}, 1, "") == 1
+        assert _moroes.stale_documents(connection, {"markdown": 2}, 1, "new") == 1
 
 
 def meta(layout: Layout) -> dict[str, str]:
@@ -655,6 +686,29 @@ def test_auto_falls_back_to_a_rollback_journal_on_a_network_file_system(
     assert journal_mode(layout) == "delete"
 
 
+def test_every_connection_overwrites_what_it_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = fresh_tower(tmp_path)
+    add_rows(layout)
+    real_open = _moroes._open
+
+    def open_with_it_off(path: Path) -> sqlite3.Connection:
+        """As a SQLite built without ``SECURE_DELETE`` opens: some builds turn it on, some not."""
+        connection = real_open(path)
+        connection.execute("PRAGMA secure_delete = OFF")
+        return connection
+
+    monkeypatch.setattr(_moroes, "_open", open_with_it_off)
+
+    with closing(open_tower(layout)) as connection:
+        assert connection.execute("PRAGMA secure_delete").fetchone() == (1,)
+        connection.execute("UPDATE passages SET text = ?", ("a unique sentence to look for",))
+        connection.execute("DELETE FROM passages")
+
+    assert b"a unique sentence to look for" not in layout.database.read_bytes()
+
+
 def test_a_place_that_cannot_log_ahead_falls_back_on_auto_and_fails_on_wal(
     tmp_path: Path,
 ) -> None:
@@ -801,7 +855,7 @@ def test_the_counts_and_the_meta_are_read_from_the_tower(tmp_path: Path) -> None
 
     with closing(open_tower(layout)) as connection:
         assert _moroes.counts(connection) == (1, 1, 1)
-        assert _moroes.stale_documents(connection, {"markdown": 1}, 1) == 0
+        assert _moroes.stale_documents(connection, {"markdown": 1}, 1, "") == 0
         assert _moroes.read_meta(connection)["created_by"] == f"karazhan {__version__}"
         assert "ENABLE_FTS5" in _moroes.compile_options(connection)
         assert _moroes.current_journal_mode(connection) == "delete"

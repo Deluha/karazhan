@@ -6,7 +6,8 @@ For a new file type, a change to what a parser returns, or a change to how passa
 types the README lists, so show it to the owner. So are a new dependency (the v0.1 parsers use the standard
 library only) and any chunking default: the unit, the target, the cap and the overlap of `_chunker.py`.
 Changing a parser's output or the chunker makes the documents it built stale (`ROADMAP.md`, scope rule
-"Reproducible index"): `status` counts them and the next `sync` rebuilds them.
+"Reproducible index"): `status` counts them and the next `sync` rebuilds them. So does a change to the
+redaction ruleset or its overlay (`RULESET` in `_maiden.py`), which every document records.
 
 1. **Write the module.** `src/karazhan/_parsers/<name>.py`, a class with `name`, `version` (start at 1),
    `suffixes` (lower case, with the dot), `verbatim` and `parse(text, path)`, as the `Parser` protocol of
@@ -33,3 +34,4 @@ Changing a parser's output or the chunker makes the documents it built stale (`R
    embedding model of Phase 8 is chosen.
 7. **Move the docs.** The *File types* entry of `README.md` and an entry under "Unreleased" in
    `RELEASE_NOTES.md` that says what becomes stale.
+8. **Path rules.** A redaction rule with a `path` condition starts to run when a parser adds its suffix.

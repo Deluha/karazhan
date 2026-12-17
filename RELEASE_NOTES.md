@@ -41,14 +41,14 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - `karazhan sync [NAME ...] [--dry-run] [--verbose]`, with `--tower` and `--json`, and `Tower.sync` with
   `SyncReport`, `SourceSync` and `SkippedFile`: the Curator reads each source and keeps documents and
   passages up to date. Files are told apart by size and modification time, then by content hash, so an
-  unchanged file is not parsed again; a renamed file is re-pointed with its passages, a deleted one is
-  removed, and a passage that did not change keeps its row. Each document is written in its own
-  transaction, so an interrupted sync leaves a consistent tower and resumes. The ignore rules
-  (`.gitignore`, `.karazhanignore`, built-in exclusions) and the parsers (Markdown, plain text,
-  reStructuredText, HTML, Python docstrings and comments) apply, with a reported fallback for text that is
-  not UTF-8. A summary of added, changed, renamed, removed and skipped documents per source, and `--json`
-  with `schema_version`. A file that is too large, unreadable or binary is reported on standard error and
-  skipped, never fatal, and a document already indexed from it stays. A file or folder whose name is not
+  unchanged file is not parsed again; a renamed file keeps its document and is read again, so that a
+  redaction rule sees its new path; a deleted one is removed, and a passage that did not change keeps its
+  row. Each document is written in its own transaction, so an interrupted sync leaves a consistent tower and
+  resumes. The ignore rules (`.gitignore`, `.karazhanignore`, built-in exclusions) and the parsers (Markdown,
+  plain text, reStructuredText, HTML, Python docstrings and comments) apply, with a reported fallback for text
+  that is not UTF-8. A summary of added, changed, renamed, removed and skipped documents per source, and
+  `--json` with `schema_version`. A file that is too large, unreadable or binary is reported on standard error
+  and skipped, never fatal, and a document already indexed from it stays. A file or folder whose name is not
   valid UTF-8 is skipped the same way, and so is a folder that can be listed but not searched. A git
   source whose `.git` is gone is skipped as a whole, not read as the repository around it. A git source
   that git refuses for any other reason stops the sync with git's own message and exit code 1; the sources
@@ -85,9 +85,52 @@ while the version is 0.x, a minor release may break a public item, and the entry
   upgrades a tower made by an earlier build, after a backup. `status` now counts the documents built by
   an older parser or chunker as stale, and `meta.fingerprint` records the parsers' versions and the
   chunker's settings.
+- Maiden of Virtue, hygiene. Secret redaction at ingestion: before a document is parsed, text that matches
+  a credential pattern is replaced by `[REDACTED:<rule>]` (a private-key block keeps its `BEGIN` and `END`
+  lines; one in code, a comment or a string joined over lines is found too), so no passage, title or
+  heading path holds it, and the sync carries on with the file. The patterns are the default rules of
+  gitleaks v8.30.1 (MIT, vendored with its licence in the package, no new dependency, no download) with
+  Karazhan's own overlay, which is part of the tower's fingerprint. Only the secret is replaced and no
+  line is added or removed, so citations stay true. `karazhan sync` gains a `redacted` column; its
+  `--json` gains `redacted` and `redactions` (`path`, `rule`, `line`, never the secret) for each source
+  and `totals.redacted`; `--verbose` lists the documents with redactions on standard error.
+  `Tower.sync` returns them in `SourceSync.redacted`, `SourceSync.redactions` and `SyncReport.redacted`,
+  with the new `Redaction`. The translation of the rules keeps a hostile megabyte (one keyword repeated,
+  a line of `curl`, a run of carriage returns) to seconds in every rule but `nuget-config-password`, which
+  takes about 100 seconds on a crafted line of a megabyte and runs only on `nuget.config`, a file no v0.1
+  parser reads. It joins the two lazy runs that five rules open with and gives the two `curl` rules a line
+  break without the ambiguity. The `curl` rules find the same matches with `\n` and `\r\n` line endings;
+  with a lone `\r` after the `curl` line and two headers in reach, the first header's token is the one
+  redacted, where gitleaks takes the second.
+- `karazhan purge (--source NAME | --path GLOB [--source NAME] | --text TEXT) [--yes] [--dry-run]`, with
+  `--tower` and `--json`, and `Tower.purge` with `PurgeReport` and `PurgedDocument`: remove a source, the
+  documents whose path matches a glob, or every document with a passage that holds a text, and clear it
+  from the tower file as well as from query results. It asks first (standard error, default No) unless
+  `--yes` is given, and needs `--yes` when not run at a terminal. After a purge that removed something, a
+  note on standard error says when backups in `.karazhan/backups/` predate it; and for a path or text purge,
+  that the next sync indexes the files again unless they are ignored.
+- Schema 3 (`0003_redaction_version.sql`): `documents.redaction_version`; `karazhan migrate` upgrades a
+  tower made by an earlier build, after a backup.
+- A test that runs every command against a read-only source, and against sources whose write calls are
+  guarded, so that a write to, a move of or a deletion in a source fails it. Git is run with
+  `--no-optional-locks`.
+- The threat model in `SECURITY.md`, and "What Karazhan stores and what it never does" in `README.md`.
 
 ### Changed
 
 - The project is named Karazhan; it was planned as Project Karazhan.
+- Every connection to a tower sets `PRAGMA secure_delete = ON`: a deleted page is overwritten, so text
+  that was removed (a document that changed, a source removed) does not stay readable in the free pages of
+  the tower file.
+- A document redacted with another ruleset, or built before redaction existed, is stale (`status`
+  counts it), so the next `karazhan sync` reads every file again and redacts it. Backups made before that
+  keep the old text, and so do the pages that an earlier build freed, until a `karazhan purge` that
+  removes something rebuilds the file (`VACUUM`); a sync, or a purge that matches nothing, does not.
+
+### Security
+
+- Karazhan's threat model is in `SECURITY.md`: the tower is a plaintext copy of what was indexed, secret
+  redaction is best-effort pattern matching and not a security boundary, and `karazhan purge` does not
+  reach backups, exports or copies of the disk.
 
 [Unreleased]: https://github.com/Deluha/karazhan/commits/main

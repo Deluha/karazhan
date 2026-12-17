@@ -17,6 +17,8 @@ repos:
       - id: check-toml
       - id: check-yaml
       - id: end-of-file-fixer
+        # The vendored gitleaks ruleset stays byte-for-byte upstream; a test pins its hash.
+        exclude: ^src/karazhan/_redaction/
       - id: mixed-line-ending
         args: [--fix=lf]
       - id: trailing-whitespace

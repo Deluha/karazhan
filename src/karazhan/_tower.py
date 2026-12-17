@@ -26,6 +26,7 @@ from karazhan._errors import (
 PathLike = str | os.PathLike[str]
 
 DIRECTORY_NAME = ".karazhan"
+BACKUPS_NAME = "backups"
 TOWER_ENV = "KARAZHAN_TOWER"
 JOURNAL_MODE_ENV = "KARAZHAN_JOURNAL_MODE"
 JOURNAL_MODES = ("auto", "wal", "delete")
@@ -80,7 +81,7 @@ class Layout:
 
     @property
     def backups(self) -> Path:
-        return self.directory / "backups"
+        return self.directory / BACKUPS_NAME
 
     @property
     def gitignore(self) -> Path:
@@ -406,7 +407,8 @@ class SourceInfo:
 class SyncReport:
     """What ``sync`` did, source by source; ``to_dict()`` is its ``--json`` document.
 
-    The totals add up the sources; ``skipped`` counts files. A dry run reports what a sync would do.
+    The totals add up the sources; ``skipped`` counts files and ``redacted`` the secrets replaced. A
+    dry run reports what a sync would do.
     """
 
     dry_run: bool
@@ -437,6 +439,10 @@ class SyncReport:
         return sum(len(source.skipped) for source in self.sources)
 
     @property
+    def redacted(self) -> int:
+        return sum(source.redacted for source in self.sources)
+
+    @property
     def passages(self) -> int:
         return sum(source.passages for source in self.sources)
 
@@ -452,8 +458,40 @@ class SyncReport:
                 "removed": self.removed,
                 "unchanged": self.unchanged,
                 "skipped": self.skipped,
+                "redacted": self.redacted,
                 "passages": self.passages,
             },
+        }
+
+
+@dataclass(frozen=True)
+class PurgedDocument:
+    """A document a purge removed, or would remove: its source and its path in the source."""
+
+    source: str
+    path: str
+
+
+@dataclass(frozen=True)
+class PurgeReport:
+    """What ``purge`` removed, or with ``dry_run`` would remove; ``to_dict()`` is its ``--json``.
+
+    ``sources`` names the sources touched: the one purged whole, else those that had a document
+    removed. ``passages`` counts the passages of the documents.
+    """
+
+    dry_run: bool
+    sources: tuple[str, ...]
+    documents: tuple[PurgedDocument, ...]
+    passages: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "dry_run": self.dry_run,
+            "sources": list(self.sources),
+            "documents": [{"source": d.source, "path": d.path} for d in self.documents],
+            "passages": self.passages,
         }
 
 
@@ -473,6 +511,15 @@ def _source_info(row: _moroes.SourceRow) -> SourceInfo:
         synced_at=row.synced_at,
         revision=row.revision,
         revision_dirty=row.revision_dirty,
+    )
+
+
+def _purge_report(dry_run: bool, plan: _moroes.PurgePlan) -> PurgeReport:
+    return PurgeReport(
+        dry_run=dry_run,
+        sources=plan.sources,
+        documents=tuple(PurgedDocument(source, path) for source, path in plan.documents),
+        passages=plan.passages,
     )
 
 
@@ -703,6 +750,10 @@ class Tower:
             name = root.name if name is None else name
             if not name:
                 raise KarazhanError("a source needs a name; give one with --name")
+            if not is_utf8(name):
+                raise KarazhanError(
+                    "the source name is not valid UTF-8; choose another with --name"
+                )
             if kind == _sources.AUTO:
                 kind = _sources.detect_kind(root)
             elif kind not in _sources.SOURCES:
@@ -725,6 +776,75 @@ class Tower:
             _moroes.write_session(self._layout, connection, self._config.journal_mode),
         ):
             return _source_info(_moroes.remove_source(connection, name))
+
+    def purge(
+        self,
+        *,
+        source: str | None = None,
+        path: str | None = None,
+        text: str | None = None,
+        dry_run: bool = False,
+    ) -> PurgeReport:
+        """Remove what a selection finds from the tower, and clear it from the file itself.
+
+        ``source`` alone removes that source with everything it holds. ``path`` is a glob
+        (``fnmatch``, case-sensitive) on the document's path relative to its source, with ``/``
+        between folders; ``text`` is a literal, case-sensitive string, and every whole document
+        with a passage that contains it goes. Either may be narrowed to one ``source``; ``path``
+        and ``text`` do not combine, and one of the three is required (``ValueError`` otherwise).
+        An unknown source raises ``SourceNotFoundError`` before anything is written. With
+        ``dry_run`` the report says what would go and the tower is not written to. It never asks,
+        and it applies the selection as it stands when it runs: a dry run shows the current
+        selection, but a later call selects again, so documents added or changed in between are
+        included or left out. The files in the source stay, so a path or text purge does not
+        stick: the next sync indexes them again unless they are ignored.
+        """
+        return self._purge(source, path, text, dry_run=dry_run, confirmed=None)
+
+    def _backup_count(self) -> int:
+        """How many backups, written by a migration, the tower's backups folder holds."""
+        try:
+            return sum(1 for entry in self._layout.backups.iterdir() if entry.suffix == ".db")
+        except OSError:
+            # No folder, or none to read: a note on a purge that is done is not worth a failure.
+            return 0
+
+    def _purge(
+        self,
+        source: str | None,
+        path: str | None,
+        text: str | None,
+        *,
+        dry_run: bool,
+        confirmed: PurgeReport | None,
+    ) -> PurgeReport:
+        """``purge``, and for the command line that asks first: with the dry run it showed as
+        ``confirmed``, it removes nothing unless the selection, made again under the write lock,
+        is the same one, so the answer is for what goes and not for what was once there.
+        """
+        if source is None and path is None and text is None:
+            raise ValueError("purge needs a source, a path or a text")
+        if path is not None and text is not None:
+            raise ValueError("purge takes a path or a text, not both")
+        if path == "" or text == "":
+            raise ValueError("purge needs a path or a text that is not empty")
+        if text is not None and not is_utf8(text):
+            raise KarazhanError("the text to purge is not valid UTF-8")
+        with self._working("purge" if not dry_run else "read") as connection:
+            if dry_run:
+                return _purge_report(True, _moroes.purge_plan(connection, source, path, text))
+            expected = (
+                None
+                if confirmed is None
+                else _moroes.PurgePlan(
+                    confirmed.sources,
+                    tuple((d.source, d.path) for d in confirmed.documents),
+                    confirmed.passages,
+                )
+            )
+            with _moroes.write_session(self._layout, connection, self._config.journal_mode):
+                plan = _moroes.purge(connection, source, path, text, expected)
+            return _purge_report(False, plan)
 
     def sync(self, names: Sequence[str] | None = None, *, dry_run: bool = False) -> SyncReport:
         """Bring the index up to date with the sources: all of them, or the ones ``names`` give.

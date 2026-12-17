@@ -8,6 +8,7 @@ import logging
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -18,7 +19,9 @@ from karazhan import (
     ExportResult,
     KarazhanError,
     MigrateResult,
+    PurgeReport,
     SourceInfo,
+    SourceSync,
     Status,
     SyncReport,
     Tower,
@@ -28,7 +31,7 @@ from karazhan import (
 from karazhan._curator import progress
 from karazhan._errors import size_text
 from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
-from karazhan._tower import CreateResult, sources_to_dict
+from karazhan._tower import BACKUPS_NAME, DIRECTORY_NAME, CreateResult, sources_to_dict
 
 EXIT_FAILURE = 1
 EXIT_NEEDS_MIGRATION = 3
@@ -87,8 +90,17 @@ def _table(
     )
 
 
-def _documents(count: int) -> str:
-    return f"{count} document{'' if count == 1 else 's'}"
+def _count(count: int, word: str) -> str:
+    """``1 document``, ``2 documents``: the word is regular."""
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _backups_note(count: int) -> str:
+    """The note after a purge: backups made earlier may still hold what it removed."""
+    return (
+        f"karazhan: {_count(count, 'backup')} in {DIRECTORY_NAME}/{BACKUPS_NAME}/"
+        f" {'predates' if count == 1 else 'predate'} this purge and may still hold the removed text"
+    )
 
 
 def _sources_text(sources: list[SourceInfo]) -> str:
@@ -290,7 +302,7 @@ def source_remove(tower_path: Path | None, as_json: bool, name: str) -> None:
     _show(
         removed.to_dict(),
         as_json,
-        f"removed source {removed.name} ({_documents(removed.documents)})",
+        f"removed source {removed.name} ({_count(removed.documents, 'document')})",
     )
 
 
@@ -311,7 +323,14 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
         (
             s.name,
             *counts(
-                s.added, s.changed, s.renamed, s.removed, s.unchanged, len(s.skipped), s.passages
+                s.added,
+                s.changed,
+                s.renamed,
+                s.removed,
+                s.unchanged,
+                len(s.skipped),
+                s.redacted,
+                s.passages,
             ),
             _revision_text(s.revision, s.revision_dirty),
         )
@@ -327,6 +346,7 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
                 report.removed,
                 report.unchanged,
                 report.skipped,
+                report.redacted,
                 report.passages,
             ),
             "",
@@ -340,10 +360,11 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
         "removed",
         "unchanged",
         "skipped",
+        "redacted",
         "passages",
         "revision",
     )
-    text = _table(header, rows, right=frozenset(range(1, 8)))
+    text = _table(header, rows, right=frozenset(range(1, 9)))
     if verbose:
         text += "\n\n" + "\n".join(
             f"{s.name}: {s.ignored} ignored, {s.unsupported} unsupported,"
@@ -355,6 +376,19 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
     return text
 
 
+def _echo_redactions(source_report: SourceSync) -> None:
+    """One line on standard error for each document with secrets redacted: how many, which rules."""
+    by_path: dict[str, list[str]] = {}
+    for item in source_report.redactions:
+        by_path.setdefault(item.path, []).append(item.rule)
+    for path, rules in by_path.items():
+        where = f"{source_report.name}/{path}"
+        click.echo(
+            f"karazhan: redacted {len(rules)} in {where} ({', '.join(sorted(set(rules)))})",
+            err=True,
+        )
+
+
 @main.command(cls=_Command)
 @click.argument("names", nargs=-1, metavar="[NAME]...")
 @click.option("--dry-run", is_flag=True, help="Report what would change and write nothing.")
@@ -362,7 +396,7 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
     "--verbose",
     is_flag=True,
     help="Also count the ignored files, unsupported types, symbolic links, fallback encodings and"
-    " oversized passages of each source.",
+    " oversized passages of each source, and list the files with secrets redacted.",
 )
 def sync(
     tower_path: Path | None, as_json: bool, names: tuple[str, ...], dry_run: bool, verbose: bool
@@ -376,5 +410,113 @@ def sync(
             for file in source_report.skipped:
                 where = f"{source_report.name}/{file.path}" if file.path else source_report.name
                 click.echo(f"karazhan: skipped {where}: {file.detail}", err=True)
+            if verbose:
+                _echo_redactions(source_report)
         if dry_run:
             click.echo("karazhan: dry run: nothing was written", err=True)
+
+
+def _purge_text(report: PurgeReport, verb: str) -> str:
+    return (
+        f"{verb} {_count(len(report.documents), 'document')} ({_count(report.passages, 'passage')})"
+        f" from {_count(len(report.sources), 'source')}"
+    )
+
+
+def _input_is_terminal() -> bool:
+    return sys.stdin.isatty()
+
+
+def _confirm_purge(plan: PurgeReport) -> None:
+    """Ask on standard error, and raise unless the answer is y or yes: the default is no."""
+    if not _input_is_terminal():
+        raise KarazhanError("purge needs --yes when not run at a terminal")
+    where = (
+        f'source "{plan.sources[0]}"'
+        if len(plan.sources) == 1
+        else _count(len(plan.sources), "source")
+    )
+    documents = _count(len(plan.documents), "document")
+    question = (
+        f"karazhan: purge {documents} ({_count(plan.passages, 'passage')})"
+        f" from {where}? This cannot be undone. [y/N]"
+    )
+    # Not click.prompt: before click 8.4 it writes a space to standard output (it calls input(" ")).
+    click.echo(f"{question}: ", err=True, nl=False)
+    try:
+        answer = sys.stdin.readline()  # "" at the end of the input
+    except KeyboardInterrupt:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        raise KarazhanError("purge cancelled; nothing was removed")
+
+
+@main.command(cls=_Command)
+@click.option("--source", "source_name", metavar="NAME", help="Purge this source whole, or narrow.")
+@click.option(
+    "--path",
+    "glob",
+    metavar="GLOB",
+    help="Purge the documents whose path in the source matches this glob (case-sensitive; * also"
+    " matches /).",
+)
+@click.option(
+    "--text",
+    metavar="TEXT",
+    help="Purge every document with a passage that contains this exact text (case-sensitive).",
+)
+@click.option("--yes", is_flag=True, help="Do not ask first.")
+@click.option("--dry-run", is_flag=True, help="List what would be removed and write nothing.")
+def purge(
+    tower_path: Path | None,
+    as_json: bool,
+    source_name: str | None,
+    glob: str | None,
+    text: str | None,
+    yes: bool,
+    dry_run: bool,
+) -> None:
+    """Remove a source, documents by path or by text from the tower, and from the file itself.
+
+    Choose --source NAME alone, --path GLOB (with --source to narrow it) or --text TEXT (likewise).
+    The tower's file is compacted afterwards, so the removed text is not left in its free pages or
+    its write-ahead log. The files in the source stay: after a --path or --text purge the next sync
+    indexes them again unless they are ignored.
+    """
+    if source_name is None and glob is None and text is None:
+        raise click.UsageError("purge needs --source, --path or --text")
+    if glob is not None and text is not None:
+        raise click.UsageError("--path and --text cannot be used together")
+    if glob == "" or text == "":
+        raise click.UsageError("--path and --text must not be empty")
+    backups = 0
+    with Tower.open(tower_path) as tower:
+        plan = tower.purge(source=source_name, path=glob, text=text, dry_run=True)
+        if dry_run or not plan.sources:
+            report = plan if dry_run else replace(plan, dry_run=False)
+        else:
+            if not yes:
+                _confirm_purge(plan)
+            # Not the public purge: it removes only what the answer was for (see Tower._purge);
+            # with --yes nothing was asked, so there is no answer to hold the selection to.
+            report = tower._purge(
+                source_name, glob, text, dry_run=False, confirmed=None if yes else plan
+            )
+            backups = tower._backup_count() if report.documents else 0
+    if as_json:
+        _show(report.to_dict(), True, "")
+        return
+    if dry_run:
+        for document in report.documents:
+            click.echo(f"{document.source}/{document.path}")
+    click.echo(_purge_text(report, "would purge" if dry_run else "purged"))
+    if dry_run:
+        click.echo("karazhan: dry run: nothing was written", err=True)
+    elif report.documents and (glob is not None or text is not None):
+        click.echo(
+            "karazhan: the files are still in the source; the next sync indexes them again"
+            " unless they are ignored",
+            err=True,
+        )
+    if backups:
+        click.echo(_backups_note(backups), err=True)

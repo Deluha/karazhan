@@ -45,6 +45,8 @@ karazhan migrate           # bring a tower up to this version and its configurat
 karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
 karazhan source list       # the sources, with their document counts and when each was last synced
 karazhan source remove docs  # forget a source and its indexed text; the files are not touched
+karazhan purge --text "an old password" --dry-run  # which documents hold that text; nothing is written
+karazhan purge --source docs --yes  # remove a source and clear its text from the tower file, no question
 karazhan sync              # read the sources and bring the index up to date
 karazhan sync docs --dry-run  # what a sync would do, without writing anything
 ```
@@ -71,6 +73,45 @@ installed); `--kind auto`, the default, picks `git` at the top of a work tree an
 question; it never touches a file on disk. From Python: `Tower.add_source`, `Tower.sources` and
 `Tower.remove_source`, which return `SourceInfo`; an unknown name raises `SourceNotFoundError`.
 
+### Purging
+
+`karazhan purge` removes text from the tower and from the tower's file. It takes one selection:
+
+- `--source NAME` alone removes the source with everything it holds, as `source remove` does;
+- `--path GLOB` removes the documents whose path in their source (relative, with `/`) matches the glob,
+  by `fnmatch`, case-sensitively and with `*` also matching `/`; `--source NAME` narrows it to one source;
+- `--text TEXT` removes every whole document with a passage that contains exactly that text (a literal
+  string, case-sensitive, not a pattern; it must sit inside one passage); `--source NAME` narrows it too.
+
+`--path` and `--text` do not combine, and an empty one is refused (usage error, exit 2). An unknown source
+is an error (exit 1) before anything is written.
+
+Unless `--yes` is given, it counts what would go and asks on standard error, with the default No:
+`karazhan: purge 3 documents (12 passages) from source "docs"? This cannot be undone. [y/N]:` (for several
+sources, `from 2 sources`). Any answer but `y` or `yes` stops with exit 1 and removes nothing; without a
+terminal on standard input and without `--yes` it stops with `purge needs --yes when not run at a
+terminal`. A selection that finds nothing asks nothing and writes nothing. `--dry-run` lists the
+documents, one `SOURCE/PATH` per line, then `would purge N documents (M passages) from K sources`, asks
+nothing and writes nothing. A real purge prints `purged N documents (M passages) from K sources` and, for
+`--path` or `--text`, a note on standard error: the files are still in the source, so the next sync
+indexes them again unless they are ignored (a purge by path or text does not stick; add the file to a
+`.karazhanignore`). `--json` prints the report: `schema_version`, `dry_run`, `sources` (the names
+touched), `documents` (each `source` and `path`) and `passages`.
+
+The removed text does not only vanish from query results. The rows are deleted in one transaction, under
+the write lock, so the documents removed are the ones confirmed (if another command changed them while the
+question was open, nothing is removed and the command says so); SQLite then overwrites deleted pages
+(`secure_delete`), empties the write-ahead log (`wal_checkpoint(TRUNCATE)`) and rebuilds the file
+(`VACUUM`), so no free page or log frame keeps the text. If another process is reading the tower and holds
+the log, the purge says so and exits 1: the rows are gone, and the next command that writes finishes the
+job. It does not reach copies made earlier (`karazhan export` files and `.karazhan/backups/`) nor what the
+file system or a backup program keeps of blocks the tower file once held; when the backups folder holds
+backups, a purge that removed something says on standard error `karazhan: N backups in .karazhan/backups/
+predate this purge and may still hold the removed text` (`1 backup … predates`), and not with `--json`.
+From Python, `Tower.purge(*, source=None, path=None, text=None, dry_run=False)` returns a `PurgeReport`
+(its documents are `PurgedDocument`s), never asks, and raises `ValueError` for a selection that is
+missing, empty or both a path and a text.
+
 ### Syncing
 
 `karazhan sync [NAME ...] [--dry-run] [--verbose]` reads every source, or the ones named, in name order,
@@ -81,10 +122,11 @@ document, or counted as unsupported, as below.
   its current parser and chunker built, is not read. Otherwise it is read and hashed (SHA-256): the same
   hash means the document is unchanged and is not parsed again. A file modified within two seconds of the
   last sync is always read, as the clock may not tell a second edit apart. A document is parsed again when
-  its parser or the chunker has a new version, which `status` reports as stale.
+  its parser, the chunker or the redaction ruleset has a new version, which `status` reports as stale.
 - **Renames and deletions.** A new path whose content equals that of a path that left the source is the
-  same document, re-pointed with its passages kept; documents whose path is gone are removed. A file
-  that is skipped is never taken for gone: a document already indexed stays.
+  same document, moved to the new path and read again (so the redaction sees the new path), its passages
+  that did not change keeping their rows; documents whose path is gone are removed. A file that is skipped
+  is never taken for gone: a document already indexed stays.
 - **Passages.** A document is cut into passages along its headings (about 200 words, 300 at most, the
   heading that goes with a block counted; a fenced code block, table or list item is never cut), each
   with its heading path and 1-based line range. A passage of Markdown, plain text or reStructuredText is
@@ -97,6 +139,33 @@ document, or counted as unsupported, as below.
   minified onto one line.
   A passage whose heading path and text are unchanged keeps its row when the document changes, so
   anything that points at it keeps working.
+- **Secrets are redacted.** Before a document is parsed, text that matches a credential pattern is replaced
+  by `[REDACTED:<rule>]`, so the title, the passages and the heading paths never hold it, and the sync
+  carries on with the file. The patterns are the default rules of gitleaks v8.30.1 (MIT; the file and its
+  licence are in the package), read on first use. A rule that names a file type (the Terraform password
+  rule runs only on `.tf` and `.hcl`) runs only on a document whose path in its source matches, and an
+  allowlist of paths holds for that path; a renamed document is read again, so a rule sees its new path.
+  No such rule (`.tf` and `.hcl`, YAML, `.php`, `nuget.config`) runs in v0.1, because no v0.1 parser reads
+  those types. gitleaks' own list of whole files to skip
+  (lockfiles, images, `go.sum`) is not applied: every file Karazhan reads is redacted, which is the safe
+  side. Three changes are Karazhan's own. A private key is a `BEGIN … PRIVATE KEY` line (after any text on
+  its line, as in `KEY = """`), lines of base64 (the last may be short, and a PGP block ends with a
+  checksum line) and the matching `END` line, or the same key on one line with `\n` escapes (and `\/` for a
+  `/`), as in a JSON service account. A line may carry a prefix of whitespace, `#`, `//`, `--`, `;`, `>`,
+  `*` or a quote (up to four) and a suffix of a `\n` escape, a closing quote, `+` or `,`, so a key in code,
+  in a comment, in a blockquote or in a string joined over lines is found. Its `BEGIN` and `END` lines stay
+  with the text around them; the first line after `BEGIN` (a header, or else the first line of base64)
+  becomes the marker and the other lines are emptied, prefix and suffix with them, each keeping its line
+  ending. A bare code identifier on the right of an `=` that has a `_` or a `.` in it (`token =
+  self._token`) is never a generic secret; a word without them is judged like any other value. And what
+  closes a value (a quote, `;`, `)`) stays in the text. A value whose entropy only equals a rule's
+  threshold is not a secret, as in gitleaks. Only the secret is replaced, and no newline is added or
+  removed, so a passage's line range still points at the same lines of your file. This is pattern matching
+  and finds what the rules know: a secret in another shape is not found (`SECURITY.md` lists the
+  private-key shapes that are missed). The ruleset's version is in the tower's fingerprint, and a document
+  redacted with another one is stale, so a tower built before this existed re-reads every file at its next
+  sync; the pages that an earlier build freed keep the old text until a purge that removes something
+  rebuilds the file.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
@@ -127,7 +196,9 @@ document, or counted as unsupported, as below.
   say) is not skipped: the sync stops with git's own message, one line on standard error, and exit code 1;
   the sources before it in that sync keep what they synced and the ones after it are not synced. A folder
   inside a source that can be listed but not searched is skipped, and so is a file or folder whose name is
-  not valid UTF-8; a folder whose path is not valid UTF-8 cannot be added as a source.
+  not valid UTF-8; a folder whose path is not valid UTF-8 cannot be added as a source, and a source name
+  that is not valid UTF-8 is refused (`karazhan: the source name is not valid UTF-8; choose another with
+  --name`).
 - **What is left out.** A source honours `.gitignore` at every level of a directory (a git source uses
   git's tracked files instead) and a `.karazhanignore` file in the same syntax, at every level of both.
   Some things are never indexed, whatever an ignore file says and whatever the case of their names (`.ENV`
@@ -144,21 +215,26 @@ document, or counted as unsupported, as below.
 The summary has one row per source and a total:
 
 ```text
-source    added  changed  renamed  removed  unchanged  skipped  passages  revision
-docs         41        2        1        0        118        2      1204  -
-karazhan     63        0        0        3        210        0      2311  6651d2e (dirty)
-total       104        2        1        3        328        2      3515
+source    added  changed  renamed  removed  unchanged  skipped  redacted  passages  revision
+docs         41        2        1        0        118        2         1      1204  -
+karazhan     63        0        0        3        210        0         0      2311  6651d2e (dirty)
+total       104        2        1        3        328        2         1      3515
 ```
 
 `--dry-run` does the same work, reads the same files and reports what would change, passage counts
 included, but writes nothing: no document, no fingerprint, no stamp, and no lock is taken (the report
 says `dry_run`, and a line on standard error says `dry run: nothing was written`).
 
+`redacted` counts the secrets replaced in the documents this sync read: a file that is not read again
+adds nothing to it.
+
 `revision` is the commit a git source was read at, with `(dirty)` when tracked files differ from it, and
 `-` for a directory. `--verbose` adds, below the table, each source's counts of ignored files,
 unsupported files, symbolic links skipped, fallback encodings and oversized passages (a fence, table
 or list item, one line of Markdown, text or reStructuredText, or a heading, or a chain of headings,
-that leaves no room under the cap, which stays one passage). Each skipped file is one line on standard error,
+that leaves no room under the cap, which stays one passage), and, on standard error, one line for each
+document with redactions: `karazhan: redacted 2 in docs/setup.md (aws-access-token, generic-api-key)`,
+the number and the distinct rules. Each skipped file is one line on standard error,
 `karazhan: skipped docs/dump.md: <why>`, and the exit code stays 0. At a terminal a line on standard error
 shows the progress; piped, or with `--json`, there is none. With no sources `sync` says
 `no sources; add one with "karazhan source add PATH"`.
@@ -167,8 +243,10 @@ shows the progress; piped, or with `--json`, there is none. With no sources `syn
 `kind`, `revision`, `revision_dirty`, the counts `added`, `changed`, `renamed`, `removed` and
 `unchanged`, `skipped` (a list of `path`, `reason` and `detail`, the reason being `too_large`,
 `unreadable`, `binary` or `symlink_outside`), `ignored`, `unsupported`, `fallback_encoding` (a list of
-paths), `oversized_passages` and `passages`. From Python: `Tower.sync(names=None, *, dry_run=False)`
-returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s; an unknown name raises
+paths), `oversized_passages`, `redacted`, `redactions` (a list of `path`, `rule` and `line`, never the
+secret) and `passages`; `totals` has `redacted` too. From Python: `Tower.sync(names=None, *, dry_run=False)`
+returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s and whose `redacted` and
+`redactions` (`Redaction`s, each with `path`, `rule` and `line`) say what was replaced; an unknown name raises
 `SourceNotFoundError` before anything is written.
 
 ### Where a tower lives
@@ -184,7 +262,7 @@ with `karazhan export`, not with `cp`.
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
-A command that writes (`init`, `migrate`, `source add`, `source remove`, `sync`) holds a lock on
+A command that writes (`init`, `migrate`, `source add`, `source remove`, `purge`, `sync`) holds a lock on
 `.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export` and
 `sync --dry-run` only read and take no lock; `export` copies one consistent snapshot, even while
 another command writes.
@@ -218,6 +296,18 @@ an error. A value that is not accepted is an error that names the key and the fi
 `auto` starts a tower in write-ahead logging and moves it to a rollback journal on a detected network
 drive; it does not move it back, so set `journal_mode = "wal"` and run `karazhan migrate` for that. `wal`
 and `delete` set the mode by hand.
+
+### What Karazhan stores and what it never does
+
+A tower is a plaintext copy of what you indexed: the text of the passages, the titles and headings, and
+the paths of the files, in one SQLite file that is not encrypted. Whoever can read the file, a copy of it
+(`export`, the backups in `.karazhan/backups/`) or its disk can read that text, so keep it where you would
+keep the files. Secrets are replaced before they are stored (see *Syncing*), by pattern matching that
+misses what its rules do not know: it is not a security boundary. `karazhan purge` removes text from the
+tower and from its file, not from the copies made earlier. Karazhan never writes to, moves or deletes a
+file in a source, and it makes no network call unless you switch a remote source or a model download on.
+[`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) has the threat model, with what
+redaction misses and what a purge does not reach.
 
 ### Exit codes
 
@@ -262,7 +352,7 @@ release may break a public item, with a release-notes entry. Machine-readable ou
 | [`AGENTS.md`](https://github.com/Deluha/karazhan/blob/main/AGENTS.md) | Coding agents: the contract they follow here; `CLAUDE.md` imports it for Claude Code, and `.claude/` holds the detail |
 | [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md) | What is planned, phase by phase, with the owner's decisions |
 | [`RELEASE_NOTES.md`](https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md) | What changed in each release |
-| [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | How to report a vulnerability, and the supported versions |
+| [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | The threat model, how to report a vulnerability, and the supported versions |
 | [`CODE_OF_CONDUCT.md`](https://github.com/Deluha/karazhan/blob/main/CODE_OF_CONDUCT.md) | How we treat each other |
 
 ## License

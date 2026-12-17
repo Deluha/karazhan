@@ -40,6 +40,9 @@ false`; no `pull_request_target`; a downloaded tool pinned and checksum-verified
   and why the standard library or a present dependency does not do.
 - Run-time dependencies take a lower bound only (`click>=8.2`) in `pyproject.toml`; `ci-tests-lowest`
   proves the bound. Development tools live in dependency groups, never in a published extra.
+- When a change calls a dependency API the code did not use before, run the suite at the lowest supported
+  versions (`uv sync --resolution lowest-direct`, then `uv run --no-sync pytest -q`) before review, and use
+  no API that the lowest version deprecates or lacks.
 - `uv.lock` pins the development environment; change it with `uv lock`, never by hand, and commit it with
   the `pyproject.toml` change.
 - Embeddings and the MCP server are optional extras (Phases 8 and 10); the core stays small.
