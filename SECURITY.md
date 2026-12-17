@@ -64,6 +64,9 @@ not a security boundary. Do not rely on it to make a document safe to share.
   the rule reads.
 - A value written without quotes after `=` that looks like a code identifier, one with a `_` or a `.` in it
   (`token = self._token`), is never taken for a secret, so a real secret of that shape is missed.
+- A `curl` command with a header (`-H`, `--header`) that a lone carriage return (`\r`, not `\r\n`)
+  separates from the `curl` line, with two headers in reach, has the first header's token redacted and
+  the second's left: gitleaks takes the second. Line endings of `\n` and `\r\n` behave as gitleaks does.
 - A rule that names a file type runs only on files of that type, so the same text in another type is not
   checked by it.
 - File names and paths are stored as they are. Only the text of a document is redacted.

@@ -943,8 +943,9 @@ def test_a_rule_with_two_runs_before_its_group_starts_as_far_back_as_both_allow(
 
 
 # Two rewrites of the translator keep gitleaks' patterns from backtracking for minutes on a text of
-# a megabyte (RE2 has no such cost, Python does). They must not change a match, so each rewritten
-# rule is compared with the same pattern translated without them.
+# a megabyte (RE2 has no such cost, Python does). They must not change a match (but for a lone
+# carriage return in the curl rules, pinned below), so each rewritten rule is compared with the same
+# pattern translated without them.
 RAW_REGEXES = {
     table["id"]: table["regex"]
     for table in tomllib.loads((VENDORED / "gitleaks.toml").read_text(encoding="utf-8"))["rules"]
@@ -1065,11 +1066,12 @@ CURL_PIECES = st.sampled_from(
     [
         "curl", " curl ", "curl -u ", " -u ", "--user=", " -H ", "--header ", "-H", "user:pass12",
         '"user:pass12"', '"Authorization: Bearer abcdef12345"', '"X-Api-Key: abcdef12345"',
-        "\r", "\n", "\r\n", "\n\n", "\n\r", " ", "x", "a b c",
+        "\n", "\r\n", "\n\n", " ", "x", "a b c",
     ]
 )  # fmt: skip
 
 
+# No piece holds a lone ``\r``: with one the rewritten lead takes another header (next test).
 @settings(max_examples=400, deadline=None)
 @given(parts=st.lists(CURL_PIECES, max_size=22))
 def test_a_curl_rule_with_its_line_breaks_split_finds_what_the_original_found(
@@ -1084,6 +1086,27 @@ def test_a_curl_rule_with_its_line_breaks_split_finds_what_the_original_found(
         original = spans(ORIGINAL[rule_id].finditer(text))
         assert spans(REWRITTEN[rule_id].pattern.finditer(text)) == original, rule_id
         assert spans(_maiden._matches(REWRITTEN[rule_id], text)) == original, rule_id
+
+
+def test_a_lone_cr_in_a_curl_command_redacts_the_first_header_not_the_second() -> None:
+    first = "Xq7m" + "Zp2Lk9"  # built here so that no secret-like string is committed
+    second = "Wr4t" + "Yu8Io1"
+    header = '-H "Authorization: Bearer {}"'
+    rule = REWRITTEN["curl-auth-header"]
+
+    def text(end: str) -> str:
+        return f"curl x\ny{end}{header.format(first)}{end}{header.format(second)}\n"
+
+    for end in ("\n", "\r\n"):  # the same match, the second header's token
+        [original] = ORIGINAL[rule.id].finditer(text(end))
+        assert second in original.groups()
+        assert spans(_maiden._matches(rule, text(end))) == spans([original])
+
+    [original] = ORIGINAL[rule.id].finditer(text("\r"))
+    assert second in original.groups()
+    redacted, findings = redact(text("\r"), "a.md")
+    assert redacted == text("\r").replace(first, "[REDACTED:curl-auth-header]")
+    assert findings == [Finding("curl-auth-header", 2)]
 
 
 @pytest.mark.parametrize("rule_id", SPLIT)

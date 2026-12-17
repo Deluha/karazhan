@@ -95,8 +95,10 @@ LEADS = (
 # How the two curl rules open: the word, then the rest of its line and up to five lines after it
 # (``.`` is every character but ``\n``, and a line break is one to two of ``\r`` and ``\n``). The
 # ``\r`` that both ``.`` and a break take makes a run of them backtrack in time of a high power, so
-# ``_split_lines`` writes the same lead with a break of ``\n`` only. A start that fails then rules
-# out every later start on its line (``_matches``).
+# ``_split_lines`` writes the lead with a break of ``\n`` only, which finds the same matches with
+# ``\n`` and ``\r\n`` line endings; with a lone ``\r`` after the ``curl`` line and two headers in
+# reach it takes the first header's token where gitleaks takes the second. A start that fails then
+# rules out every later start on its line (``_matches``).
 LINE_SPAN = re.compile(r"\(\?:\.\*(\??)\|\.\*\1\(\?:\[\\r\\n\]\{1,2\}\.\*\1\)\{1,5\}\)")
 
 
@@ -217,8 +219,11 @@ def _split_lines(pattern: str) -> str:
 
     The same places are reached. A break that holds a ``\\r`` is the ``\\r`` read by ``.*`` and then
     a break of ``\\n`` (``\\r`` alone is no break, ``.*`` takes it), and a break of ``\\n\\n`` is
-    one of the five in both. The places are tried in the same order, the line itself first, so the
-    match is the same; ``test_maiden.py`` compares them on generated text.
+    one of the five in both. With ``\\n`` and ``\\r\\n`` line endings the places are tried in the
+    same order, so the same matches are found; ``test_maiden.py`` compares them on generated text.
+    With a lone ``\\r`` they are not: the original also takes it as a break, and its greedy count of
+    breaks prefers the most, so with it after the ``curl`` line and two headers in reach the
+    original (and gitleaks) redacts the second header's token and this lead the first's.
     """
     return LINE_SPAN.sub(lambda found: _line_span(found[1]), pattern)
 
