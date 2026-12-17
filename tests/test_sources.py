@@ -181,7 +181,7 @@ def test_a_folder_whose_path_is_not_utf8_is_refused_as_a_source(
     make_undecodable(tmp_path, b"bad\xff", directory=True)
 
     with pytest.raises(KarazhanError) as caught:
-        tower.add_source(os.fsdecode(os.fsencode(tmp_path) + os.fsencode(os.sep) + b"bad\xff"))
+        tower.add_source(f"{tmp_path}{os.sep}bad\udcff")
 
     assert str(caught.value) == (
         f"{tmp_path.resolve()}{os.sep}bad\\udcff is not a valid UTF-8 path;"
@@ -268,7 +268,7 @@ def test_removing_an_unknown_source_names_the_remedy(tower: Tower, tmp_path: Pat
     assert len(tower.sources()) == 1
 
 
-BAD_NAME = os.fsdecode(b"bad\xff")  # what the command line gives for the bytes of a bad name
+BAD_NAME = "bad\udcff"  # what the command line gives for the bytes of a bad name
 
 
 @pytest.mark.parametrize(
@@ -474,7 +474,7 @@ def test_a_name_that_is_not_utf8_is_skipped_once_and_never_walked(tmp_path: Path
     write_files(tmp_path, {"ok.md": ""})
     make_undecodable(tmp_path, b"bad\xff.md")
     make_undecodable(tmp_path, b"dir\xff", directory=True)
-    make_undecodable(tmp_path / os.fsdecode(b"dir\xff"), b"inner.md")
+    make_undecodable(tmp_path / "dir\udcff", b"inner.md")
 
     scan = DirectorySource(tmp_path, {}).scan(IgnoreRules())
 

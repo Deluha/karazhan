@@ -143,9 +143,10 @@ document, or counted as unsupported, as below.
   by `[REDACTED:<rule>]`, so the title, the passages and the heading paths never hold it, and the sync
   carries on with the file. The patterns are the default rules of gitleaks v8.30.1 (MIT; the file and its
   licence are in the package), read on first use. A rule that names a file type (the Terraform password
-  rule runs only on `.tf` and `.hcl`, which no v0.1 parser reads, so it does not run yet) runs only on a
-  document whose path in its source matches, and an allowlist of paths holds for that path; a renamed
-  document is read again, so a rule sees its new path. gitleaks' own list of whole files to skip
+  rule runs only on `.tf` and `.hcl`) runs only on a document whose path in its source matches, and an
+  allowlist of paths holds for that path; a renamed document is read again, so a rule sees its new path.
+  No such rule (`.tf` and `.hcl`, YAML, `.php`, `nuget.config`) runs in v0.1, because no v0.1 parser reads
+  those types. gitleaks' own list of whole files to skip
   (lockfiles, images, `go.sum`) is not applied: every file Karazhan reads is redacted, which is the safe
   side. Three changes are Karazhan's own. A private key is a `BEGIN … PRIVATE KEY` line (after any text on
   its line, as in `KEY = """`), lines of base64 (the last may be short, and a PGP block ends with a
@@ -195,7 +196,9 @@ document, or counted as unsupported, as below.
   say) is not skipped: the sync stops with git's own message, one line on standard error, and exit code 1;
   the sources before it in that sync keep what they synced and the ones after it are not synced. A folder
   inside a source that can be listed but not searched is skipped, and so is a file or folder whose name is
-  not valid UTF-8; a folder whose path is not valid UTF-8 cannot be added as a source.
+  not valid UTF-8; a folder whose path is not valid UTF-8 cannot be added as a source, and a source name
+  that is not valid UTF-8 is refused (`karazhan: the source name is not valid UTF-8; choose another with
+  --name`).
 - **What is left out.** A source honours `.gitignore` at every level of a directory (a git source uses
   git's tracked files instead) and a `.karazhanignore` file in the same syntax, at every level of both.
   Some things are never indexed, whatever an ignore file says and whatever the case of their names (`.ENV`

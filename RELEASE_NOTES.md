@@ -43,12 +43,12 @@ while the version is 0.x, a minor release may break a public item, and the entry
   passages up to date. Files are told apart by size and modification time, then by content hash, so an
   unchanged file is not parsed again; a renamed file keeps its document and is read again, so that a
   redaction rule sees its new path; a deleted one is removed, and a passage that did not change keeps its
-  row. Each document is written in its own transaction, so an interrupted sync leaves a consistent tower and resumes. The ignore rules
-  (`.gitignore`, `.karazhanignore`, built-in exclusions) and the parsers (Markdown, plain text,
-  reStructuredText, HTML, Python docstrings and comments) apply, with a reported fallback for text that is
-  not UTF-8. A summary of added, changed, renamed, removed and skipped documents per source, and `--json`
-  with `schema_version`. A file that is too large, unreadable or binary is reported on standard error and
-  skipped, never fatal, and a document already indexed from it stays. A file or folder whose name is not
+  row. Each document is written in its own transaction, so an interrupted sync leaves a consistent tower and
+  resumes. The ignore rules (`.gitignore`, `.karazhanignore`, built-in exclusions) and the parsers (Markdown,
+  plain text, reStructuredText, HTML, Python docstrings and comments) apply, with a reported fallback for text
+  that is not UTF-8. A summary of added, changed, renamed, removed and skipped documents per source, and
+  `--json` with `schema_version`. A file that is too large, unreadable or binary is reported on standard error
+  and skipped, never fatal, and a document already indexed from it stays. A file or folder whose name is not
   valid UTF-8 is skipped the same way, and so is a folder that can be listed but not searched. A git
   source whose `.git` is gone is skipped as a whole, not read as the repository around it. A git source
   that git refuses for any other reason stops the sync with git's own message and exit code 1; the sources

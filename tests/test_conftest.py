@@ -1,5 +1,6 @@
 """tests/conftest.py: what every test runs inside."""
 
+import ast
 import os
 import subprocess
 import sys
@@ -41,3 +42,24 @@ def test_git_tests_leave_the_callers_repository_alone(tmp_path: Path) -> None:
 
     assert completed.returncode == 0, completed.stdout
     assert git(decoy, "for-each-ref") == before
+
+
+def test_no_test_decodes_undecodable_bytes_outside_the_helper() -> None:
+    """``os.fsdecode(b"\\xff")`` raises on Windows, at import when it sits at module level.
+
+    Write the name as a str with a lone surrogate (``"bad\\udcff"``); ``make_undecodable`` makes it.
+    """
+    offenders = []
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        if path.name == "_towers.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "os.fsdecode"):
+                continue
+            for part in ast.walk(node):
+                if isinstance(part, ast.Constant) and isinstance(part.value, bytes):
+                    try:
+                        part.value.decode("utf-8")
+                    except UnicodeDecodeError:
+                        offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == []

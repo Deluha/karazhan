@@ -57,10 +57,11 @@ not a security boundary. Do not rely on it to make a document safe to share.
   base64 is not base64 (a note, a blank line), when it is split over lines in another way, or when it is
   base64 encoded again (the `BEGIN` line is then not in the text). The same key on one line, with its
   newlines written `\n`, is found too, and a `/` written `\/` (as PHP's `json_encode` does) in it.
-- Shapes of a private key that are still missed: JSON escaped twice (the newlines as `\\n`), a key split
-  by HTML `<br>`, a Rust string with `\n\` line continuations, a prefix before a body line that is not in
-  the set above, and a key that is encoded (base64, URL-encoding, hex): none has a `BEGIN` line and body
-  lines that the rule reads.
+- Shapes of a private key that are still missed: JSON escaped twice (the newlines as `\\n`), a character
+  written as a Unicode escape such as `\u002B` for `+` (.NET `System.Text.Json` does), a key split by HTML
+  `<br>`, a Rust string with `\n\` line continuations, a prefix before a body line that is not in the set
+  above, and a key that is encoded (base64, URL-encoding, hex): none has a `BEGIN` line and body lines that
+  the rule reads.
 - A value written without quotes after `=` that looks like a code identifier, one with a `_` or a `.` in it
   (`token = self._token`), is never taken for a secret, so a real secret of that shape is missed.
 - A rule that names a file type runs only on files of that type, so the same text in another type is not
