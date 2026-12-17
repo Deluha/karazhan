@@ -29,6 +29,7 @@ from karazhan._errors import (
     TowerNeedsMigrationError,
     TowerTooNewError,
     UnsupportedSQLiteError,
+    is_utf8,
     reason,
 )
 
@@ -603,6 +604,10 @@ SOURCE_SELECT = (
 
 
 def _source_rows(connection: sqlite3.Connection, where: str, *values: str) -> list[SourceRow]:
+    # A name that is not UTF-8 (a lone surrogate from the command line) cannot be bound, and no
+    # source holds one: the one place every lookup by name or location passes.
+    if not all(is_utf8(value) for value in values):
+        return []
     rows = connection.execute(f"{SOURCE_SELECT} {where} ORDER BY s.name", values)
     return [
         SourceRow(
@@ -957,13 +962,13 @@ def rewrite_document(
 
 
 def restat_document(
-    connection: sqlite3.Connection, document_id: int, path: str, size: int, modified_ns: int
+    connection: sqlite3.Connection, document_id: int, size: int, modified_ns: int
 ) -> None:
-    """Record a new path or stat data for a document whose content is the one stored."""
+    """Record new stat data for a document whose content is the one stored."""
     with _transaction(connection):
         connection.execute(
-            "UPDATE documents SET path = ?, size = ?, modified_ns = ?, synced_at = ? WHERE id = ?",
-            (path, size, modified_ns, _utc_now(ISO_TIME), document_id),
+            "UPDATE documents SET size = ?, modified_ns = ?, synced_at = ? WHERE id = ?",
+            (size, modified_ns, _utc_now(ISO_TIME), document_id),
         )
 
 

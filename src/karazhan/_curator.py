@@ -254,13 +254,17 @@ class _Sync:
         if document is None and gone.get(content_hash):
             # The same content under a path that left the source: the document moved.
             document, renamed = gone[content_hash].popleft(), True
-        if document and document.content_hash == content_hash and _is_current(document, parser):
+        # A renamed document is read again: a redaction rule may depend on the path, and the new
+        # path is not the one the text was redacted under. Its passages keep their rows by content.
+        if (
+            document
+            and not renamed
+            and document.content_hash == content_hash
+            and _is_current(document, parser)
+        ):
             if not self.dry_run:
-                _moroes.restat_document(
-                    self.connection, document.id, file.path, file.size, file.modified_ns
-                )
-            self.tally.renamed += renamed
-            self.tally.unchanged += not renamed
+                _moroes.restat_document(self.connection, document.id, file.size, file.modified_ns)
+            self.tally.unchanged += 1
             self._note_encoding(file.path, document.encoding)
             return
         self._parse(file, parser, data, content_hash, document, renamed)

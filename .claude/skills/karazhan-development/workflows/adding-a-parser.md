@@ -34,3 +34,4 @@ redaction ruleset or its overlay (`RULESET` in `_maiden.py`), which every docume
    embedding model of Phase 8 is chosen.
 7. **Move the docs.** The *File types* entry of `README.md` and an entry under "Unreleased" in
    `RELEASE_NOTES.md` that says what becomes stale.
+8. **Path rules.** A redaction rule with a `path` condition starts to run when a parser adds its suffix.

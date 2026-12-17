@@ -24,12 +24,13 @@ from karazhan import (
     TowerNeedsMigrationError,
     _chunker,
     _curator,
+    _maiden,
     _moroes,
     _sources,
 )
 from karazhan._cli import main
 from karazhan._curator import Redaction
-from karazhan._parsers import PARSERS
+from karazhan._parsers import PARSERS, decode
 from karazhan._parsers.markdown import MarkdownParser
 from karazhan._sources import SourceFile
 from karazhan._tower import Layout
@@ -279,19 +280,87 @@ def test_a_renamed_file_keeps_its_document_and_its_passages(tower: Tower, tmp_pa
     assert ids(passage_rows(tower, "moved/b.md")) == ids(before)
 
 
-def test_a_renamed_file_is_not_parsed_again(
+def test_a_renamed_file_is_read_again_and_its_passages_keep_their_rows(
     tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = add_source(tower, tmp_path)
     tower.sync()
+    before = passage_rows(tower)
     (root / "a.md").rename(root / "b.md")
+    decoded = []
+    real = decode
 
-    def forbidden(*_arguments: object, **_keywords: object) -> object:
-        raise AssertionError("the file was parsed again")
+    def spy(data: bytes) -> tuple[str, str]:
+        decoded.append(data)
+        return real(data)
 
-    monkeypatch.setattr(_curator, "decode", forbidden)
+    monkeypatch.setattr(_curator, "decode", spy)
 
-    assert counts(only(tower.sync())) == (0, 0, 1, 0, 0)
+    report = only(tower.sync())
+
+    assert counts(report) == (0, 0, 1, 0, 0)
+    assert len(decoded) == 1
+    assert report.passages == len(before)
+    after = passage_rows(tower)
+    assert ids(after) == ids(before)
+    assert [row[2:] for row in after] == [row[2:] for row in before]
+    assert {row[1] for row in after} == {"b.md"}
+
+
+def moved_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ruleset of one rule that runs only on a path under ``moved/``."""
+    rule = _maiden._rule(
+        {"id": "moved-rule", "regex": r"marker-\w+", "keywords": ["marker"], "path": r"^moved/"}
+    )
+    ruleset = _maiden._Ruleset((rule,), frozenset({"marker"}), ())
+    monkeypatch.setattr(_maiden, "_ruleset", lambda: ruleset)
+
+
+def test_a_renamed_file_is_redacted_under_its_new_path(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved_rule(monkeypatch)
+    text = SECTIONS.replace("beta text", "marker-beta1 beta text")
+    root = add_source(tower, tmp_path, files={"a.md": text})
+    tower.sync()
+    before = passage_rows(tower)
+    assert "marker-beta1" in str(before[1][5])  # under a.md the rule does not run
+    (root / "moved").mkdir()
+    (root / "a.md").rename(root / "moved" / "a.md")
+
+    dry = only(tower.sync(dry_run=True))
+    report = only(tower.sync())
+
+    assert (dry.renamed, dry.redacted) == (1, 1)
+    assert counts(report) == (0, 0, 1, 0, 0)
+    assert report.redactions == (Redaction("moved/a.md", "moved-rule", 7),)
+    after = passage_rows(tower)
+    assert [row[5] for row in after] == [
+        "## Alpha\n\nalpha text",
+        "## Beta\n\n[REDACTED:moved-rule] beta text",
+        "## Gamma\n\ngamma text",
+    ]
+    # The two passages the rule did not touch keep their rows; the one it changed gets a new one.
+    assert [row[0] for row in after[::2]] == [row[0] for row in before[::2]]
+    assert after[1][0] != before[1][0]
+    assert rows(tower, "SELECT path FROM documents") == [("moved/a.md",)]
+    assert report.passages == 3
+
+
+def test_a_file_that_moves_within_the_same_rules_is_not_redacted_differently(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved_rule(monkeypatch)
+    text = SECTIONS.replace("beta text", "marker-beta1 beta text")
+    root = add_source(tower, tmp_path, files={"moved/a.md": text})
+    tower.sync()
+    before = passage_rows(tower)
+    (root / "moved" / "a.md").rename(root / "moved" / "b.md")
+
+    report = only(tower.sync())
+
+    assert (report.renamed, report.redacted) == (1, 1)
+    assert ids(passage_rows(tower)) == ids(before)
 
 
 def test_a_file_renamed_and_edited_is_an_addition_and_a_removal(

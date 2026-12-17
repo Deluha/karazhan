@@ -750,6 +750,10 @@ class Tower:
             name = root.name if name is None else name
             if not name:
                 raise KarazhanError("a source needs a name; give one with --name")
+            if not is_utf8(name):
+                raise KarazhanError(
+                    "the source name is not valid UTF-8; choose another with --name"
+                )
             if kind == _sources.AUTO:
                 kind = _sources.detect_kind(root)
             elif kind not in _sources.SOURCES:

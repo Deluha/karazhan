@@ -5,15 +5,17 @@ import re
 import sqlite3  # noqa: TID251 - plants documents and passages, which only a sync will write
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
 from karazhan import KarazhanError, SourceInfo, SourceNotFoundError, Tower, _sources
+from karazhan._cli import main
 from karazhan._ignore import IgnoreRules
 from karazhan._sources import (
     AUTO,
@@ -264,6 +266,75 @@ def test_removing_an_unknown_source_names_the_remedy(tower: Tower, tmp_path: Pat
         tower.remove_source("nope")
     assert isinstance(SourceNotFoundError("x"), KarazhanError)
     assert len(tower.sources()) == 1
+
+
+BAD_NAME = os.fsdecode(b"bad\xff")  # what the command line gives for the bytes of a bad name
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda tower: tower.remove_source(BAD_NAME),
+        lambda tower: tower.sync([BAD_NAME]),
+        lambda tower: tower.sync(["docs", BAD_NAME], dry_run=True),
+        lambda tower: tower.purge(source=BAD_NAME),
+        lambda tower: tower.purge(source=BAD_NAME, dry_run=True),
+        lambda tower: tower.purge(source=BAD_NAME, path="*.md"),
+        lambda tower: tower.purge(source=BAD_NAME, text="x", dry_run=True),
+    ],
+)
+def test_a_source_name_that_is_not_utf8_is_an_unknown_source_not_a_crash(
+    tower: Tower, tmp_path: Path, call: Callable[[Tower], object]
+) -> None:
+    tower.add_source(folder(tmp_path, "docs"))
+
+    with pytest.raises(SourceNotFoundError, match=r"no source named 'bad\\udcff'; .*source list"):
+        call(tower)
+    assert [source.name for source in tower.sources()] == ["docs"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["source", "remove", BAD_NAME],
+        ["sync", BAD_NAME],
+        ["sync", "--dry-run", BAD_NAME],
+        ["purge", "--source", BAD_NAME, "--dry-run"],
+        ["purge", "--source", BAD_NAME, "--yes"],
+        ["purge", "--source", BAD_NAME, "--path", "*.md", "--dry-run"],
+        ["purge", "--source", BAD_NAME, "--text", "x", "--yes", "--json"],
+    ],
+)
+def test_the_command_line_says_so_in_one_line_for_a_name_that_is_not_utf8(
+    tower: Tower, tmp_path: Path, arguments: list[str]
+) -> None:
+    tower.add_source(folder(tmp_path, "docs"))
+
+    result = CliRunner().invoke(main, [*arguments, "--tower", str(tmp_path / "tower")])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr == (
+        "karazhan: no source named 'bad\\udcff'; \"karazhan source list\" shows the sources\n"
+    )
+
+
+def test_a_source_cannot_be_named_with_bytes_that_are_not_utf8(
+    tower: Tower, tmp_path: Path
+) -> None:
+    docs = folder(tmp_path, "docs")
+
+    with pytest.raises(KarazhanError, match="the source name is not valid UTF-8; choose another"):
+        tower.add_source(docs, name=BAD_NAME)
+    result = CliRunner().invoke(
+        main, ["source", "add", str(docs), "--name", BAD_NAME, "--tower", str(tmp_path / "tower")]
+    )
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "karazhan: the source name is not valid UTF-8; choose another with --name\n"
+    )
+    assert tower.sources() == []
 
 
 def test_a_removed_name_and_location_can_be_registered_again(tower: Tower, tmp_path: Path) -> None:
