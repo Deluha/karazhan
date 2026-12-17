@@ -22,6 +22,7 @@ from karazhan import __version__, _moroes
 from karazhan._errors import (
     ForeignFileError,
     KarazhanError,
+    SourceNotFoundError,
     TowerBusyError,
     TowerExistsError,
     TowerNeedsMigrationError,
@@ -908,6 +909,7 @@ def test_the_counts_and_the_meta_are_read_from_the_tower(tmp_path: Path) -> None
 
     with closing(open_tower(layout)) as connection:
         assert _moroes.counts(connection) == (1, 1, 1)
+        assert _moroes.passage_count(connection) == 1
         assert _moroes.stale_documents(connection, {"markdown": 1}, 1, "") == 0
         assert _moroes.read_meta(connection)["created_by"] == f"karazhan {__version__}"
         assert "ENABLE_FTS5" in _moroes.compile_options(connection)
@@ -1227,3 +1229,20 @@ def test_a_stamp_that_fails_for_another_reason_is_not_swallowed(
 def test_a_reason_is_the_operating_systems_words_or_the_error_itself() -> None:
     assert reason(OSError(28, "No space left on device")) == "No space left on device"
     assert reason(OSError("something odd")) == "something odd"
+
+
+def test_a_named_source_is_looked_up_without_counting_what_it_holds(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    add_rows(layout)
+    statements: list[str] = []
+
+    with closing(open_tower(layout)) as connection:
+        connection.set_trace_callback(statements.append)
+        _moroes.require_sources(connection, ["a", "a"])
+        with pytest.raises(SourceNotFoundError, match="no source named 'nope'"):
+            _moroes.require_sources(connection, ["a", "nope"])
+        with pytest.raises(SourceNotFoundError):
+            _moroes.require_sources(connection, ["\udc80"])
+
+    assert statements
+    assert not any("passages" in statement for statement in statements)

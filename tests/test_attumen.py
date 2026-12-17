@@ -1,6 +1,7 @@
 """Attumen's full-text index and search: the index kept in step with the passages, the tokenizer,
 the query built from a person's words, and the ranking."""
 
+import ast
 import dataclasses
 import json
 import random
@@ -484,6 +485,48 @@ def test_the_cache_of_token_characters_starts_over_when_full(
     assert _moroes.token_characters(_attumen.TOKENIZER, "éñ") == set("éñ")
     assert len(_moroes._TOKEN_CHARACTERS) == 1  # only ñ was new: the rest was dropped, then asked
     assert _moroes.token_characters(_attumen.TOKENIZER, "éñ\u19b0") == set("éñ")
+
+
+def test_a_cache_cleared_by_another_thread_between_two_reads_does_not_break_a_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Cleared(dict[tuple[str, str], bool]):
+        """A cache that another thread empties right after it said it held a key."""
+
+        def __contains__(self, key: object) -> bool:
+            held = super().__contains__(key)
+            self.clear()
+            return held
+
+    cache = Cleared()
+    monkeypatch.setattr(_moroes, "_TOKEN_CHARACTERS", cache)
+    assert _moroes.token_characters(_attumen.TOKENIZER, "é\u19b0") == {"é"}
+    cache.update({(_attumen.TOKENIZER, "é"): True, (_attumen.TOKENIZER, "\u19b0"): False})
+
+    assert _moroes.token_characters(_attumen.TOKENIZER, "é\u19b0") == {"é"}
+
+
+def test_no_statement_of_the_store_updates_the_text_or_the_heading_of_a_passage() -> None:
+    # The index's triggers fire on an insert and a delete of a passage, and on an update of the
+    # columns the index holds only if a migration says so: an UPDATE of ``text`` or ``heading_path``
+    # would leave the index with the old words. A change that needs one adds the trigger first.
+    source = (resources.files("karazhan") / "_moroes.py").read_text(encoding="utf-8")
+    statements = [
+        node.value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    assignments = [
+        found.group(1)
+        for statement in statements
+        if (found := re.match(r"UPDATE passages SET (.*?)(?: WHERE |$)", statement, re.DOTALL))
+    ]
+
+    assert assignments  # the guard sees the statements it guards
+    for assigned in assignments:
+        columns = re.findall(r"(\w+) = ", assigned)
+        assert columns
+        assert not {"text", "heading_path"} & set(columns), assigned
 
 
 def test_a_character_the_tokenizer_cannot_see_does_not_glue_words() -> None:

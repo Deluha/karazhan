@@ -164,6 +164,13 @@ def _percentile(values: list[float], fraction: float) -> float:
     return ordered[min(len(ordered) - 1, math.ceil(fraction * len(ordered)) - 1)]
 
 
+FILTERED_QUERY = "how do I configure the server"  # common words: the filter prunes many matches
+FILTERED = {
+    "by source": {"sources": ["docs"]},
+    "by paths": {"paths": ["area7/*"]},
+}
+
+
 def _report(line: str) -> None:
     sys.stderr.write(line + "\n")
 
@@ -200,6 +207,16 @@ def test_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) ->
             f" p95={_percentile(values, 0.95):6.1f} ms max={max(values):6.1f} ms"
         )
     p95 = _percentile(every, 0.95)
+    for label, filters in FILTERED.items():  # reported, not asserted: CI logs show the cost
+        values = []
+        for _ in range(TIMED // 4):
+            started = time.perf_counter()
+            tower.search(FILTERED_QUERY, limit=LIMIT, **filters)
+            values.append((time.perf_counter() - started) * 1000)
+        _report(
+            f"{label:12} n={len(values):3} p50={statistics.median(values):6.1f} ms"
+            f" p95={_percentile(values, 0.95):6.1f} ms max={max(values):6.1f} ms (not asserted)"
+        )
     _report(
         f"{'all':12} n={len(every):3} p50={statistics.median(every):6.1f} ms"
         f" p95={p95:6.1f} ms max={max(every):6.1f} ms (envelope {ENVELOPE_MS:.0f} ms,"

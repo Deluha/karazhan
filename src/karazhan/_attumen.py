@@ -157,7 +157,7 @@ def _matches(
         found = _moroes.search(connection, " AND ".join(terms), limit, COLUMN_WEIGHTS, filters)
         if len(found) >= limit or len(terms) < 2:
             return found
-        total = _moroes.counts(connection)[2]
+        total = _moroes.passage_count(connection)
         rare = [t for t in terms if 2 * _moroes.term_passages(connection, t) <= total]
         any_term = " OR ".join(rare or terms)
         # ``limit`` is enough: at most the passages already found leave the list.

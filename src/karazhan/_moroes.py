@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import karazhan
 from karazhan._chunker import Passage
@@ -590,6 +590,11 @@ def meta_problems(connection: sqlite3.Connection) -> list[str]:
     return problems
 
 
+def passage_count(connection: sqlite3.Connection) -> int:
+    """How many passages the tower holds."""
+    return int(connection.execute("SELECT count(*) FROM passages").fetchone()[0])
+
+
 def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
     """How many sources, documents and passages the tower holds."""
     sources, documents, passages = connection.execute(
@@ -1147,7 +1152,12 @@ HIT_SELECT = (
 def require_sources(connection: sqlite3.Connection, names: Sequence[str]) -> None:
     """Raise ``SourceNotFoundError`` for the first of ``names`` that is not a registered source."""
     for name in names:
-        if not _source_rows(connection, "WHERE s.name = ?", name):
+        # Not ``_source_rows``: its counts walk every passage of the source.
+        found = (
+            is_utf8(name)
+            and connection.execute("SELECT 1 FROM sources WHERE name = ?", (name,)).fetchone()
+        )
+        if not found:
             raise _no_such_source(name)
 
 
@@ -1193,40 +1203,15 @@ def search(
     where, values = _filter_clauses(filters)
     top = TOP_SELECT.format(joins=_filter_joins(filters), where=where)
     rows = connection.execute(HIT_SELECT.format(top=top), (*weights, match, *values, limit))
-    return [
-        Hit(
-            id_,
-            source,
-            path,
-            title,
-            heading_path,
-            start_line,
-            end_line,
-            text,
-            snippet,
-            -rank,
-            content_hash,
-            synced_at,
-            revision,
-            None if dirty is None else bool(dirty),
-        )
-        for (
-            id_,
-            source,
-            path,
-            title,
-            heading_path,
-            start_line,
-            end_line,
-            text,
-            snippet,
-            rank,
-            content_hash,
-            synced_at,
-            revision,
-            dirty,
-        ) in rows
-    ]
+    return [_hit(row) for row in rows]
+
+
+def _hit(row: Sequence[Any]) -> Hit:
+    """A ``Hit`` of a row of ``HIT_SELECT``: its fields in order, with the rank as the score."""
+    fields = list(row)
+    fields[9] = -fields[9]
+    fields[13] = None if fields[13] is None else bool(fields[13])
+    return Hit(*fields)
 
 
 def term_passages(connection: sqlite3.Connection, literal: str) -> int:
@@ -1254,9 +1239,9 @@ def token_characters(tokenizer: str, characters: Iterable[str]) -> set[str]:
     undercounted. The characters not seen before are tried together, in a private in-memory index.
     """
     wanted = set(characters)
-    answers = {
-        c: _TOKEN_CHARACTERS[tokenizer, c] for c in wanted if (tokenizer, c) in _TOKEN_CHARACTERS
-    }
+    # One ``get`` for each character: another thread may clear the cache between a test and a read.
+    known = {c: _TOKEN_CHARACTERS.get((tokenizer, c)) for c in wanted}
+    answers = {c: is_token for c, is_token in known.items() if is_token is not None}
     unknown = sorted(wanted - answers.keys())
     if unknown:
         with closing(sqlite3.connect(":memory:")) as connection:
