@@ -111,6 +111,14 @@ while the version is 0.x, a minor release may break a public item, and the entry
   that the next sync indexes the files again unless they are ignored.
 - Schema 3 (`0003_redaction_version.sql`): `documents.redaction_version`; `karazhan migrate` upgrades a
   tower made by an earlier build, after a backup.
+- Attumen, lexical search, first step. Schema 4 (`0004_search_index.sql`): an FTS5 index over the
+  passages (their text, heading path, document title and file path; tokenizer `porter unicode61
+  remove_diacritics 2`, provisional), filled from the passages already stored and kept in step by
+  triggers, so `sync` and `purge` update it in the same transaction; `karazhan migrate` upgrades a tower
+  made by an earlier build, after a backup. The index holds the redacted text. `meta.fingerprint` records
+  the `tokenizer` once a sync has run; `status` shows it, and no document becomes stale through it.
+  `purge` merges the index (FTS5 `optimize`) before it rebuilds the file, so the index forgets what was
+  removed. Nothing searches the index yet.
 - A test that runs every command against a read-only source, and against sources whose write calls are
   guarded, so that a write to, a move of or a deletion in a source fails it. Git is run with
   `--no-optional-locks`.

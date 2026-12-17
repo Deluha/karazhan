@@ -21,6 +21,7 @@ Where code goes and what it is called. The systems and their codenames are defin
 | `src/karazhan/_curator.py` | The Curator's sync: reads each source, tells what changed by content hash and writes documents and passages through Moroes | Phase 4 |
 | `src/karazhan/_maiden.py` | Maiden of Virtue: finds credentials in a document's text and replaces them before it is parsed; the ruleset's identity (`RULESET`) that the fingerprint and each document record | Phase 5 |
 | `src/karazhan/_redaction/` | The vendored gitleaks ruleset (`gitleaks.toml`, unchanged, its hash pinned by a test) and its licence, shipped in the wheel | Phase 5 |
+| `src/karazhan/_attumen.py` | Attumen, lexical search: the full-text index's tokenizer (`TOKENIZER`), query building from a person's words, BM25 ranking with column weights, and the result model `SearchResult`; its SQL lives in Moroes | Phase 6 |
 | `src/karazhan/_*.py` | Engine modules, one per system or concern, private | Phase 3 on |
 | `tests/` | Every test, and `conftest.py` with the offline guard | Phase 1 |
 | `tools/` | Development scripts: set-up, verify, the checkers, the agent hooks' logic | Phase 1 |

@@ -726,8 +726,11 @@ def _scrub(connection: sqlite3.Connection) -> bool:
     ``secure_delete`` zeroes a page when its row goes, but in write-ahead logging the file still
     holds the old page until a checkpoint copies the new one over it, and the freed pages stay in
     the file until ``VACUUM`` rebuilds it. A reader in the way (a rollback journal needs the whole
-    file, a checkpoint waits for readers) leaves the work undone: the answer is no.
+    file, a checkpoint waits for readers) leaves the work undone: the answer is no. The search
+    index first merges its segments (``optimize``), which still hold the terms of the passages
+    just deleted; its own ``secure-delete`` option needs SQLite 3.42, newer than the floor.
     """
+    connection.execute("INSERT INTO passages_fts (passages_fts) VALUES ('optimize')")
     _checkpoint(connection)
     try:
         connection.execute("VACUUM")  # cannot run inside a transaction

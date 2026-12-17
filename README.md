@@ -102,7 +102,8 @@ The removed text does not only vanish from query results. The rows are deleted i
 the write lock, so the documents removed are the ones confirmed (if another command changed them while the
 question was open, nothing is removed and the command says so); SQLite then overwrites deleted pages
 (`secure_delete`), empties the write-ahead log (`wal_checkpoint(TRUNCATE)`) and rebuilds the file
-(`VACUUM`), so no free page or log frame keeps the text. If another process is reading the tower and holds
+(`VACUUM`), so no free page or log frame keeps the text; the full-text index is merged (FTS5 `optimize`)
+first, so that it forgets the removed passages too. If another process is reading the tower and holds
 the log, the purge says so and exits 1: the rows are gone, and the next command that writes finishes the
 job. It does not reach copies made earlier (`karazhan export` files and `.karazhan/backups/`) nor what the
 file system or a backup program keeps of blocks the tower file once held; when the backups folder holds
@@ -166,6 +167,11 @@ document, or counted as unsupported, as below.
   redacted with another one is stale, so a tower built before this existed re-reads every file at its next
   sync; the pages that an earlier build freed keep the old text until a purge that removes something
   rebuilds the file.
+- **The search index.** Every passage is also in a full-text index (FTS5) of its text, heading path,
+  document title and file path, tokenized with `porter unicode61 remove_diacritics 2` (stemming, case and
+  diacritics ignored; provisional, until the evaluation of Phase 7). It holds the redacted text, is kept in
+  step with the passages by the same transaction that writes them, and is recorded in the fingerprint
+  (`tokenizer`); a tower built before it is indexed by `karazhan migrate`. Nothing searches it yet.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
@@ -300,7 +306,8 @@ and `delete` set the mode by hand.
 ### What Karazhan stores and what it never does
 
 A tower is a plaintext copy of what you indexed: the text of the passages, the titles and headings, and
-the paths of the files, in one SQLite file that is not encrypted. Whoever can read the file, a copy of it
+the paths of the files, in one SQLite file that is not encrypted, and a full-text index of the same
+(a second copy of that text). Whoever can read the file, a copy of it
 (`export`, the backups in `.karazhan/backups/`) or its disk can read that text, so keep it where you would
 keep the files. Secrets are replaced before they are stored (see *Syncing*), by pattern matching that
 misses what its rules do not know: it is not a security boundary. `karazhan purge` removes text from the

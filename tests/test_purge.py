@@ -5,7 +5,7 @@ import sqlite3  # noqa: TID251 - reads the rows and the free pages the API does 
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import click
 import pytest
@@ -284,6 +284,36 @@ def test_what_was_purged_is_gone_from_the_file_and_the_log(tower: Tower) -> None
     assert rows(tower, "PRAGMA freelist_count") == [(0,)]
     # what was kept is still there
     assert BETA.encode() in files["tower.db"]
+
+
+def index_blocks(tower: Tower) -> bytes:
+    """The segments of the search index, where it keeps the terms of every passage."""
+    return b"".join(
+        cast(bytes, row[0]) for row in rows(tower, "SELECT block FROM passages_fts_data")
+    )
+
+
+def indexed(tower: Tower, token: str) -> int:
+    """How many passages the search index finds for a word."""
+    with closing(sqlite3.connect(tower.path)) as raw:
+        sql = "SELECT count(*) FROM passages_fts WHERE passages_fts MATCH ?"
+        return int(raw.execute(sql, (token,)).fetchone()[0])
+
+
+def test_what_was_purged_is_gone_from_the_search_index_and_the_file(tower: Tower) -> None:
+    token, kept = ALPHA.rsplit("-", 1)[1], BETA.rsplit("-", 1)[1]
+    # The terms of the index are in its own segments, besides the copy of the text it keeps.
+    assert token.encode() in index_blocks(tower)
+    assert indexed(tower, token) > 0
+
+    tower.purge(text=ALPHA)
+
+    assert indexed(tower, token) == 0
+    assert indexed(tower, kept) > 0
+    assert token.encode() not in index_blocks(tower)
+    files = tower_files(tower)
+    assert not any(token.encode() in data for data in files.values()), sorted(files)
+    assert files.get("tower.db-wal", b"") == b""
 
 
 def test_a_source_purged_is_gone_from_the_file_too(tower: Tower) -> None:

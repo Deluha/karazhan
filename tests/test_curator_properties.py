@@ -143,3 +143,41 @@ def test_an_edit_leaves_the_other_documents_alone_and_the_passages_faithful(
             assert [row for row in after if row[1] != edited] == [
                 row for row in before if row[1] != edited
             ]
+
+
+def search_index_is_in_step(tower: Tower) -> bool:
+    """Whether the search index holds the passages, each with the title and path of its document."""
+    with closing(sqlite3.connect(tower.path)) as raw:
+        indexed = raw.execute(
+            "SELECT rowid, text, heading_path, title, path FROM passages_fts ORDER BY rowid"
+        ).fetchall()
+        stored = raw.execute(
+            "SELECT p.id, p.text, p.heading_path, d.title, d.path FROM passages p"
+            " JOIN documents d ON d.id = p.document_id ORDER BY p.id"
+        ).fetchall()
+    return indexed == stored
+
+
+@settings(max_examples=40)
+@given(tree=TREES, appended=st.sampled_from(["\n\nmore words here\n", "\n\n## New\n\nx\n"]))
+def test_the_search_index_follows_every_sync(
+    tree: dict[str, tuple[str, str]], appended: str
+) -> None:
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch) / "source"
+        texts = write_tree(root, tree)
+        first, *rest = sorted(texts)
+        with Tower.create(Path(scratch) / "tower") as tower:
+            tower.add_source(root, name="docs")
+
+            tower.sync()
+            assert search_index_is_in_step(tower)
+
+            (root / first).write_bytes((texts[first] + appended).encode("utf-8"))
+            for name in rest[:1]:
+                (root / name).unlink()
+            tower.sync()
+            assert search_index_is_in_step(tower)
+
+            tower.purge(path=first)
+            assert search_index_is_in_step(tower)
