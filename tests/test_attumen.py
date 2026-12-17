@@ -3,6 +3,7 @@ the query built from a person's words, and the ranking."""
 
 import dataclasses
 import json
+import random
 import re
 import sqlite3  # noqa: TID251 - reads and writes the index the API does not return
 import time
@@ -1077,3 +1078,96 @@ def test_a_search_writes_nothing(tower: Tower, tmp_path: Path) -> None:
     tower.search("alpha beta")
 
     assert tower.path.read_bytes() == before
+
+
+# The query as it was before the index ranked and cut first: every matching passage is joined to its
+# document and source, then ranked. The new query must give the same hits in the same order.
+UNCUT_SELECT = (
+    "SELECT p.id, s.name, d.path, d.title, p.heading_path, p.start_line, p.end_line, p.text,"
+    " snippet(passages_fts, 0, '', '', '...', 24), bm25(passages_fts, ?, ?, ?, ?) AS rank,"
+    " d.content_hash, d.synced_at, s.revision, s.revision_dirty"
+    " FROM passages_fts JOIN passages p ON p.id = passages_fts.rowid"
+    " JOIN documents d ON d.id = p.document_id JOIN sources s ON s.id = d.source_id"
+    " WHERE passages_fts MATCH ?"
+)
+WORDS = ["alpha", "beta", "gamma", "delta", "common", "river", "stone", "lamp", "the", "of"]
+SECTION_FILES = {
+    "md": ("{}.md", "# {title}\n\n{body}\n\n## Part\n\n{more}\n"),
+    "text": ("{}.txt", "{body}\n\n{more}\n"),
+    "rst": ("{}.rst", "{title}\n=====\n\n{body}\n\n{more}\n"),
+}
+FILTERS: list[dict[str, tuple[str, ...]]] = [
+    {},
+    {"sources": ("docs",)},
+    {"sources": ("docs", "other")},
+    {"paths": ("guides/*",)},
+    {"paths": ("*.md", "z*")},
+    {"types": ("markdown",)},
+    {"types": ("text", "rst")},
+    {"sources": ("other",), "paths": ("guides/*", "a*"), "types": ("markdown",)},
+    {"sources": ("docs",), "types": ("rst",)},
+    {"paths": ("nothing",)},
+]
+
+
+def uncut_search(
+    connection: _moroes.Connection, match: str, limit: int, filters: _moroes.Filters
+) -> list[_moroes.Hit]:
+    where, values = _moroes._filter_clauses(filters)
+    rows = connection.execute(
+        f"{UNCUT_SELECT}{where} ORDER BY rank, p.id LIMIT ?",
+        (*_attumen.COLUMN_WEIGHTS, match, *values, limit),
+    )
+    return [
+        _moroes.Hit(
+            id_, source, path, title, heading_path, start, end, text, snippet, -rank,
+            content_hash, synced_at, revision, None if dirty is None else bool(dirty),
+        )
+        for (
+            id_, source, path, title, heading_path, start, end, text, snippet, rank,
+            content_hash, synced_at, revision, dirty,
+        ) in rows
+    ]  # fmt: skip
+
+
+def test_ranking_and_cutting_first_gives_the_hits_of_ranking_every_passage(
+    tower: Tower, tmp_path: Path
+) -> None:
+    chance = random.Random(2026)  # noqa: S311 - a seeded generator of test data
+
+    def text() -> str:
+        return " ".join(chance.choices(WORDS, k=chance.randint(1, 12)))
+
+    for name in ("docs", "other"):
+        root = tmp_path / name
+        root.mkdir()
+        files: dict[str, str] = {}
+        for number in range(30):
+            pattern, layout = SECTION_FILES[chance.choice(sorted(SECTION_FILES))]
+            folder = chance.choice(["", "guides/", "guides/deep/"])
+            files[folder + pattern.format(f"{name}{number}")] = layout.format(
+                title=text(), body=text(), more=text()
+            )
+        files["z.md"] = files["a.md"] = (
+            "# Same\n\nalpha beta\n"  # equal scores: the order of the ids
+        )
+        write_files(root, files)
+        tower.add_source(root, name=name)
+    tower.sync()
+    pieces = [f'"{word}"' for word in WORDS]
+    pieces += [f'"{a} {b}"' for a in WORDS[:4] for b in WORDS[:4]] + ['"al"*', '"st"*', '"c"*']
+    compared = 0
+    with tower._working("read") as connection:
+        for _ in range(400):
+            match = chance.choice([" AND ", " OR "]).join(
+                chance.sample(pieces, chance.randint(1, 4))
+            )
+            filters = _moroes.Filters(**chance.choice(FILTERS))
+            limit = chance.choice([1, 2, 5, 10, 50])
+            weights = _attumen.COLUMN_WEIGHTS
+
+            expected = uncut_search(connection, match, limit, filters)
+
+            assert _moroes.search(connection, match, limit, weights, filters) == expected
+            compared += len(expected)
+    assert compared > 1000  # the comparison saw hits, not only empty answers

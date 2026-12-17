@@ -1097,13 +1097,19 @@ class Filters:
     types: tuple[str, ...] = ()
 
 
+# The index ranks and cuts first, so the joins for the fields of a hit run on the few passages that
+# stay and not on every passage a common word matches. The snippet is made in the same query as the
+# rank, where the index's cursor is: it costs less than finding the passage again.
+TOP_SELECT = (
+    "SELECT passages_fts.rowid AS id, bm25(passages_fts, ?, ?, ?, ?) AS rank,"
+    " snippet(passages_fts, 0, '', '', '...', 24) AS excerpt FROM passages_fts{joins}"
+    " WHERE passages_fts MATCH ?{where} ORDER BY rank, passages_fts.rowid LIMIT ?"
+)
 HIT_SELECT = (
     "SELECT p.id, s.name, d.path, d.title, p.heading_path, p.start_line, p.end_line, p.text,"
-    " snippet(passages_fts, 0, '', '', '...', 24), bm25(passages_fts, ?, ?, ?, ?) AS rank,"
-    " d.content_hash, d.synced_at, s.revision, s.revision_dirty"
-    " FROM passages_fts JOIN passages p ON p.id = passages_fts.rowid"
-    " JOIN documents d ON d.id = p.document_id JOIN sources s ON s.id = d.source_id"
-    " WHERE passages_fts MATCH ?"
+    " top.excerpt, top.rank, d.content_hash, d.synced_at, s.revision, s.revision_dirty"
+    " FROM ({top}) top JOIN passages p ON p.id = top.id JOIN documents d ON d.id = p.document_id"
+    " JOIN sources s ON s.id = d.source_id ORDER BY top.rank, top.id"
 )
 
 
@@ -1112,6 +1118,14 @@ def require_sources(connection: sqlite3.Connection, names: Sequence[str]) -> Non
     for name in names:
         if not _source_rows(connection, "WHERE s.name = ?", name):
             raise _no_such_source(name)
+
+
+def _filter_joins(filters: Filters) -> str:
+    """The joins the clauses of ``filters`` need inside the ranking query, and no more."""
+    if not (filters.sources or filters.paths or filters.types):
+        return ""
+    joins = " JOIN passages p ON p.id = passages_fts.rowid JOIN documents d ON d.id = p.document_id"
+    return joins + (" JOIN sources s ON s.id = d.source_id" if filters.sources else "")
 
 
 def _filter_clauses(filters: Filters) -> tuple[str, list[str | None]]:
@@ -1146,9 +1160,8 @@ def search(
     filters apply before that.
     """
     where, values = _filter_clauses(filters)
-    rows = connection.execute(
-        f"{HIT_SELECT}{where} ORDER BY rank, p.id LIMIT ?", (*weights, match, *values, limit)
-    )
+    top = TOP_SELECT.format(joins=_filter_joins(filters), where=where)
+    rows = connection.execute(HIT_SELECT.format(top=top), (*weights, match, *values, limit))
     return [
         Hit(
             id_,
