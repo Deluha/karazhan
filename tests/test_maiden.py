@@ -15,7 +15,7 @@ from importlib import resources
 from typing import Any
 
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 
 from karazhan import _maiden
@@ -895,6 +895,208 @@ def test_a_rule_with_two_runs_before_its_group_starts_as_far_back_as_both_allow(
 
         assert found == spans(rule.pattern.finditer(text)), run
         assert [start for start, _, _ in found] == [max(0, run - 100)]
+
+
+# Two rewrites of the translator keep gitleaks' patterns from backtracking for minutes on a text of
+# a megabyte (RE2 has no such cost, Python does). They must not change a match, so each rewritten
+# rule is compared with the same pattern translated without them.
+RAW_REGEXES = {
+    table["id"]: table["regex"]
+    for table in tomllib.loads((VENDORED / "gitleaks.toml").read_text(encoding="utf-8"))["rules"]
+    if "regex" in table
+}
+MERGED = (
+    "cisco-meraki-api-key",
+    "cohere-api-token",
+    "okta-access-token",
+    "privateai-api-token",
+    "sumologic-access-id",
+)
+SPLIT = ("curl-auth-header", "curl-auth-user")
+REWRITTEN = {rule.id: rule for rule in _maiden._ruleset().rules if rule.id in (*MERGED, *SPLIT)}
+ORIGINAL = {rule_id: _maiden._compile(RAW_REGEXES[rule_id]) for rule_id in REWRITTEN}
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        (r"[\w.-]{0,50}?(?i:[\w.-]{0,50}?(?:okta)", r"(?i:[\w.-]{0,100}?(?:okta)"),
+        (r"x|[\w.-]{0,7}?(?i:[\w.-]{0,7}?a)", r"x|(?i:[\w.-]{0,14}?a)"),
+        (r"[0-9]{0,5}?(?i:[0-9]{0,5}?a)", r"(?i:[0-9]{0,10}?a)"),
+        (r"[a-z]{0,5}?(?i:[a-z]{0,5}?a)", r"[a-z]{0,5}?(?i:[a-z]{0,5}?a)"),  # (?i) widens it
+        (r"[\w.-]{0,5}?(?i:[\w.]{0,5}?a)", r"[\w.-]{0,5}?(?i:[\w.]{0,5}?a)"),  # not one class
+        (r"[\w.-]{0,5}?(?i:[\w.-]{0,6}?a)", r"[\w.-]{0,5}?(?i:[\w.-]{0,6}?a)"),  # not one size
+        (r"[\w.-]{0,5}(?i:[\w.-]{0,5}a)", r"[\w.-]{0,5}(?i:[\w.-]{0,5}a)"),  # greedy
+        (r"[\w.-]{0,5}?(?:[\w.-]{0,5}?a)", r"[\w.-]{0,5}?(?:[\w.-]{0,5}?a)"),  # no scoped flag
+        (r"(?i)[\w.-]{0,50}?(?:okta)", r"(?i)[\w.-]{0,50}?(?:okta)"),  # one run already
+    ],
+)
+def test_two_adjacent_lazy_runs_of_one_class_are_joined_when_the_flag_cannot_change_it(
+    pattern: str, expected: str
+) -> None:
+    assert _maiden._merge_runs(pattern) == expected
+
+
+def test_the_rules_the_translator_rewrites_are_these_and_no_others() -> None:
+    changed = {
+        rule_id
+        for rule_id, raw in RAW_REGEXES.items()
+        if _maiden._split_lines(_maiden._merge_runs(raw)) != raw
+    }
+
+    assert changed == {*MERGED, *SPLIT}
+    assert all(rule.pattern.pattern != RAW_REGEXES[rule.id] for rule in REWRITTEN.values())
+
+
+# What each merged rule takes in: its keyword spellings, how the secret may end up, and a secret.
+SECRET_ALPHABETS = {
+    "okta-access-token": ("okta Okta OKTA", string.ascii_letters + string.digits + "_=-", "00", 40),
+    "sumologic-access-id": ("sumo Sumo SUMO", string.ascii_letters + string.digits, "su", 12),
+    "cohere-api-token": ("cohere Cohere CO_API_KEY", string.ascii_letters + string.digits, "", 40),
+    "cisco-meraki-api-key": ("meraki Meraki MERAKI", "0123456789abcdef", "", 40),
+    "privateai-api-token": (
+        "privateai private_ai Private-AI",
+        string.ascii_lowercase + string.digits,
+        "",
+        32,
+    ),
+}
+
+
+def assignment(rule_id: str, run: int) -> st.SearchStrategy[str]:
+    """A name of up to ``run`` characters, the rule's keyword and a secret of about its length."""
+    spellings, alphabet, prefix, size = SECRET_ALPHABETS[rule_id]
+    return st.tuples(
+        st.builds(
+            lambda head, n: head + "aB_.-9"[: n % 6] + "a" * n,
+            st.text(alphabet="x =", max_size=3),
+            st.one_of(st.integers(0, run), st.integers(run - 6, run + 6)),
+        ),
+        st.sampled_from(spellings.split()),
+        st.sampled_from(["", "_key", " token", ".x", " " * 21]),
+        st.sampled_from(["=", ":", " = ", '": "', "=>", ":="]),
+        st.text(alphabet=alphabet, min_size=size - 1, max_size=size + 1).map(prefix.__add__),
+        st.sampled_from(["", " ", '"', ";", "\n", "\\n", "x"]),
+    ).map("".join)
+
+
+MERGED_INPUT = st.lists(
+    st.one_of(
+        *(assignment(rule_id, 120) for rule_id in MERGED),
+        st.sampled_from(["okta", "sumo", "cohere", "meraki", "private_ai", "=", " ", "\n"]),
+        st.integers(0, 130).map(lambda n: "x" * n),
+    ),
+    max_size=6,
+)
+
+
+@settings(max_examples=100, deadline=None)
+@given(parts=MERGED_INPUT)
+def test_a_rule_with_its_runs_joined_finds_what_the_two_runs_found(parts: list[str]) -> None:
+    text = "".join(parts)
+
+    for rule_id in MERGED:
+        original = spans(ORIGINAL[rule_id].finditer(text))
+        assert spans(REWRITTEN[rule_id].pattern.finditer(text)) == original, rule_id
+        assert spans(_maiden._matches(REWRITTEN[rule_id], text)) == original, rule_id
+
+
+@pytest.mark.parametrize("rule_id", MERGED)
+@pytest.mark.parametrize("run", [0, 1, 49, 50, 51, 99, 100, 101, 150])
+def test_a_name_of_any_length_up_to_the_two_runs_before_the_keyword_is_still_found(
+    rule_id: str, run: int
+) -> None:
+    spellings, alphabet, prefix, size = SECRET_ALPHABETS[rule_id]
+    secret = prefix + (alphabet * size)[:size]
+    text = "x" * run + spellings.split()[0] + " = " + secret + "\n"
+
+    found = spans(_maiden._matches(REWRITTEN[rule_id], text))
+
+    assert found == spans(ORIGINAL[rule_id].finditer(text))
+    assert [start for start, _, _ in found] == [max(0, run - 100)]
+
+
+CURL_PIECES = st.sampled_from(
+    [
+        "curl", " curl ", "curl -u ", " -u ", "--user=", " -H ", "--header ", "-H", "user:pass12",
+        '"user:pass12"', '"Authorization: Bearer abcdef12345"', '"X-Api-Key: abcdef12345"',
+        "\r", "\n", "\r\n", "\n\n", "\n\r", " ", "x", "a b c",
+    ]
+)  # fmt: skip
+
+
+@settings(max_examples=400, deadline=None)
+@given(parts=st.lists(CURL_PIECES, max_size=22))
+def test_a_curl_rule_with_its_line_breaks_split_finds_what_the_original_found(
+    parts: list[str],
+) -> None:
+    text = "".join(parts)
+    assume(
+        text.count("\r") <= 12
+    )  # the original takes minutes beyond that: the reason for the split
+
+    for rule_id in SPLIT:
+        original = spans(ORIGINAL[rule_id].finditer(text))
+        assert spans(REWRITTEN[rule_id].pattern.finditer(text)) == original, rule_id
+        assert spans(_maiden._matches(REWRITTEN[rule_id], text)) == original, rule_id
+
+
+@pytest.mark.parametrize("rule_id", SPLIT)
+@pytest.mark.parametrize("breaks", ["\n", "\r\n", "\n\n", "\r", "\n\r", "\r\r\n"])
+@pytest.mark.parametrize("count", range(8))
+def test_a_curl_option_is_found_up_to_five_line_breaks_after_the_word(
+    rule_id: str, breaks: str, count: int
+) -> None:
+    option = "-H" if rule_id == "curl-auth-header" else "-u"
+    value = '"Authorization: Bearer abcdef12345"' if option == "-H" else "user:pass12"
+    text = "curl http://a.b" + breaks * count + f" {option} {value}\n"
+    again = "x curl y\n" + text  # a second curl on its own line, before the one that matches
+
+    for each in (text, again):
+        found = spans(_maiden._matches(REWRITTEN[rule_id], each))
+
+        assert found == spans(ORIGINAL[rule_id].finditer(each))
+
+
+def keywords_of(*rule_ids: str) -> list[str]:
+    return sorted(
+        {word for rule in REWRITTEN.values() if rule.id in rule_ids for word in rule.keywords}
+    )
+
+
+# The reviewer's timings, in seconds for a mebibyte, before and after: ``okta`` 586, ``sumo`` about
+# 640 (measured at 64 KiB and scaled), ``curl `` hours, and a line of every keyword 22 now; all of
+# them well under a second now, the last about two.
+ADVERSARIAL_UNITS = [
+    *keywords_of(*MERGED),
+    *(word + "=" for word in keywords_of(*MERGED)),
+    "key", "key=a", "api_", "token.", "password ", "secret:", "jira",
+    "curl", "curl ", "curl -H ", "curl\r", "curl\r\n", "curl x\n", "curl\n\n\n\n\n\n\n",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("unit", ADVERSARIAL_UNITS)
+def test_a_megabyte_of_one_keyword_repeated_is_redacted_in_seconds(unit: str) -> None:
+    text = mib(unit)
+    redact("warm up the rules\n")
+
+    started = time.perf_counter()
+    redacted, findings = redact(text, "a.md")
+
+    assert time.perf_counter() - started < 5  # about half a second here
+    assert (redacted, findings) == (text, [])
+
+
+def test_a_megabyte_of_a_line_that_holds_every_keyword_is_redacted_in_seconds() -> None:
+    text = mib(" ".join(sorted(_maiden._ruleset().keywords)) + " ")
+
+    started = time.perf_counter()
+    redacted, findings = redact(text, "a.md")
+
+    assert (
+        time.perf_counter() - started < 5
+    )  # about two seconds here; the curl rules were ten of them
+    assert (redacted, findings) == (text, [])
 
 
 def test_redacting_a_megabyte_of_base64_on_one_line_takes_seconds_not_minutes() -> None:

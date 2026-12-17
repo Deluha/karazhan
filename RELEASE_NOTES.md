@@ -95,7 +95,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
   `--json` gains `redacted` and `redactions` (`path`, `rule`, `line`, never the secret) for each source
   and `totals.redacted`; `--verbose` lists the documents with redactions on standard error.
   `Tower.sync` returns them in `SourceSync.redacted`, `SourceSync.redactions` and `SyncReport.redacted`,
-  with the new `Redaction`.
+  with the new `Redaction`. The translation of the rules keeps a hostile megabyte (one keyword repeated,
+  a line of `curl`, a run of carriage returns) to seconds: it joins the two lazy runs that five rules open
+  with and gives the two `curl` rules a line break without the ambiguity, without changing what they find.
 - `karazhan purge (--source NAME | --path GLOB [--source NAME] | --text TEXT) [--yes] [--dry-run]`, with
   `--tower` and `--json`, and `Tower.purge` with `PurgeReport` and `PurgedDocument`: remove a source, the
   documents whose path matches a glob, or every document with a passage that holds a text, and clear it

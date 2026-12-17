@@ -82,12 +82,31 @@ RULE_KEYS = frozenset(
 ALLOWLIST_KEYS = frozenset(
     {"description", "regexes", "stopwords", "paths", "regexTarget", "condition"}
 )
-# How most of the keyword rules open: lazy runs of up to 50 characters of ``[\w.-]``, then a group.
-_RUN = r"[\w.-]{0,50}?"
+# How most of the keyword rules open: the flag, then a lazy run of up to 50 characters of ``[\w.-]``
+# (up to 100 once ``_merge_runs`` has joined two of them), then a group.
 LEADS = (
-    (f"(?i){_RUN}", 50, 0),
-    (f"{_RUN}(?i:{_RUN}", 100, 1),
-)  # (opening, reach, depth of the group)
+    ("(?i)", r"[\w.-]{0,50}?", 50),
+    ("(?i:", r"[\w.-]{0,100}?", 100),
+)  # (flag, run, reach)
+# How the two curl rules open: the word, then the rest of its line and up to five lines after it
+# (``.`` is every character but ``\n``, and a line break is one to two of ``\r`` and ``\n``). The
+# ``\r`` that both ``.`` and a break take makes a run of them backtrack in time of a high power, so
+# ``_split_lines`` writes the same lead with a break of ``\n`` only. A start that fails then rules
+# out every later start on its line (``_matches``).
+LINE_SPAN = re.compile(r"\(\?:\.\*(\??)\|\.\*\1\(\?:\[\\r\\n\]\{1,2\}\.\*\1\)\{1,5\}\)")
+
+
+def _line_span(lazy: str) -> str:
+    """The lead that follows a word, from its end to a place up to five line breaks after it."""
+    line = f"[^\\n]*{lazy}"
+    return f"(?:{line}|{line}(?:\\n{{1,2}}{line}){{1,5}})"
+
+
+LINE_LEAD = re.compile(
+    r"\\b(\w+)\\b(?:" + "|".join(re.escape(_line_span(lazy)) for lazy in ("", "?")) + ")"
+)
+# Two lazy runs of one class, the second inside a scoped ``(?i:``, as five rules of gitleaks open.
+ADJACENT_RUNS = re.compile(r"(\[(?:[^\]\\]|\\.)+\])\{0,(\d+)\}\?\(\?i:\1\{0,\2\}\?")
 POSIX_CLASSES = {"alnum": "0-9A-Za-z"}
 BARE_FLAGS = re.compile(r"\(\?([a-z]*(?:-[a-z]+)?)\)")
 POSIX_CLASS = re.compile(r"\[:(\w+):\]")
@@ -118,6 +137,7 @@ class _Anchor:
 
     probe: re.Pattern[str]
     reach: int
+    per_line: bool = False  # a start that fails rules out the starts after it on its line
 
 
 @dataclass(frozen=True)
@@ -160,6 +180,43 @@ def _posix(match: re.Match[str]) -> str:
         return POSIX_CLASSES[match[1]]
     except KeyError:
         raise ValueError(f"no translation for the POSIX class [:{match[1]}:]") from None
+
+
+def _case_blind(char_class: str) -> bool:
+    """Whether the class matches the same characters with and without ``(?i)``, as ASCII text.
+
+    Under ``re.ASCII`` only the letters of ASCII fold, so the 128 characters decide it.
+    """
+    plain = re.compile(char_class, re.ASCII)
+    folded = re.compile(char_class, re.ASCII | re.IGNORECASE)
+    return all(bool(plain.match(chr(i))) == bool(folded.match(chr(i))) for i in range(128))
+
+
+def _merge_runs(pattern: str) -> str:
+    """``X{0,n}?(?i:X{0,n}?`` as ``(?i:X{0,2n}?``, for a class ``X`` that ``(?i)`` does not change.
+
+    The match is the same: the runs hold no group, a match depends on where they end and not on how
+    their characters are shared, and the lazy order tries the shortest total first either way. The
+    two runs cost a backtracking search that is quadratic in their length at every start.
+    """
+
+    def merge(found: re.Match[str]) -> str:
+        if not _case_blind(found[1]):
+            return found[0]
+        return f"(?i:{found[1]}{{0,{2 * int(found[2])}}}?"
+
+    return ADJACENT_RUNS.sub(merge, pattern)
+
+
+def _split_lines(pattern: str) -> str:
+    """The line lead of the curl rules, greedy or lazy, as ``_line_span`` writes it.
+
+    The same places are reached. A break that holds a ``\\r`` is the ``\\r`` read by ``.*`` and then
+    a break of ``\\n`` (``\\r`` alone is no break, ``.*`` takes it), and a break of ``\\n\\n`` is
+    one of the five in both. The places are tried in the same order, the line itself first, so the
+    match is the same; ``test_maiden.py`` compares them on generated text.
+    """
+    return LINE_SPAN.sub(lambda found: _line_span(found[1]), pattern)
 
 
 def translate(pattern: str) -> str:
@@ -262,46 +319,31 @@ def _alternatives(pattern: str) -> list[str]:
 def _anchor(alternative: str) -> _Anchor | None:
     """Where an alternative that opens like most keyword rules of gitleaks can start, else ``None``.
 
-    Those rules open with one or two lazy runs of up to 50 characters of ``[\\w.-]`` and then a
-    group (``(?:okta|OKTA)``) that every match goes through. A match that starts at ``p`` therefore
-    has that group at some ``q`` with ``q - p`` at most the runs' total, so the rule need only be
-    tried at the starts near a place where the group matches.
+    Those rules open with a lazy run of up to 100 characters of ``[\\w.-]`` and then a group
+    (``(?:okta|OKTA)``). A match that starts at ``p`` therefore has the rest of the pattern, after
+    the run, matching at some ``q`` with ``q - p`` at most the run, so the rule need only be tried
+    at the starts near a place where that rest matches. The rest, not only its first group: where
+    the group matches and the rest does not, every start behind it would fail after the same work.
     """
-    opening = next((item for item in LEADS if alternative.startswith(item[0] + "(?:")), None)
-    if opening is None:
-        return None
-    lead, reach, depth = opening
-    index, level, end, closed = len(lead), depth, 0, False  # the group ends back at depth
-    while index < len(alternative):
-        char = alternative[index]
-        if char == "\\":
-            index += 1
-        elif char == "[":
-            index = _class_end(alternative, index) - 1
-        elif char == "(":
-            level += 1
-        elif char == ")":
-            level -= 1
-            end = end or (index + 1 if level == depth else 0)
-            closed = closed or level < depth
-        elif char == "|" and level == depth and not closed:
-            return None  # an alternative inside the opening group: a match need not go through it
-        index += 1
-    if alternative[end : end + 1] in ("?", "*", "+", "{"):
-        return None
-    return _Anchor(re.compile(f"(?i:{translate(alternative[len(lead) : end])})", re.ASCII), reach)
+    for flag, run, reach in LEADS:
+        if alternative.startswith(flag + run + "(?:"):
+            rest = translate(flag + alternative[len(flag + run) :])
+            return _Anchor(re.compile(rest, re.ASCII), reach)
+    return None
 
 
 def _anchors(pattern: str) -> tuple[_Anchor, ...]:
     """What limits the starts a rule is tried at, or none if no alternative of it can be limited.
 
     A match begins where one of the pattern's alternatives does, so the starts to try are those of
-    every alternative: near its group for one that opens as ``_anchor`` knows, else where the
-    alternative itself matches. They are the starts at which the rule over the whole text would
-    match, so trying only them finds the same matches and spares trying every start of a long run
-    of base64.
+    every alternative: near where its rest matches for one that opens as ``_anchor`` knows, else
+    where the alternative itself matches. They are the starts at which the rule over the whole text
+    would match, so trying only them finds the same matches and spares trying every start of a
+    long run of base64.
     """
     alternatives = _alternatives(pattern)
+    if (lead := LINE_LEAD.match(pattern)) and len(alternatives) == 1:
+        return (_Anchor(re.compile(rf"\b{lead[1]}\b", re.ASCII), 0, per_line=True),)
     found = [_anchor(alternative) for alternative in alternatives]
     if not any(found):
         return ()
@@ -315,15 +357,16 @@ def _rule(table: dict[str, Any]) -> _Rule:
     _check_keys(table, RULE_KEYS, f"the rule {table['id']}")
     if "regex" not in table:
         raise ValueError(f"the redaction ruleset has the rule {table['id']} with no regex")
+    regex = _split_lines(_merge_runs(table["regex"]))
     return _Rule(
         id=table["id"],
-        pattern=_compile(table["regex"]),
+        pattern=_compile(regex),
         keywords=frozenset(word.lower() for word in table.get("keywords", [])),
         entropy=table.get("entropy", 0.0),
         secret_group=table.get("secretGroup"),
         allowlists=tuple(_allowlist(item) for item in table.get("allowlists", [])),
         path=_compile(table["path"]) if "path" in table else None,
-        anchors=_anchors(table["regex"]),
+        anchors=_anchors(regex),
     )
 
 
@@ -377,11 +420,19 @@ def _matches(rule: _Rule, text: str) -> Iterator[re.Match[str]]:
     if not rule.anchors:
         yield from rule.pattern.finditer(text)
         return
+    # After the word, such a rule reaches the same places from every later start on the line as from
+    # the first, and what it needs there does not depend on the start: one failure settles the line.
+    per_line = all(anchor.per_line for anchor in rule.anchors)
     cursor = 0
     for start in _starts(rule.anchors, text):
-        if start >= cursor and (match := rule.pattern.match(text, start)):
+        if start < cursor:
+            continue
+        if match := rule.pattern.match(text, start):
             yield match
             cursor = max(match.end(), start + 1)
+        elif per_line:
+            line_end = text.find("\n", start)
+            cursor = line_end if line_end >= 0 else len(text)
 
 
 def _secret_group(rule: _Rule, match: re.Match[str]) -> int | str | None:
