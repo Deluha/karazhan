@@ -124,8 +124,9 @@ document, or counted as unsupported, as below.
   last sync is always read, as the clock may not tell a second edit apart. A document is parsed again when
   its parser, the chunker or the redaction ruleset has a new version, which `status` reports as stale.
 - **Renames and deletions.** A new path whose content equals that of a path that left the source is the
-  same document, re-pointed with its passages kept; documents whose path is gone are removed. A file
-  that is skipped is never taken for gone: a document already indexed stays.
+  same document, moved to the new path and read again (so the redaction sees the new path), its passages
+  that did not change keeping their rows; documents whose path is gone are removed. A file that is skipped
+  is never taken for gone: a document already indexed stays.
 - **Passages.** A document is cut into passages along its headings (about 200 words, 300 at most, the
   heading that goes with a block counted; a fenced code block, table or list item is never cut), each
   with its heading path and 1-based line range. A passage of Markdown, plain text or reStructuredText is
@@ -142,25 +143,28 @@ document, or counted as unsupported, as below.
   by `[REDACTED:<rule>]`, so the title, the passages and the heading paths never hold it, and the sync
   carries on with the file. The patterns are the default rules of gitleaks v8.30.1 (MIT; the file and its
   licence are in the package), read on first use. A rule that names a file type (the Terraform password
-  rule runs only on `.tf` and `.hcl`) runs only on a document whose path in its source matches, and an
-  allowlist of paths holds for that path. gitleaks' own list of whole files to skip (lockfiles, images,
-  `go.sum`) is not applied: every file Karazhan reads is redacted, which is the safe side. Three changes
-  are Karazhan's own. A private key is a `BEGIN … PRIVATE KEY` line (after any text on its line, as in
-  `KEY = """`), lines of base64 (the last may be short, and a PGP block ends with a checksum line) and the
-  matching `END` line, or the same key on one line with `\n` escapes, as in a JSON service account. A line
-  may carry a prefix of whitespace, `#`, `//`, `--`, `;`, `>`, `*` or a quote (up to four) and a suffix of
-  a `\n` escape, a closing quote, `+` or `,`, so a key in code, in a comment, in a blockquote or in a
-  string joined over lines is found. Its `BEGIN` and `END` lines stay with the text around them; the first
-  line after `BEGIN` (a header, or else the first line of base64) becomes the marker and the other lines
-  are emptied, prefix and suffix with them, each keeping its line ending. A bare code identifier on the
-  right of an `=` that has a `_` or a `.` in it (`token = self._token`) is never a generic secret; a word
-  without them is judged like any other value. And what closes a value (a quote, `;`, `)`) stays in the
-  text. A value whose entropy only equals a rule's threshold is not a secret, as in gitleaks. Only the
-  secret is replaced, and no newline is added or removed, so a passage's line range still points at the
-  same lines of your file. This is pattern matching and finds what the rules know: a secret in another
-  shape is not found. The ruleset's version is in the
-  tower's fingerprint, and a document redacted with another one is stale, so a tower built before this
-  existed re-reads every file at its next sync.
+  rule runs only on `.tf` and `.hcl`, which no v0.1 parser reads, so it does not run yet) runs only on a
+  document whose path in its source matches, and an allowlist of paths holds for that path; a renamed
+  document is read again, so a rule sees its new path. gitleaks' own list of whole files to skip
+  (lockfiles, images, `go.sum`) is not applied: every file Karazhan reads is redacted, which is the safe
+  side. Three changes are Karazhan's own. A private key is a `BEGIN … PRIVATE KEY` line (after any text on
+  its line, as in `KEY = """`), lines of base64 (the last may be short, and a PGP block ends with a
+  checksum line) and the matching `END` line, or the same key on one line with `\n` escapes (and `\/` for a
+  `/`), as in a JSON service account. A line may carry a prefix of whitespace, `#`, `//`, `--`, `;`, `>`,
+  `*` or a quote (up to four) and a suffix of a `\n` escape, a closing quote, `+` or `,`, so a key in code,
+  in a comment, in a blockquote or in a string joined over lines is found. Its `BEGIN` and `END` lines stay
+  with the text around them; the first line after `BEGIN` (a header, or else the first line of base64)
+  becomes the marker and the other lines are emptied, prefix and suffix with them, each keeping its line
+  ending. A bare code identifier on the right of an `=` that has a `_` or a `.` in it (`token =
+  self._token`) is never a generic secret; a word without them is judged like any other value. And what
+  closes a value (a quote, `;`, `)`) stays in the text. A value whose entropy only equals a rule's
+  threshold is not a secret, as in gitleaks. Only the secret is replaced, and no newline is added or
+  removed, so a passage's line range still points at the same lines of your file. This is pattern matching
+  and finds what the rules know: a secret in another shape is not found (`SECURITY.md` lists the
+  private-key shapes that are missed). The ruleset's version is in the tower's fingerprint, and a document
+  redacted with another one is stale, so a tower built before this existed re-reads every file at its next
+  sync; the pages that an earlier build freed keep the old text until a purge that removes something
+  rebuilds the file.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.

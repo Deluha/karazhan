@@ -41,9 +41,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - `karazhan sync [NAME ...] [--dry-run] [--verbose]`, with `--tower` and `--json`, and `Tower.sync` with
   `SyncReport`, `SourceSync` and `SkippedFile`: the Curator reads each source and keeps documents and
   passages up to date. Files are told apart by size and modification time, then by content hash, so an
-  unchanged file is not parsed again; a renamed file is re-pointed with its passages, a deleted one is
-  removed, and a passage that did not change keeps its row. Each document is written in its own
-  transaction, so an interrupted sync leaves a consistent tower and resumes. The ignore rules
+  unchanged file is not parsed again; a renamed file keeps its document and is read again, so that a
+  redaction rule sees its new path; a deleted one is removed, and a passage that did not change keeps its
+  row. Each document is written in its own transaction, so an interrupted sync leaves a consistent tower and resumes. The ignore rules
   (`.gitignore`, `.karazhanignore`, built-in exclusions) and the parsers (Markdown, plain text,
   reStructuredText, HTML, Python docstrings and comments) apply, with a reported fallback for text that is
   not UTF-8. A summary of added, changed, renamed, removed and skipped documents per source, and `--json`
@@ -120,7 +120,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   the tower file.
 - A document redacted with another ruleset, or built before redaction existed, is stale (`status`
   counts it), so the next `karazhan sync` reads every file again and redacts it. Backups made before that
-  keep the old text.
+  keep the old text, and so do the pages that an earlier build freed, until a `karazhan purge` that
+  removes something rebuilds the file (`VACUUM`); a sync, or a purge that matches nothing, does not.
 
 ### Security
 

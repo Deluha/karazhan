@@ -68,10 +68,14 @@ PRIVATE_KEY_PATTERN = re.compile(
     + r"-----END (?P=label)-----"
 )
 # The same key written on one line, its newlines as the two characters ``\n`` (a JSON service
-# account's ``private_key``).
+# account's ``private_key``), and a ``/`` of its base64 perhaps as ``\/`` (PHP's ``json_encode``).
+# Possessive where it is used: a run of it is followed by a character it cannot take, so it never
+# gives any back.
+_ESCAPED_BASE64 = r"(?:[A-Za-z0-9+/=]|\\/)"
 PRIVATE_KEY_ESCAPED_PATTERN = re.compile(
     r"-----BEGIN (?P<label>(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----(?:\\r)?\\n"
-    r"(?P<body>(?:[A-Za-z0-9+/=]{16,}(?:\\r)?\\n)+(?:[A-Za-z0-9+/=]{1,15}(?:\\r)?\\n)?)"
+    r"(?P<body>(?:" + _ESCAPED_BASE64 + r"{16,}+(?:\\r)?\\n)+"
+    r"(?:" + _ESCAPED_BASE64 + r"{1,15}+(?:\\r)?\\n)?)"
     r"-----END (?P=label)-----"
 )
 # The settings of the vendored file that this module honours; any other fails the load.

@@ -55,7 +55,12 @@ not a security boundary. Do not rely on it to make a document safe to share.
   `*` or a quote before (up to four), a `\n` escape, a closing quote, `+` or `,` after. It is not found
   when a line carries anything else (a `|` before it, say), when a line between its first and last line of
   base64 is not base64 (a note, a blank line), when it is split over lines in another way, or when it is
-  base64 encoded again (the `BEGIN` line is then not in the text).
+  base64 encoded again (the `BEGIN` line is then not in the text). The same key on one line, with its
+  newlines written `\n`, is found too, and a `/` written `\/` (as PHP's `json_encode` does) in it.
+- Shapes of a private key that are still missed: JSON escaped twice (the newlines as `\\n`), a key split
+  by HTML `<br>`, a Rust string with `\n\` line continuations, a prefix before a body line that is not in
+  the set above, and a key that is encoded (base64, URL-encoding, hex): none has a `BEGIN` line and body
+  lines that the rule reads.
 - A value written without quotes after `=` that looks like a code identifier, one with a `_` or a `.` in it
   (`token = self._token`), is never taken for a secret, so a real secret of that shape is missed.
 - A rule that names a file type runs only on files of that type, so the same text in another type is not
@@ -65,12 +70,14 @@ not a security boundary. Do not rely on it to make a document safe to share.
   checked; this is the safe side.
 
 Redaction runs on the way in and the replacement is what is stored, so the tower never holds the original
-match of a document read from Phase 5 on. The ruleset and the overlay have versions, which are in the
+match of a document read from this release on. The ruleset and the overlay have versions, which are in the
 tower's fingerprint: a new ruleset makes the documents built with the old one stale, and the next
 `karazhan sync` reads them again. A tower built before redaction existed is redacted the same way at its
-next sync. A document whose file is no longer read (skipped, for being too large, say) keeps the text it
-had, and the backups taken before that sync keep the old text too: they are copies, and Karazhan does not
-rewrite them.
+next sync, but its pages that an earlier build freed (before `secure_delete`) keep the old text until a
+purge that removes something rebuilds the file (`VACUUM`): a sync does not, and a purge that matches
+nothing writes nothing. A document whose file is no longer read (skipped, for being too large, say)
+keeps the text it had, and the backups taken before that sync keep the old text too: they are copies,
+and Karazhan does not rewrite them.
 
 ### What `karazhan purge` guarantees
 
@@ -80,7 +87,8 @@ the rows in one transaction, overwrites the deleted pages (`secure_delete`), emp
 (a `TRUNCATE` checkpoint) and rebuilds the file (`VACUUM`), so neither the tower file nor its log keeps the
 text. When another process is reading the tower and prevents that, `purge` fails with a message rather than
 claim a scrub it did not do. Pages that a build without `secure_delete` (before this release) freed are
-scrubbed only by a `purge`, whose `VACUUM` rebuilds the file.
+scrubbed only by a `purge` that removes something, which rebuilds the file (`VACUUM`); one that matches
+nothing writes nothing and rebuilds nothing.
 
 It does not reach:
 
