@@ -1,10 +1,12 @@
 """Attumen's full-text index and search: the index kept in step with the passages, the tokenizer,
 the query built from a person's words, and the ranking."""
 
+import dataclasses
+import json
 import re
 import sqlite3  # noqa: TID251 - reads and writes the index the API does not return
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from importlib import resources
 from pathlib import Path
@@ -13,9 +15,18 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from karazhan import Tower, _attumen, _moroes
+from karazhan import (
+    KarazhanError,
+    SearchResult,
+    SourceNotFoundError,
+    Tower,
+    _attumen,
+    _moroes,
+)
+from karazhan._parsers import PARSERS
+from karazhan._tower import results_to_dict
 from tests._documents import AWS
-from tests._git import write_files
+from tests._git import commit, git, write_files
 
 SECTIONS = "# Guide\n\n## Alpha\n\nalpha text\n\n## Beta\n\nbeta text\n"
 OTHER = "# Other\n\nunrelated words\n"
@@ -227,21 +238,14 @@ def test_a_sync_records_the_tokenizer_it_indexed_with(tower: Tower, tmp_path: Pa
     assert tower.status().stale_documents == 0
 
 
-def ask(tower: Tower, query: str, limit: int = 10) -> list[_moroes.Hit]:
+def ask(tower: Tower, query: str, limit: int = 10, **filters: list[str]) -> list[SearchResult]:
     with tower._working("read") as connection:
-        return _attumen.search(connection, query, limit)
+        return _attumen.search(connection, query, limit, **filters)
 
 
-def named(tower: Tower, hits: list[_moroes.Hit]) -> list[str]:
+def named(hits: Sequence[SearchResult | _moroes.Hit]) -> list[str]:
     """The path of each hit's document, in the order of the hits."""
-    paths = {
-        row[0]: str(row[1])
-        for row in rows(
-            tower,
-            "SELECT p.id, d.path FROM passages p JOIN documents d ON d.id = p.document_id",
-        )
-    }
-    return [paths[hit.id] for hit in hits]
+    return [hit.path for hit in hits]
 
 
 def library(tower: Tower, tmp_path: Path, texts: dict[str, str]) -> None:
@@ -362,14 +366,15 @@ def test_the_hits_come_best_first_with_the_negated_bm25_as_the_score(
 
     hits = ask(tower, "alpha")
 
-    assert named(tower, hits) == ["often.md", "once.md"]
+    assert named(hits) == ["often.md", "once.md"]
     assert hits[0].score > hits[1].score > 0
-    with tower._working("read") as connection:
-        (rank,) = connection.execute(
-            "SELECT bm25(passages_fts, 1.0, 2.0, 2.0, 1.0) FROM passages_fts"
-            " WHERE passages_fts MATCH 'alpha' AND rowid = ?",
-            (hits[0].id,),
-        ).fetchone()
+    [(rank,)] = rows(
+        tower,
+        "SELECT bm25(passages_fts, 1.0, 2.0, 2.0, 1.0) FROM passages_fts"
+        " WHERE passages_fts MATCH 'alpha' AND rowid = (SELECT id FROM passages WHERE text LIKE ?)",
+        "%alpha alpha alpha%",
+    )
+    assert isinstance(rank, float)
     assert hits[0].score == -rank
 
 
@@ -400,7 +405,7 @@ def test_the_weights_of_the_columns_are_text_heading_path_title_path_in_that_ord
         (0.0, 0.0, 0.0, 1.0),
     ]:
         monkeypatch.setattr(_attumen, "COLUMN_WEIGHTS", weights)  # one column counts at a time
-        tops.append(named(tower, ask(tower, "zebra"))[0])
+        tops.append(named(ask(tower, "zebra"))[0])
 
     assert tops[0] in ("text.txt", "heading.md")  # the heading's own passage holds the word too
     assert tops[1:] == ["heading.md", "title.txt", "zebra.txt"]
@@ -411,8 +416,14 @@ def test_equal_scores_keep_the_order_of_the_passages(tower: Tower, tmp_path: Pat
 
     hits = ask(tower, "alpha")
 
+    ids = {
+        str(path): int(str(id_))
+        for path, id_ in rows(
+            tower, "SELECT d.path, p.id FROM passages p JOIN documents d ON d.id = p.document_id"
+        )
+    }
     assert len({hit.score for hit in hits}) == 1
-    assert [hit.id for hit in hits] == sorted(hit.id for hit in hits)
+    assert [ids[hit.path] for hit in hits] == sorted(ids.values())
 
 
 def test_a_question_whose_words_are_not_all_in_one_passage_still_finds_passages(
@@ -424,7 +435,7 @@ def test_a_question_whose_words_are_not_all_in_one_passage_still_finds_passages(
         {"one": "alpha beta", "two": "beta gamma", "both": "alpha gamma", "other": "delta"},
     )
 
-    hits = named(tower, ask(tower, "alpha gamma"))
+    hits = named(ask(tower, "alpha gamma"))
 
     assert hits[0] == "both.md"
     assert sorted(hits[1:]) == ["one.md", "two.md"]
@@ -441,16 +452,18 @@ def test_the_passages_with_every_term_come_first_even_when_others_rank_higher(
         | {f"f{i}": "short" for i in range(10)},
     )
     with tower._working("read") as connection:
-        by_any = _moroes.search(connection, '"alpha" OR "gamma"', 10, _attumen.COLUMN_WEIGHTS)
+        by_any = _moroes.search(
+            connection, '"alpha" OR "gamma"', 10, _attumen.COLUMN_WEIGHTS, _moroes.Filters()
+        )
 
-    assert named(tower, by_any)[-1] == "both.md"  # any term alone ranks it last
-    assert named(tower, ask(tower, "alpha gamma", 10)) == [
+    assert named(by_any)[-1] == "both.md"  # any term alone ranks it last
+    assert named(ask(tower, "alpha gamma", 10)) == [
         "both.md",
         "often2.md",
         "often1.md",
         "often0.md",
     ]
-    assert named(tower, ask(tower, "alpha gamma", 3)) == ["both.md", "often2.md", "often1.md"]
+    assert named(ask(tower, "alpha gamma", 3)) == ["both.md", "often2.md", "often1.md"]
 
 
 def test_the_passages_with_any_term_fill_only_what_every_term_leaves_of_the_limit(
@@ -469,13 +482,13 @@ def test_the_passages_with_any_term_fill_only_what_every_term_leaves_of_the_limi
         | {f"x{i}": "unrelated" for i in range(5)},
     )
 
-    full = named(tower, ask(tower, "alpha gamma"))
+    full = named(ask(tower, "alpha gamma"))
 
     assert sorted(full[:2]) == ["both1.md", "both2.md"]
     assert sorted(full[2:]) == ["alpha1.md", "alpha2.md", "gamma1.md"]
     for limit in (1, 2, 3, 4, 5):
-        assert named(tower, ask(tower, "alpha gamma", limit)) == full[:limit]
-    assert len({hit.id for hit in ask(tower, "alpha gamma", 20)}) == 5
+        assert named(ask(tower, "alpha gamma", limit)) == full[:limit]
+    assert len(ask(tower, "alpha gamma", 20)) == 5
 
 
 def test_no_fallback_is_searched_when_every_term_fills_the_limit(
@@ -495,21 +508,21 @@ def test_no_fallback_is_searched_when_every_term_fills_the_limit(
 def test_a_phrase_and_a_prefix_are_honoured_when_typed(tower: Tower, tmp_path: Path) -> None:
     library(tower, tmp_path, {"d1": "red apple pie", "d2": "apple red", "d3": "antelope"})
 
-    assert named(tower, ask(tower, '"red apple"')) == ["d1.md"]
-    assert sorted(named(tower, ask(tower, "red apple"))) == ["d1.md", "d2.md"]
-    assert named(tower, ask(tower, "ant*")) == ["d3.md"]
-    assert named(tower, ask(tower, "an*")) == ["d3.md"]
-    assert named(tower, ask(tower, "ant")) == []
+    assert named(ask(tower, '"red apple"')) == ["d1.md"]
+    assert sorted(named(ask(tower, "red apple"))) == ["d1.md", "d2.md"]
+    assert named(ask(tower, "ant*")) == ["d3.md"]
+    assert named(ask(tower, "an*")) == ["d3.md"]
+    assert named(ask(tower, "ant")) == []
 
 
 def test_no_word_of_a_question_is_query_syntax(tower: Tower, tmp_path: Path) -> None:
     library(tower, tmp_path, {"other": "unrelated words", "alpha": "alpha beta"})
 
-    assert named(tower, ask(tower, "title:note")) == []  # the column filter would find both
-    assert named(tower, ask(tower, "alpha NOT beta")) == ["alpha.md"]  # an operator finds none
-    assert named(tower, ask(tower, "NOT")) == []
-    assert named(tower, ask(tower, 'alpha " beta')) == ["alpha.md"]
-    assert named(tower, ask(tower, "^alpha ( beta ) +gamma -delta")) == ["alpha.md"]
+    assert named(ask(tower, "title:note")) == []  # the column filter would find both
+    assert named(ask(tower, "alpha NOT beta")) == ["alpha.md"]  # an operator finds none
+    assert named(ask(tower, "NOT")) == []
+    assert named(ask(tower, 'alpha " beta')) == ["alpha.md"]
+    assert named(ask(tower, "^alpha ( beta ) +gamma -delta")) == ["alpha.md"]
 
 
 def test_a_term_found_in_more_than_half_the_passages_is_left_out_of_the_fallback(
@@ -523,8 +536,8 @@ def test_a_term_found_in_more_than_half_the_passages_is_left_out_of_the_fallback
     )
 
     # "common" is in 4 of 7 passages: the first search needs it, the fallback does not
-    assert named(tower, ask(tower, "common rareword")) == ["both.md", "rare.md"]
-    assert sorted(named(tower, ask(tower, "common"))) == ["both.md", "c0.md", "c1.md", "c2.md"]
+    assert named(ask(tower, "common rareword")) == ["both.md", "rare.md"]
+    assert sorted(named(ask(tower, "common"))) == ["both.md", "c0.md", "c1.md", "c2.md"]
 
 
 def test_a_term_in_exactly_half_the_passages_is_still_used(tower: Tower, tmp_path: Path) -> None:
@@ -534,7 +547,7 @@ def test_a_term_in_exactly_half_the_passages_is_still_used(tower: Tower, tmp_pat
         {"both": "half rareword", "half": "half", "x": "unrelated", "y": "unrelated"},
     )
 
-    assert named(tower, ask(tower, "half rareword")) == ["both.md", "half.md"]
+    assert named(ask(tower, "half rareword")) == ["both.md", "half.md"]
 
 
 def test_every_term_that_is_common_is_kept(tower: Tower, tmp_path: Path) -> None:
@@ -544,7 +557,7 @@ def test_every_term_that_is_common_is_kept(tower: Tower, tmp_path: Path) -> None
         {f"b{i}": "common also" for i in range(4)} | {"c": "common", "a": "also", "x": "unrelated"},
     )
 
-    hits = named(tower, ask(tower, "common also"))
+    hits = named(ask(tower, "common also"))
 
     assert sorted(hits[:4]) == ["b0.md", "b1.md", "b2.md", "b3.md"]
     assert sorted(hits[4:]) == ["a.md", "c.md"]
@@ -591,7 +604,7 @@ def test_no_input_breaks_the_query_or_the_search(
 
     assert isinstance(hits, list)
     assert len(hits) <= limit
-    assert len({hit.id for hit in hits}) == len(hits)
+    assert len({(hit.path, hit.start_line, hit.end_line) for hit in hits}) == len(hits)
     terms = _attumen.build_terms(query)
     assert len(terms) <= _attumen.MAX_TERMS
     assert all(re.fullmatch(r'"[^"]*"\*?', term, re.DOTALL) for term in terms)
@@ -639,3 +652,350 @@ def test_adversarial_input_is_searched_in_well_under_a_second(
 
     assert time.perf_counter() - started < 2  # about 0.1 s here
     assert isinstance(hits, list)
+
+
+def result(**changes: object) -> SearchResult:
+    fields: dict[str, object] = {
+        "source": "docs",
+        "path": "guides/a.md",
+        "title": "Guide",
+        "heading_path": ("Guide", "Alpha"),
+        "start_line": 3,
+        "end_line": 7,
+        "text": "alpha text",
+        "snippet": "alpha...",
+        "score": 1.5,
+        "content_hash": "abc",
+        "synced_at": "2026-01-02T03:04:05Z",
+        "revision": None,
+        "revision_dirty": None,
+    }
+    return SearchResult(**{**fields, **changes})  # type: ignore[arg-type]
+
+
+def test_a_citation_is_the_source_the_path_and_the_line_or_the_range_of_lines() -> None:
+    assert result(start_line=3, end_line=7).citation == "docs/guides/a.md:3-7"
+    assert result(start_line=3, end_line=4).citation == "docs/guides/a.md:3-4"
+    assert result(start_line=3, end_line=3).citation == "docs/guides/a.md:3"
+
+
+def test_a_result_holds_the_fields_of_its_passage_its_document_and_its_source(
+    tower: Tower, tmp_path: Path
+) -> None:
+    add_source(tower, tmp_path, {"guides/a.md": SECTIONS, "b.md": OTHER})
+    tower.sync()
+
+    [found] = ask(tower, "beta")
+
+    [(passage_id, text, start, end, hash_, synced)] = rows(
+        tower,
+        "SELECT p.id, p.text, p.start_line, p.end_line, d.content_hash, d.synced_at"
+        " FROM passages p JOIN documents d ON d.id = p.document_id"
+        " WHERE d.path = 'guides/a.md' AND p.heading_path LIKE '%Beta%'",
+    )
+    assert passage_id
+    assert found.source == "docs"
+    assert found.path == "guides/a.md"
+    assert found.title == "Guide"
+    assert found.heading_path == ("Guide", "Beta")
+    assert (found.start_line, found.end_line) == (start, end)
+    assert found.start_line < found.end_line
+    assert found.text == text == "## Beta\n\nbeta text"
+    assert found.snippet == text
+    assert found.score > 0
+    assert found.content_hash == hash_
+    assert found.synced_at == synced
+    assert (found.revision, found.revision_dirty) == (None, None)
+    assert found.citation == f"docs/guides/a.md:{start}-{end}"
+    assert dataclasses.is_dataclass(found)
+    assert [f.name for f in dataclasses.fields(found)] == [
+        "source",
+        "path",
+        "title",
+        "heading_path",
+        "start_line",
+        "end_line",
+        "text",
+        "snippet",
+        "score",
+        "content_hash",
+        "synced_at",
+        "revision",
+        "revision_dirty",
+    ]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        found.score = 0.0  # type: ignore[misc]
+
+
+def test_a_passage_of_one_line_is_cited_by_that_line(tower: Tower, tmp_path: Path) -> None:
+    add_source(tower, tmp_path, {"one.txt": "just a line\n"})
+    tower.sync()
+
+    [found] = ask(tower, "line")
+
+    assert (found.start_line, found.end_line) == (1, 1)
+    assert found.citation == "docs/one.txt:1"
+    assert found.heading_path == ()
+
+
+def test_a_heading_path_with_quotes_and_unicode_is_decoded(tower: Tower, tmp_path: Path) -> None:
+    add_source(tower, tmp_path, {"a.md": '# Café "Ünï"\n\n## 日本語 \\ x\n\nzebra\n'})
+    tower.sync()
+
+    [found] = ask(tower, "zebra")
+
+    assert found.heading_path == ('Café "Ünï"', "日本語 \\ x")
+
+
+def test_a_git_source_gives_its_commit_and_whether_it_was_dirty_and_a_folder_gives_none(
+    tower: Tower, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    commit(repo, {"r.md": "# Repo\n\nzebra\n"}, "first")
+    head = git(repo, "rev-parse", "HEAD").strip()
+    tower.add_source(repo, name="repo")
+    add_source(tower, tmp_path, {"d.md": "# Dir\n\nzebra\n"})
+    tower.sync()
+
+    by_source = {r.source: r for r in ask(tower, "zebra")}
+    write_files(repo, {"r.md": "# Repo\n\nzebra again\n"})
+    tower.sync()
+    dirty = {r.source: r for r in ask(tower, "zebra")}
+
+    assert by_source["repo"].revision == dirty["repo"].revision == head
+    assert by_source["repo"].revision_dirty is False
+    assert dirty["repo"].revision_dirty is True
+    assert (by_source["docs"].revision, by_source["docs"].revision_dirty) == (None, None)
+    assert (dirty["docs"].revision, dirty["docs"].revision_dirty) == (None, None)
+
+
+def test_the_snippet_is_the_text_around_the_match_cut_with_dots_and_no_markers(
+    tower: Tower, tmp_path: Path
+) -> None:
+    long_text = (
+        " ".join(f"before{i}" for i in range(40))
+        + " zebra "
+        + " ".join(f"after{i}" for i in range(40))
+    )
+    add_source(tower, tmp_path, {"a.txt": long_text + "\n", "b.txt": "zebra\n"})
+    tower.sync()
+
+    found = {r.path: r for r in ask(tower, "zebra")}
+    cut, short = found["a.txt"], found["b.txt"]
+
+    assert short.snippet == short.text == "zebra"
+    assert cut.text == long_text
+    assert cut.snippet.startswith("...")
+    assert cut.snippet.endswith("...")
+    assert "zebra" in cut.snippet
+    assert not set("<>[]") & set(cut.snippet)
+    assert 20 <= len(cut.snippet.split()) <= 26
+
+
+def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
+    tower: Tower, tmp_path: Path
+) -> None:
+    add_source(tower, tmp_path, {"a.md": SECTIONS})
+    tower.sync()
+    found = ask(tower, "beta")
+
+    document = results_to_dict("beta", found)
+
+    [one] = found
+    assert document == {
+        "schema_version": 1,
+        "query": "beta",
+        "results": [
+            {
+                "citation": one.citation,
+                "source": "docs",
+                "path": "a.md",
+                "title": "Guide",
+                "heading_path": ["Guide", "Beta"],
+                "start_line": one.start_line,
+                "end_line": one.end_line,
+                "score": one.score,
+                "snippet": one.snippet,
+                "text": one.text,
+                "content_hash": one.content_hash,
+                "synced_at": one.synced_at,
+                "revision": None,
+                "revision_dirty": None,
+            }
+        ],
+    }
+    assert list(document["results"][0]) == [  # type: ignore[index]
+        "citation",
+        "source",
+        "path",
+        "title",
+        "heading_path",
+        "start_line",
+        "end_line",
+        "score",
+        "snippet",
+        "text",
+        "content_hash",
+        "synced_at",
+        "revision",
+        "revision_dirty",
+    ]
+    assert json.loads(json.dumps(document)) == document
+    assert results_to_dict("none", []) == {"schema_version": 1, "query": "none", "results": []}
+
+
+FILES = {
+    "guides/a.md": "# Guide\n\nzebra\n",
+    "guides/deep/b.md": "# Deep\n\nzebra\n",
+    "c.txt": "zebra\n",
+    "d.rst": "Dee\n===\n\nzebra\n",
+    "E.MD": "# Upper\n\nzebra\n",
+}
+
+
+@pytest.fixture
+def two_sources(tower: Tower, tmp_path: Path) -> Tower:
+    add_source(tower, tmp_path, FILES)
+    other = tmp_path / "other"
+    other.mkdir()
+    write_files(other, {"guides/a.md": "# Guide\n\nzebra\n", "z.md": "# Z\n\nzebra\n"})
+    tower.add_source(other, name="other")
+    tower.sync()
+    return tower
+
+
+def where(found: list[SearchResult]) -> list[str]:
+    return sorted(f.citation.rsplit(":", 1)[0] for f in found)
+
+
+def test_without_a_filter_every_passage_is_a_candidate(two_sources: Tower) -> None:
+    assert len(ask(two_sources, "zebra")) == 7
+    assert len(ask(two_sources, "zebra", sources=[], paths=[], types=[])) == 7
+
+
+def test_a_source_filter_keeps_the_passages_of_the_sources_named(two_sources: Tower) -> None:
+    assert where(ask(two_sources, "zebra", sources=["other"])) == [
+        "other/guides/a.md",
+        "other/z.md",
+    ]
+    assert len(ask(two_sources, "zebra", sources=["docs"])) == 5
+    assert len(ask(two_sources, "zebra", sources=["docs", "other"])) == 7
+    assert len(ask(two_sources, "zebra", sources=["docs", "docs"])) == 5
+
+
+def test_an_unknown_source_is_an_error_even_among_known_ones(two_sources: Tower) -> None:
+    with pytest.raises(SourceNotFoundError, match="no source named 'nope'"):
+        ask(two_sources, "zebra", sources=["docs", "nope"])
+    with pytest.raises(SourceNotFoundError):
+        ask(two_sources, "", sources=["nope"])
+    with pytest.raises(SourceNotFoundError):
+        ask(two_sources, "zebra", sources=["\udc80"])
+
+
+def test_a_path_filter_is_an_fnmatch_glob_on_the_path_in_the_source(two_sources: Tower) -> None:
+    assert where(ask(two_sources, "zebra", paths=["guides/*"])) == [
+        "docs/guides/a.md",
+        "docs/guides/deep/b.md",
+        "other/guides/a.md",
+    ]
+    assert where(ask(two_sources, "zebra", paths=["*/b.md"])) == ["docs/guides/deep/b.md"]
+    assert where(ask(two_sources, "zebra", paths=["c.t?t", "z.md"])) == ["docs/c.txt", "other/z.md"]
+    assert where(ask(two_sources, "zebra", paths=["*.md"])) == [
+        "docs/guides/a.md",
+        "docs/guides/deep/b.md",
+        "other/guides/a.md",
+        "other/z.md",
+    ]
+    assert ask(two_sources, "zebra", paths=["nothing"]) == []
+
+
+def test_a_path_glob_is_case_sensitive_and_a_path_has_no_leading_folder(
+    two_sources: Tower,
+) -> None:
+    assert where(ask(two_sources, "zebra", paths=["e.md"])) == []
+    assert where(ask(two_sources, "zebra", paths=["E.MD"])) == ["docs/E.MD"]
+    assert where(ask(two_sources, "zebra", paths=["docs/*"])) == []
+
+
+def test_a_glob_that_is_not_utf8_matches_nothing(two_sources: Tower) -> None:
+    assert ask(two_sources, "zebra", paths=["\udc80"]) == []
+    assert len(ask(two_sources, "zebra", paths=["\udc80", "z.md"])) == 1
+
+
+def test_a_type_filter_is_the_name_of_a_parser(two_sources: Tower) -> None:
+    assert where(ask(two_sources, "zebra", types=["text"])) == ["docs/c.txt"]
+    assert where(ask(two_sources, "zebra", types=["rst"])) == ["docs/d.rst"]
+    assert len(ask(two_sources, "zebra", types=["markdown"])) == 5  # E.MD too: suffixes fold case
+    assert len(ask(two_sources, "zebra", types=["text", "rst"])) == 2
+    assert ask(two_sources, "zebra", types=["python"]) == []
+
+
+def test_an_unknown_type_is_an_error_that_names_the_types(two_sources: Tower) -> None:
+    with pytest.raises(KarazhanError) as caught:
+        ask(two_sources, "zebra", types=["markdown", "docx"])
+
+    message = str(caught.value)
+    assert "'docx'" in message
+    assert all(name in message for name in PARSERS)
+    with pytest.raises(KarazhanError):
+        ask(two_sources, "", types=["docx"])
+
+
+def test_the_filters_combine_with_and_between_them_and_or_within_one(two_sources: Tower) -> None:
+    assert where(ask(two_sources, "zebra", sources=["docs"], paths=["guides/*"])) == [
+        "docs/guides/a.md",
+        "docs/guides/deep/b.md",
+    ]
+    assert where(ask(two_sources, "zebra", paths=["guides/*"], types=["markdown"])) == [
+        "docs/guides/a.md",
+        "docs/guides/deep/b.md",
+        "other/guides/a.md",
+    ]
+    assert where(
+        ask(
+            two_sources, "zebra", sources=["other"], paths=["guides/*", "c.txt"], types=["markdown"]
+        )
+    ) == ["other/guides/a.md"]
+    assert ask(two_sources, "zebra", sources=["other"], types=["text"]) == []
+    assert where(
+        ask(
+            two_sources,
+            "zebra",
+            sources=["docs", "other"],
+            paths=["z.md", "d.rst"],
+            types=["rst", "markdown"],
+        )
+    ) == ["docs/d.rst", "other/z.md"]
+
+
+def test_the_limit_applies_after_the_filters(tower: Tower, tmp_path: Path) -> None:
+    library(tower, tmp_path, {f"better{i}": "zebra zebra zebra" for i in range(5)})
+    other = tmp_path / "other"
+    other.mkdir()
+    write_files(other, {"worse.md": "# Note\n\nzebra filler filler filler filler\n"})
+    tower.add_source(other, name="other")
+    tower.sync()
+
+    assert named(ask(tower, "zebra", limit=2)) != ["worse.md"]
+    assert named(ask(tower, "zebra", limit=1, sources=["other"])) == ["worse.md"]
+    assert named(ask(tower, "zebra", limit=3, paths=["w*"])) == ["worse.md"]
+
+
+def test_the_fallback_honours_the_filters_too(tower: Tower, tmp_path: Path) -> None:
+    library(tower, tmp_path, {"both": "alpha beta", "docs-alpha": "alpha"})
+    other = tmp_path / "other"
+    other.mkdir()
+    write_files(
+        other,
+        {"alpha.md": "# Note\n\nalpha\n", "beta.md": "# Note\n\nbeta\n"}
+        | {f"f{i}.md": "# Note\n\nfiller\n" for i in range(6)},
+    )
+    tower.add_source(other, name="other")
+    tower.sync()
+
+    everywhere = named(ask(tower, "alpha beta"))
+    assert everywhere[0] == "both.md"
+    assert sorted(everywhere) == ["alpha.md", "beta.md", "both.md", "docs-alpha.md"]
+    assert sorted(named(ask(tower, "alpha beta", sources=["other"]))) == ["alpha.md", "beta.md"]

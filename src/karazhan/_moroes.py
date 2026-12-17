@@ -132,12 +132,18 @@ def _open(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
 
 
+def _path_matches(path: str, glob: str | None) -> bool:
+    """The SQL function behind a path filter: ``purge``'s rule, ``fnmatch`` and case-sensitive."""
+    return glob is not None and fnmatch.fnmatchcase(path, glob)
+
+
 def connect(database: Path) -> sqlite3.Connection:
     connection = _open(database)
     connection.execute("PRAGMA foreign_keys = ON")
     # A deleted page is overwritten with zeros, so text that was removed (a document that changed, a
     # purge) does not stay readable in the file's free pages.
     connection.execute("PRAGMA secure_delete = ON")
+    connection.create_function("karazhan_path_matches", 2, _path_matches, deterministic=True)
     return connection
 
 
@@ -1055,26 +1061,128 @@ def compile_options(connection: sqlite3.Connection) -> list[str]:
 
 @dataclass(frozen=True)
 class Hit:
-    """A passage the index found: its id, and ``score``, the negated BM25 (higher is better)."""
+    """A passage the index found, as stored with its document and source.
+
+    ``heading_path`` is the JSON text the passage is stored with, and ``score`` the negated BM25
+    (higher is better). ``synced_at`` and ``content_hash`` are the document's, ``revision`` and
+    ``revision_dirty`` the source's.
+    """
 
     id: int
+    source: str
+    path: str
+    title: str
+    heading_path: str
+    start_line: int
+    end_line: int
+    text: str
+    snippet: str
     score: float
+    content_hash: str
+    synced_at: str
+    revision: str | None
+    revision_dirty: bool | None
+
+
+@dataclass(frozen=True)
+class Filters:
+    """What narrows a search: the passage must satisfy all three, and any one of each one's values.
+
+    ``sources`` are source names, ``paths`` are ``fnmatch`` globs on the document's path in its
+    source, ``types`` are parser names. An empty one narrows nothing.
+    """
+
+    sources: tuple[str, ...] = ()
+    paths: tuple[str, ...] = ()
+    types: tuple[str, ...] = ()
+
+
+HIT_SELECT = (
+    "SELECT p.id, s.name, d.path, d.title, p.heading_path, p.start_line, p.end_line, p.text,"
+    " snippet(passages_fts, 0, '', '', '...', 24), bm25(passages_fts, ?, ?, ?, ?) AS rank,"
+    " d.content_hash, d.synced_at, s.revision, s.revision_dirty"
+    " FROM passages_fts JOIN passages p ON p.id = passages_fts.rowid"
+    " JOIN documents d ON d.id = p.document_id JOIN sources s ON s.id = d.source_id"
+    " WHERE passages_fts MATCH ?"
+)
+
+
+def require_sources(connection: sqlite3.Connection, names: Sequence[str]) -> None:
+    """Raise ``SourceNotFoundError`` for the first of ``names`` that is not a registered source."""
+    for name in names:
+        if not _source_rows(connection, "WHERE s.name = ?", name):
+            raise _no_such_source(name)
+
+
+def _filter_clauses(filters: Filters) -> tuple[str, list[str | None]]:
+    """The ``AND`` clauses of ``filters`` and the values to bind, in the order of the clauses."""
+    clauses: list[str] = []
+    values: list[str | None] = []
+    if filters.sources:
+        clauses.append(f"s.name IN ({', '.join('?' * len(filters.sources))})")
+        values += filters.sources
+    if filters.paths:
+        matches = " OR ".join(["karazhan_path_matches(d.path, ?)"] * len(filters.paths))
+        clauses.append(f"({matches})")
+        # A glob that is not UTF-8 cannot be bound: NULL stands for it, and matches nothing.
+        values += [glob if is_utf8(glob) else None for glob in filters.paths]
+    if filters.types:
+        clauses.append(f"d.parser IN ({', '.join('?' * len(filters.types))})")
+        values += filters.types
+    return "".join(f" AND {clause}" for clause in clauses), values
 
 
 def search(
-    connection: sqlite3.Connection, match: str, limit: int, weights: Sequence[float]
+    connection: sqlite3.Connection,
+    match: str,
+    limit: int,
+    weights: Sequence[float],
+    filters: Filters,
 ) -> list[Hit]:
-    """The passages an FTS5 ``match`` expression finds, best first, at most ``limit``.
+    """The passages an FTS5 ``match`` expression finds within ``filters``, best first.
 
     ``weights`` are BM25's, one per column of the index in its order; equal scores keep the order
-    of the passage ids, so the answer is the same every time.
+    of the passage ids, so the answer is the same every time. At most ``limit`` come back, and the
+    filters apply before that.
     """
+    where, values = _filter_clauses(filters)
     rows = connection.execute(
-        "SELECT rowid, bm25(passages_fts, ?, ?, ?, ?) AS rank FROM passages_fts"
-        " WHERE passages_fts MATCH ? ORDER BY rank, rowid LIMIT ?",
-        (*weights, match, limit),
+        f"{HIT_SELECT}{where} ORDER BY rank, p.id LIMIT ?", (*weights, match, *values, limit)
     )
-    return [Hit(id_, -rank) for id_, rank in rows]
+    return [
+        Hit(
+            id_,
+            source,
+            path,
+            title,
+            heading_path,
+            start_line,
+            end_line,
+            text,
+            snippet,
+            -rank,
+            content_hash,
+            synced_at,
+            revision,
+            None if dirty is None else bool(dirty),
+        )
+        for (
+            id_,
+            source,
+            path,
+            title,
+            heading_path,
+            start_line,
+            end_line,
+            text,
+            snippet,
+            rank,
+            content_hash,
+            synced_at,
+            revision,
+            dirty,
+        ) in rows
+    ]
 
 
 def term_passages(connection: sqlite3.Connection, literal: str) -> int:

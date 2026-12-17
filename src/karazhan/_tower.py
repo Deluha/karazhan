@@ -12,6 +12,7 @@ from types import TracebackType
 from typing import Self
 
 from karazhan import _curator, _moroes, _sources
+from karazhan._attumen import SearchResult
 from karazhan._curator import SourceSync
 from karazhan._errors import (
     ConfigError,
@@ -498,6 +499,15 @@ class PurgeReport:
 def sources_to_dict(sources: list[SourceInfo]) -> dict[str, object]:
     """The ``--json`` document of ``source list``: the sources, each without its own version."""
     return {"schema_version": JSON_SCHEMA_VERSION, "sources": [s._fields() for s in sources]}
+
+
+def results_to_dict(query: str, results: Sequence[SearchResult]) -> dict[str, object]:
+    """The ``--json`` document of ``search``: the query and the results, each without a version."""
+    return {
+        "schema_version": JSON_SCHEMA_VERSION,
+        "query": query,
+        "results": [result._fields() for result in results],
+    }
 
 
 def _source_info(row: _moroes.SourceRow) -> SourceInfo:
