@@ -85,9 +85,44 @@ while the version is 0.x, a minor release may break a public item, and the entry
   upgrades a tower made by an earlier build, after a backup. `status` now counts the documents built by
   an older parser or chunker as stale, and `meta.fingerprint` records the parsers' versions and the
   chunker's settings.
+- Maiden of Virtue, hygiene. Secret redaction at ingestion: before a document is parsed, text that matches
+  a credential pattern is replaced by `[REDACTED:<rule>]` (a private-key block keeps its `BEGIN` and `END`
+  lines), so no passage, title or heading path holds it, and the sync carries on with the file. The
+  patterns are the default rules of gitleaks v8.30.1 (MIT, vendored with its licence in the package, no
+  new dependency, no download) with Karazhan's own overlay, which is part of the tower's fingerprint.
+  Only the secret is replaced and no line is added or removed, so citations stay true. `karazhan sync`
+  gains a `redacted` column; its `--json` gains `redacted` and `redactions` (`path`, `rule`, `line`, never
+  the secret) for each source and `totals.redacted`; `--verbose` lists the documents with redactions on
+  standard error. `Tower.sync` returns them in `SourceSync.redacted`, `SourceSync.redactions` and
+  `SyncReport.redacted`, with the new `Redaction`.
+- `karazhan purge (--source NAME | --path GLOB [--source NAME] | --text TEXT) [--yes] [--dry-run]`, with
+  `--tower` and `--json`, and `Tower.purge` with `PurgeReport` and `PurgedDocument`: remove a source, the
+  documents whose path matches a glob, or every document with a passage that holds a text, and clear it
+  from the tower file as well as from query results. It asks first (standard error, default No) unless
+  `--yes` is given, and needs `--yes` when not run at a terminal. After a purge that removed something, a
+  note on standard error says when backups in `.karazhan/backups/` predate it; and for a path or text purge,
+  that the next sync indexes the files again unless they are ignored.
+- Schema 3 (`0003_redaction_version.sql`): `documents.redaction_version`; `karazhan migrate` upgrades a
+  tower made by an earlier build, after a backup.
+- A test that runs every command against a read-only source, and against sources whose write calls are
+  guarded, so that a write to, a move of or a deletion in a source fails it. Git is run with
+  `--no-optional-locks`.
+- The threat model in `SECURITY.md`, and "What Karazhan stores and what it never does" in `README.md`.
 
 ### Changed
 
 - The project is named Karazhan; it was planned as Project Karazhan.
+- Every connection to a tower sets `PRAGMA secure_delete = ON`: a deleted page is overwritten, so text
+  that was removed (a document that changed, a source removed) does not stay readable in the free pages of
+  the tower file.
+- A document redacted with another ruleset, or built before redaction existed, is stale (`status`
+  counts it), so the next `karazhan sync` reads every file again and redacts it. Backups made before that
+  keep the old text.
+
+### Security
+
+- Karazhan's threat model is in `SECURITY.md`: the tower is a plaintext copy of what was indexed, secret
+  redaction is best-effort pattern matching and not a security boundary, and `karazhan purge` does not
+  reach backups, exports or copies of the disk.
 
 [Unreleased]: https://github.com/Deluha/karazhan/commits/main

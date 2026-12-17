@@ -286,6 +286,18 @@ an error. A value that is not accepted is an error that names the key and the fi
 drive; it does not move it back, so set `journal_mode = "wal"` and run `karazhan migrate` for that. `wal`
 and `delete` set the mode by hand.
 
+### What Karazhan stores and what it never does
+
+A tower is a plaintext copy of what you indexed: the text of the passages, the titles and headings, and
+the paths of the files, in one SQLite file that is not encrypted. Whoever can read the file, a copy of it
+(`export`, the backups in `.karazhan/backups/`) or its disk can read that text, so keep it where you would
+keep the files. Secrets are replaced before they are stored (see *Syncing*), by pattern matching that
+misses what its rules do not know: it is not a security boundary. `karazhan purge` removes text from the
+tower and from its file, not from the copies made earlier. Karazhan never writes to, moves or deletes a
+file in a source, and it makes no network call unless you switch a remote source or a model download on.
+[`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) has the threat model, with what
+redaction misses and what a purge does not reach.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -329,7 +341,7 @@ release may break a public item, with a release-notes entry. Machine-readable ou
 | [`AGENTS.md`](https://github.com/Deluha/karazhan/blob/main/AGENTS.md) | Coding agents: the contract they follow here; `CLAUDE.md` imports it for Claude Code, and `.claude/` holds the detail |
 | [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md) | What is planned, phase by phase, with the owner's decisions |
 | [`RELEASE_NOTES.md`](https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md) | What changed in each release |
-| [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | How to report a vulnerability, and the supported versions |
+| [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | The threat model, how to report a vulnerability, and the supported versions |
 | [`CODE_OF_CONDUCT.md`](https://github.com/Deluha/karazhan/blob/main/CODE_OF_CONDUCT.md) | How we treat each other |
 
 ## License
