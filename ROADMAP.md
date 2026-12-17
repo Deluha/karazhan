@@ -603,6 +603,12 @@ Confirmed at sign-off (owner, 2026-12-17):
   request: the latency of filtered queries and of queries whose every term is common, the question kind's
   own p95 above 100 ms while the blended p95 passes, and a few code points that Python and SQLite class
   differently.
+- After the second review (owner, 2026-12-17): a query uses at most 32 words in all, a word being a run of
+  letters and digits (`parse_config` is two), replacing the cap of 32 terms; the term that passes the cap is
+  cut after its last word within it and loses a prefix `*`, the terms after it are dropped (a 2,000-word
+  phrase took 3.3 s). `purge` merges the index inside its delete transaction, so a refused merge purges
+  nothing; each search reads one snapshot. Known limitations: a heading with a tab or newline indexes a
+  glued word, duplicate terms collapse by `casefold`, bidirectional controls are not escaped.
 
 ### Phase 7 — Chess Event: evaluation
 
