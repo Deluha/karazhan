@@ -27,10 +27,12 @@ says what that file holds, what the protections around it are, and what they are
 ### What the tower holds
 
 The tower (`.karazhan/tower.db`) is a plaintext copy of what was indexed: the text of every passage, each
-document's title and heading paths, and the paths of the files. It is an ordinary SQLite file and is not
-encrypted. Anyone who can read it can read the indexed text, and the same goes for its write-ahead log
-(`tower.db-wal`) or rollback journal, the files `karazhan export` writes and the backups in
-`.karazhan/backups/` that `karazhan migrate` makes. Karazhan creates the folder owner-only (`0700`, the
+document's title and heading paths, and the paths of the files. It also holds a full-text index of the
+passages (FTS5), a second plaintext copy of that text, the titles, the heading paths and the paths, in
+the tower file and its log like the first. It is an ordinary SQLite file and is not encrypted. Anyone who
+can read it can read the indexed text, and the same goes for its write-ahead log (`tower.db-wal`) or
+rollback journal, the files `karazhan export` writes and the backups in `.karazhan/backups/` that
+`karazhan migrate` makes. Karazhan creates the folder owner-only (`0700`, the
 database `0600`) and `karazhan doctor` checks it, but who can read the tower, a copy of it, or the disk it
 sits on is for you to decide with file permissions and disk encryption. On Windows, files inherit the
 permissions of the folder that holds them and Karazhan claims no guard there. Do not commit a tower; the
@@ -89,10 +91,20 @@ and Karazhan does not rewrite them.
 that holds a given text, and then clears that text from the file, not only from query results. It deletes
 the rows in one transaction, overwrites the deleted pages (`secure_delete`), empties the write-ahead log
 (a `TRUNCATE` checkpoint) and rebuilds the file (`VACUUM`), so neither the tower file nor its log keeps the
-text. When another process is reading the tower and prevents that, `purge` fails with a message rather than
+text. In the same transaction as the delete it merges the full-text index (FTS5 `optimize`), which
+otherwise keeps the terms of a removed passage in its segments; the index's own `secure-delete` option
+needs SQLite 3.42 and is not used. If that transaction is refused, nothing is purged and `purge` says so.
+When another process is reading the tower and prevents the rest, `purge` fails with a message rather than
 claim a scrub it did not do. Pages that a build without `secure_delete` (before this release) freed are
 scrubbed only by a `purge` that removes something, which rebuilds the file (`VACUUM`); one that matches
 nothing writes nothing and rebuilds nothing.
+
+A `sync` that changes or removes a passage, or `source remove`, is not a purge: the terms of the old text
+stay in the segments of the full-text index until FTS5 merges them or a purge runs, as the freed pages of
+the file do. A `purge` that removes something also merges the index, so it clears what a removed source
+left; one that matches nothing writes nothing and merges nothing. To make a source's text leave the file,
+use `purge --source NAME` rather than `source remove`. A `karazhan export` copies those segments too
+(`VACUUM INTO` keeps them), so run a purge that removes something before you export.
 
 It does not reach:
 

@@ -111,6 +111,50 @@ while the version is 0.x, a minor release may break a public item, and the entry
   that the next sync indexes the files again unless they are ignored.
 - Schema 3 (`0003_redaction_version.sql`): `documents.redaction_version`; `karazhan migrate` upgrades a
   tower made by an earlier build, after a backup.
+- Attumen, lexical search, first step. Schema 4 (`0004_search_index.sql`): an FTS5 index over the
+  passages (their text, heading path, document title and file path; tokenizer `porter unicode61
+  remove_diacritics 2`, provisional), filled from the passages already stored and kept in step by
+  triggers, so `sync` and `purge` update it in the same transaction; `karazhan migrate` upgrades a tower
+  made by an earlier build, after a backup. The index holds the redacted text. `meta.fingerprint` records
+  the `tokenizer` once a sync has run; `status` shows it, and no document becomes stale through it.
+  A `purge` that removes something merges the index (FTS5 `optimize`) in the transaction of its delete,
+  before it rebuilds the file, so the index forgets what was removed; if the merge is refused, nothing is
+  purged.
+- Attumen, lexical search: `karazhan search QUERY [-n/--limit N] [--source NAME]... [--path GLOB]...
+  [--type TYPE]...`, with `--tower` and `--json`, and `Tower.search(query, *, limit=10, sources=None,
+  paths=None, types=None)`, which returns `SearchResult`s (new public names; `heading_path` is a tuple).
+  A query is never search syntax: text in a pair of `"` is a phrase, a word ending in `*` is a prefix of
+  a word's English stem (`run*`, not `runn*`), a word with no letter or digit is dropped, and a query
+  uses at most 32 words in all, counting every word
+  of a phrase and every word of a term as the index reads it (a term past the limit is cut after its last
+  word within it, and a prefix loses its `*`). Passages with every word come first; when there are fewer
+  than the limit and the query has two words or more, passages with any word fill the rest, leaving out a
+  word found in more than half of all the passages unless every word is.
+  Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1, provisional); the
+  order is the contract and `score`, the negated BM25, compares only within one query. Each result
+  carries its citation (`SOURCE/PATH:START-END`, or `SOURCE/PATH:N` for one line), title, heading path,
+  line range, text, snippet, the document's content hash and sync time, and the source's revision and
+  whether its work tree was dirty at the last sync. The filters are repeatable, any value of one and all
+  of the three: a source by name (an unknown one is an error), a path by `fnmatch` glob on the path in the
+  source, a type by parser name (`html`, `markdown`, `python`, `rst`, `text`); the limit applies after
+  them. Human output is the citation, the heading path and an indented snippet per result; with no match
+  nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
+  code is 0. At a terminal, when something matches, standard error also shows `Attumen found N passages
+  in T ms`. `--json` has `schema_version`, `query` and `results`. The limit is 1 to 2**63 - 1 (a larger
+  one is a usage error, and a `ValueError` from `Tower.search`, which raises a `TypeError` for a limit that
+  is not an `int`). A query that starts with `-` is taken as an option: put `--` before it (`karazhan
+  search -- "-the"`). Both tiers of a search read one snapshot of the tower, so a sync that commits
+  meanwhile cannot show a rewritten passage twice. The human layout spells out control characters of the
+  text as `\x1b`, and every command prints a character the console cannot encode as `\u65e5` instead of
+  failing. `source remove`, like a `sync` that changes a passage, leaves the old terms in the full-text
+  index, and so in a `karazhan export`, until FTS5 merges them or a purge that removes something does; to
+  make a source's text leave the file, use `purge --source NAME`.
+- The latency check of the design envelope: `tests/test_latency.py` builds a generated tower of 100,000
+  passages and times 200 searches (questions, keywords, an identifier, a prefix, a phrase) through
+  `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It runs in CI as
+  `ci-latency`, and locally with `KARAZHAN_LATENCY=1`. To meet it, search ranks and cuts the hits inside the
+  index before it reads their documents and sources, which halves the time of a query that matches most of
+  the tower, such as a prefix of a common word; the results and their order are unchanged.
 - A test that runs every command against a read-only source, and against sources whose write calls are
   guarded, so that a write to, a move of or a deletion in a source fails it. Git is run with
   `--no-optional-locks`.

@@ -11,6 +11,8 @@ with sample rows.
    `tests/test_moroes.py` pins each one. Plain SQL only; the runner wraps it in one transaction and sets
    `user_version` itself. It turns foreign keys off for the migration and runs `foreign_key_check`
    before committing, so a table rebuild (create, copy, drop, rename) keeps the rows that point at it.
+   A rebuild of `documents` or `passages` drops and re-creates the `passages_fts_*` triggers, which keep
+   the search index in step; a passage's text is never updated in place.
 2. **Keep Moroes the only writer.** Every statement that reads or writes the new shape lives in
    `_moroes.py`; the lint ban on `sqlite3` keeps it there (hard rule 5).
 3. **Add the fixture.** Before merging, commit `tests/fixtures/towers/schema-NNNN.db` for the version

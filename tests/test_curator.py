@@ -858,7 +858,7 @@ def test_a_sync_records_what_the_tower_was_built_with_and_leaves_the_other_parts
     with closing(sqlite3.connect(tower.path)) as raw:
         raw.execute(
             "UPDATE meta SET value = ? WHERE key = 'fingerprint'",
-            (json.dumps({**_moroes.EMPTY_FINGERPRINT, "tokenizer": {"kept": True}}),),
+            (json.dumps({**_moroes.EMPTY_FINGERPRINT, "embedding": {"kept": True}}),),
         )
         raw.commit()
 
@@ -868,7 +868,8 @@ def test_a_sync_records_what_the_tower_was_built_with_and_leaves_the_other_parts
     assert fingerprint["parsers"] == {name: parser.version for name, parser in PARSERS.items()}
     assert fingerprint["chunker"] == _chunker.chunker_fingerprint()
     assert fingerprint["redaction"] == {"ruleset": "gitleaks-8.30.1", "karazhan": 1}
-    assert (fingerprint["tokenizer"], fingerprint["embedding"]) == ({"kept": True}, None)
+    assert fingerprint["tokenizer"] == {"tokenize": "porter unicode61 remove_diacritics 2"}
+    assert fingerprint["embedding"] == {"kept": True}
 
 
 def test_a_sync_stamps_who_wrote_the_tower_and_the_engine_prints_nothing(
@@ -1222,6 +1223,20 @@ def make_source(home: Path, name: str, files: dict[str, str | bytes]) -> Path:
     write_files(root, files)
     assert run("source", "add", name).exit_code == 0
     return root
+
+
+def test_status_shows_the_tokenizer_a_sync_recorded(home: Path) -> None:
+    make_source(home, "docs", {"a.md": SECTIONS})
+    assert json.loads(run("status", "--json").stdout)["fingerprint"]["tokenizer"] is None
+
+    assert run("sync").exit_code == 0
+
+    document = json.loads(run("status", "--json").stdout)
+    assert document["fingerprint"]["tokenizer"] == {
+        "tokenize": "porter unicode61 remove_diacritics 2"
+    }
+    assert document["stale_documents"] == 0
+    assert 'tokenizer {"tokenize": "porter unicode61 remove_diacritics 2"}' in run("status").stdout
 
 
 def test_sync_prints_the_signed_off_table(home: Path) -> None:

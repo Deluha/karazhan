@@ -1,24 +1,29 @@
 """The command line: every command, its output and its exit code."""
 
 import errno
+import itertools
 import json
+import os
+import re
 import runpy
 import shutil
 import sqlite3  # noqa: TID251 - plants a damaged, newer or foreign tower and reads a backup
 import stat
+import subprocess
 import sys
+import types
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner, Result
 
-from karazhan import Tower, __version__, _moroes
+from karazhan import Tower, __version__, _cli, _moroes
 from karazhan._cli import main
 from karazhan._errors import size_text
 from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
-from tests._git import commit, git
+from tests._git import commit, git, write_files
 from tests._towers import (
     INSERT_DOCUMENT,
     NEXT_SCHEMA,
@@ -30,7 +35,7 @@ from tests._towers import (
     writing,
 )
 
-COMMANDS = ["init", "status", "doctor", "export", "migrate", "purge"]
+COMMANDS = ["init", "status", "doctor", "export", "migrate", "purge", "search"]
 SOURCE_COMMANDS = [["source", "add"], ["source", "list"], ["source", "remove"]]
 
 
@@ -416,7 +421,9 @@ def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPat
     assert result.stderr == ""
 
 
-@pytest.mark.parametrize("arguments", [["status"], ["doctor"], ["export", "notes.db"]])
+@pytest.mark.parametrize(
+    "arguments", [["status"], ["doctor"], ["export", "notes.db"], ["search", "words"]]
+)
 def test_every_command_but_migrate_exits_3_on_an_older_tower(
     home: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
 ) -> None:
@@ -998,3 +1005,338 @@ def test_the_source_commands_need_a_tower(home: Path) -> None:
 
     assert result.exit_code == 1
     assert result.stderr.startswith("karazhan: tower not found in ")
+
+
+LONG = " ".join(f"word{i}" for i in range(30))
+NOTES = {
+    "guides/a.md": "# Guide\n\n## Alpha\n\nzebra text\n",
+    "b.txt": "zebra\nsecond line\n",
+    "c.md": "# Long\n\n" + LONG + " zebra " + LONG.replace("word", "more") + "\n",
+}
+
+
+def searchable(home: Path, files: dict[str, str] | None = None) -> None:
+    """A source named docs, synced, in the tower of the current directory."""
+    docs = home / "docs"
+    docs.mkdir(exist_ok=True)
+    write_files(docs, NOTES if files is None else files)
+    with Tower.open(home) as opened:
+        opened.add_source(docs, name="docs")
+        opened.sync()
+
+
+def at_terminal(monkeypatch: pytest.MonkeyPatch, *seconds: float) -> None:
+    """Make standard error a terminal, and the clock of the command read these times in turn."""
+    ticks = iter(seconds)
+    monkeypatch.setattr(_cli, "_is_terminal", lambda: True)
+    monkeypatch.setattr(_cli, "time", types.SimpleNamespace(perf_counter=lambda: next(ticks)))
+
+
+def test_search_prints_the_citation_the_heading_path_and_the_snippet(tower: Layout) -> None:
+    searchable(tower.root, {"guides/a.md": NOTES["guides/a.md"]})
+
+    result = run("search", "zebra")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert result.stdout == "docs/guides/a.md:3-5  Guide > Alpha\n  ## Alpha zebra text\n"
+
+
+def test_search_cites_a_passage_with_no_heading_by_its_path_alone_and_a_single_line_by_its_number(
+    tower: Layout,
+) -> None:
+    searchable(tower.root, {"b.txt": "zebra\n"})
+
+    result = run("search", "zebra")
+
+    assert result.stdout == "docs/b.txt:1\n  zebra\n"
+
+
+def test_search_separates_the_results_by_a_blank_line_and_wraps_the_snippet(
+    tower: Layout,
+) -> None:
+    searchable(tower.root, {k: v for k, v in NOTES.items() if k != "guides/a.md"})
+
+    result = run("search", "zebra")
+
+    assert result.stdout == (
+        "docs/b.txt:1-2\n"
+        "  zebra second line\n"  # the newline became a space
+        "\n"
+        "docs/c.md:1-3  Long\n"
+        "  ...word19 word20 word21 word22 word23 word24 word25 word26 word27 word28\n"
+        "  word29 zebra more0 more1 more2 more3 more4 more5 more6 more7 more8 more9\n"
+        "  more10 more11...\n"
+    )
+    assert max(len(line) for line in result.stdout.splitlines()) <= 78
+
+
+def test_search_spells_out_the_control_characters_of_the_text_and_json_keeps_them(
+    tower: Layout,
+) -> None:
+    hostile = "zebra \x1b]0;pwned\x07 and \x9b31m and \x7f"
+    searchable(tower.root, {"a.md": f"# Head\x1b[2J\n\n{hostile}\n"})
+
+    result = run("search", "zebra")
+
+    assert result.exit_code == 0
+    assert result.stdout == (
+        "docs/a.md:1-3  Head\\x1b[2J\n"
+        "  # Head\\x1b[2J zebra \\x1b]0;pwned\\x07 and \\x9b31m and \\x7f\n"
+    )
+    document = json.loads(run("search", "zebra", "--json").stdout)
+    assert hostile in document["results"][0]["text"]
+
+
+def test_search_does_not_fail_on_a_character_the_console_cannot_encode(tower: Layout) -> None:
+    # A redirect on Windows encodes with the code page; PYTHONIOENCODING stands in for it.
+    searchable(tower.root, {"a.md": "# Notes\n\nzebra 日本語 and ✓ \u00e9\n"})
+    environment = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+
+    done = subprocess.run(
+        [sys.executable, "-m", "karazhan", "search", "zebra"],
+        cwd=tower.root,
+        env=environment,
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert b"Traceback" not in done.stderr
+    # Text-mode standard output writes the platform's line ending (\r\n on Windows).
+    assert done.stdout.decode("cp1252").replace("\r\n", "\n") == (
+        "docs/a.md:1-3  Notes\n  # Notes zebra \\u65e5\\u672c\\u8a9e and \\u2713 \xe9\n"
+    )
+
+
+def test_search_wraps_a_snippet_at_78_columns_indent_included(tower: Layout) -> None:
+    words = (
+        " ".join(f"x{i:04d}" for i in range(15))
+        + " zebra "
+        + " ".join(f"y{i:04d}" for i in range(15))
+    )
+    searchable(tower.root, {"a.txt": words + "\n"})
+
+    _, *lines = run("search", "zebra").stdout.splitlines()
+
+    assert len(lines) >= 2
+    assert all(line.startswith("  ") for line in lines)
+    assert max(len(line) for line in lines) <= 78
+    for line, after in itertools.pairwise(lines):
+        # each line is as full as it can be: the next word would not have fitted
+        assert len(line) + 1 + len(after.split()[0]) > 78
+
+
+def test_search_with_json_prints_the_query_and_the_results(tower: Layout) -> None:
+    searchable(tower.root)
+
+    result = run("search", "zebra", "--json")
+
+    document = json.loads(result.stdout)
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert list(document) == ["schema_version", "query", "results"]
+    assert (document["schema_version"], document["query"]) == (1, "zebra")
+    [first] = [r for r in document["results"] if r["path"] == "guides/a.md"]
+    assert first["citation"] == "docs/guides/a.md:3-5"
+    assert first["heading_path"] == ["Guide", "Alpha"]
+    assert (first["source"], first["path"], first["title"]) == ("docs", "guides/a.md", "Guide")
+    assert first["revision"] is None
+    assert first["revision_dirty"] is None
+    assert len(document["results"]) == 3
+
+
+def test_search_with_json_and_no_match_has_an_empty_list_and_no_message(tower: Layout) -> None:
+    searchable(tower.root)
+
+    result = run("search", "nothing", "--json")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert json.loads(result.stdout) == {"schema_version": 1, "query": "nothing", "results": []}
+
+
+def test_search_with_no_match_says_so_on_standard_error_and_exits_0(tower: Layout) -> None:
+    searchable(tower.root)
+
+    result = run("search", "nothing")
+
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert result.stderr == 'karazhan: no passage matches "nothing"\n'
+
+
+def test_search_takes_a_query_that_starts_with_a_dash_after_two_dashes(tower: Layout) -> None:
+    searchable(tower.root, {"guides/a.md": NOTES["guides/a.md"]})
+
+    plain = run("search", "-zebra")
+    after = run("search", "--", "-zebra")
+
+    assert plain.exit_code == 2
+    assert (after.exit_code, after.stderr) == (0, "")
+    assert after.stdout.startswith("docs/guides/a.md:")
+    assert 'karazhan search -- "-the"' in run("search", "--help").output
+
+
+def test_search_spells_out_an_argument_that_is_not_text_in_its_message(tower: Layout) -> None:
+    searchable(tower.root)
+
+    result = run("search", "\udc80")
+
+    assert (result.exit_code, result.stdout) == (0, "")
+    assert result.stderr == 'karazhan: no passage matches "\\udc80"\n'
+
+
+@pytest.mark.parametrize("flag", ["-n", "--limit"])
+def test_search_limit_caps_the_results(tower: Layout, flag: str) -> None:
+    searchable(tower.root)
+
+    assert len(json.loads(run("search", "zebra", flag, "2", "--json").stdout)["results"]) == 2
+    assert len(json.loads(run("search", "zebra", "--json").stdout)["results"]) == 3
+    assert len(json.loads(run("search", "zebra", flag, "1", "--json").stdout)["results"]) == 1
+
+
+def test_search_without_a_limit_shows_ten(tower: Layout) -> None:
+    searchable(tower.root, {f"n{i:02d}.txt": "zebra\n" for i in range(12)})
+
+    assert len(json.loads(run("search", "zebra", "--json").stdout)["results"]) == 10
+
+
+def test_search_filters_by_source_path_and_type_each_repeatable(tower: Layout) -> None:
+    searchable(tower.root)
+    more = tower.root / "more"
+    more.mkdir()
+    write_files(more, {"z.md": "# Z\n\nzebra\n"})
+    assert run("source", "add", "more").exit_code == 0
+    assert run("sync").exit_code == 0
+
+    def cited(*arguments: str) -> list[str]:
+        result = run("search", "zebra", "--json", *arguments)
+        assert result.exit_code == 0, result.stderr
+        return sorted(r["citation"] for r in json.loads(result.stdout)["results"])
+
+    assert cited("--source", "more") == ["more/z.md:1-3"]
+    assert len(cited("--source", "more", "--source", "docs")) == 4
+    assert cited("--path", "*.txt") == ["docs/b.txt:1-2"]
+    assert cited("--path", "*.txt", "--path", "z.md") == ["docs/b.txt:1-2", "more/z.md:1-3"]
+    assert cited("--type", "text") == ["docs/b.txt:1-2"]
+    assert len(cited("--type", "text", "--type", "markdown")) == 4
+    assert cited("--source", "docs", "--path", "*.md", "--type", "markdown") == [
+        "docs/c.md:1-3",
+        "docs/guides/a.md:3-5",
+    ]
+    assert cited("--source", "more", "--type", "text") == []
+
+
+def test_search_takes_the_tower_from_its_flag(
+    home: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    fresh_tower(elsewhere)
+    docs = elsewhere / "docs"
+    docs.mkdir()
+    write_files(docs, {"a.txt": "zebra\n"})
+    with Tower.open(elsewhere) as opened:
+        opened.add_source(docs)
+        opened.sync()
+
+    result = run("search", "zebra", "--tower", str(elsewhere))
+
+    assert result.stdout == "docs/a.txt:1\n  zebra\n"
+
+
+def test_search_at_a_terminal_ends_with_the_banner_on_standard_error(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searchable(tower.root)
+    at_terminal(monkeypatch, 10.0, 10.5)
+
+    result = run("search", "zebra")
+
+    assert result.stderr == "Attumen found 3 passages in 500 ms\n"
+    assert result.stdout.startswith("docs/")
+
+
+def test_the_banner_says_one_passage_in_the_singular(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searchable(tower.root)
+    at_terminal(monkeypatch, 3.0, 3.0079)
+
+    assert run("search", "alpha").stderr == "Attumen found 1 passage in 7 ms\n"
+
+
+def test_no_banner_follows_the_no_match_message(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searchable(tower.root)
+    at_terminal(monkeypatch, 3.0, 3.0079)
+
+    assert run("search", "zzz").stderr == 'karazhan: no passage matches "zzz"\n'
+
+
+def test_the_banner_is_left_out_with_json_and_when_standard_error_is_not_a_terminal(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searchable(tower.root)
+
+    assert run("search", "zebra").stderr == ""
+    at_terminal(monkeypatch, 1.0, 2.0)
+    assert run("search", "zebra", "--json").stderr == ""
+
+
+def test_search_with_an_unknown_source_exits_1(tower: Layout) -> None:
+    searchable(tower.root)
+
+    result = run("search", "zebra", "--source", "nope")
+
+    assert_one_clean_line(
+        result, "karazhan: no source named 'nope'; \"karazhan source list\" shows the sources"
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["search"],
+        ["search", "zebra", "--type", "docx"],
+        ["search", "zebra", "--limit", "0"],
+        ["search", "zebra", "-n", "-3"],
+        ["search", "zebra", "-n", "many"],
+        ["search", "zebra", "-n", "99999999999999999999"],
+    ],
+)
+def test_search_usage_errors_exit_2(tower: Layout, arguments: list[str]) -> None:
+    searchable(tower.root)
+
+    result = run(*arguments)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+
+
+def test_search_names_the_file_types_it_knows_for_a_bad_type(tower: Layout) -> None:
+    result = run("search", "zebra", "--type", "docx")
+
+    assert "'docx' is not one of 'html', 'markdown', 'python', 'rst', 'text'" in result.stderr
+
+
+def test_search_needs_a_tower(home: Path) -> None:
+    result = run("search", "zebra")
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("karazhan: tower not found in ")
+
+
+def test_search_help_names_every_flag_in_plain_words() -> None:
+    result = run("search", "--help")
+
+    assert result.exit_code == 0
+    for flag in (
+        "-n, --limit",
+        "--source NAME",
+        "--path GLOB",
+        "--type [",
+        "--tower DIR",
+        "--json",
+    ):
+        assert flag in result.output
+    assert re.search(r"Attumen|Moroes|Medivh", result.output) is None

@@ -104,6 +104,11 @@ def steps(world: World) -> list[tuple[list[str], int]]:
         (["sync", "--dry-run"], 0),
         (["sync"], 0),
         (["sync", "--verbose", "repo"], 0),
+        (["search", "note"], 0),
+        (
+            ["search", "second note", "--source", "notes", "--path", "sub/*", "--type", "markdown"],
+            0,
+        ),
         (["status"], 0),
         (["doctor"], 0),
         (["export", str(world.out / "copy.db")], 0),

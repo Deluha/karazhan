@@ -2,6 +2,7 @@
 
 from importlib.metadata import version as _distribution_version
 
+from karazhan._attumen import SearchResult
 from karazhan._curator import Redaction, SourceSync
 from karazhan._errors import (
     KarazhanError,
@@ -35,6 +36,7 @@ __all__ = [
     "PurgeReport",
     "PurgedDocument",
     "Redaction",
+    "SearchResult",
     "SkippedFile",
     "SourceInfo",
     "SourceNotFoundError",

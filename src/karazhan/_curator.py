@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from karazhan import _moroes
+from karazhan._attumen import tokenizer_fingerprint
 from karazhan._chunker import CHUNKER_VERSION, Passage, chunk, chunker_fingerprint
 from karazhan._errors import reason, size_text
 from karazhan._ignore import IgnoreRules
@@ -132,6 +133,7 @@ def current_fingerprint(previous: dict[str, object]) -> dict[str, object]:
         **previous,
         "parsers": parser_versions(),
         "chunker": chunker_fingerprint(),
+        "tokenizer": tokenizer_fingerprint(),
         "redaction": dict(RULESET),
     }
 

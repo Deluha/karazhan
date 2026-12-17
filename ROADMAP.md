@@ -123,8 +123,8 @@ Phase 6 on, not first at release.
 | 2 — Foundations: agent guidance | Merged | [#4](https://github.com/Deluha/karazhan/pull/4) |
 | 3 — Moroes: the store | Merged | [#5](https://github.com/Deluha/karazhan/pull/5) |
 | 4 — The Curator: ingestion | Merged | [#6](https://github.com/Deluha/karazhan/pull/6) |
-| 5 — Maiden of Virtue: hygiene | In review | [#7](https://github.com/Deluha/karazhan/pull/7) |
-| 6 — Attumen: lexical search | Not started | |
+| 5 — Maiden of Virtue: hygiene | Merged | [#7](https://github.com/Deluha/karazhan/pull/7) |
+| 6 — Attumen: lexical search | In review | [#8](https://github.com/Deluha/karazhan/pull/8) |
 | 7 — Chess Event: evaluation | Not started | |
 | 8 — Shade of Aran: embeddings and vector search | Not started | |
 | 9 — Medivh: the query engine | Not started | |
@@ -546,6 +546,81 @@ The tokenizer and the column weights shipped here are provisional: Phase 7 sweep
 
 Sign-off: the provisional tokenizer and column weights; the query-building rule; the result
 model's fields and the citation format (ask-first from here on); the `search` flags and both output layouts.
+
+Confirmed at sign-off (owner, 2026-12-17):
+
+- Index: migration `0004` adds a regular FTS5 table `passages_fts(text, heading_path, title, path)` keyed
+  by the passage id, filled from the passages already stored and kept in step by triggers on passage insert
+  and delete and on a document's `path` or `title` change. It indexes the stored, redacted text. A regular
+  table, not external content: a cascade deletes the document before its passages, so a trigger could not
+  give the old values an external-content delete needs (medium-high confidence).
+- Tokenizer, provisional: `porter unicode61 remove_diacritics 2`; fingerprint `"tokenizer": {"tokenize":
+  "porter unicode61 remove_diacritics 2"}`, filled in by `sync` and pinned to the migration by a test. A
+  tokenizer change ships as a migration that rebuilds the index and makes no document stale. Column
+  weights, provisional and query-time: text 1.0, heading path 2.0, title 2.0, path 1.0.
+- `purge` runs FTS5 `optimize` before its `VACUUM`, so the index forgets removed passages; FTS5's
+  `secure-delete` needs SQLite 3.42 and is not used. A sync that changes a passage leaves its old terms in
+  the index until a merge or a purge, which `SECURITY.md` states.
+- Query building: a pair of `"` makes a phrase, an unpaired `"` is ignored; a word ending in `*` is a
+  prefix; every term or phrase is an FTS5 string with `"` doubled, so no input is syntax; a word with no
+  letter or digit is dropped; duplicates collapse; the first 32 terms are used; no term, no results. All
+  terms first; when that finds fewer than the limit and there are two terms or more, any term fills the
+  rest, leaving out a term found in more than half the passages unless every term is (BM25 gives such a
+  term no weight; measured 158 ms at p95 without the rule, 37 ms with it). The order is the contract;
+  `score` is the negated BM25, comparable within one query only.
+- Result model: `SearchResult` (in `__all__`) with `source`, `path`, `title`, `heading_path`, `start_line`,
+  `end_line`, `text`, `snippet` (FTS5 `snippet()`, about 24 tokens, `...` at a cut, no markers), `score`,
+  `content_hash`, `synced_at` (the document's), `revision`, `revision_dirty`, and the property `citation`:
+  `SOURCE/PATH:START-END`, or `SOURCE/PATH:N` for one line. Filters by source, path glob (`fnmatch` on the
+  relative path) and file type (the parser names), each repeatable: OR within one, AND across them; an
+  unknown source is an error.
+- `karazhan search QUERY [-n/--limit N] [--source NAME]... [--path GLOB]... [--type TYPE]...` with
+  `--tower` and `--json`; `--limit` defaults to 10, at least 1. `Tower.search(query, *, limit=10,
+  sources=None, paths=None, types=None) -> list[SearchResult]`, each filter a string or a sequence of them.
+  Human output: per result the citation and the heading path joined by ` > `, then the snippet indented by
+  two spaces, a blank line between results. No match: nothing on standard output, `karazhan: no passage
+  matches "QUERY"` on standard error, exit 0. Banner at a terminal only, on standard error: `Attumen found N
+  passages in T ms`. JSON: `schema_version`, `query`, `results` with `citation` and every field above.
+- Latency: `tests/test_latency.py` builds a seeded 100,000-passage tower through Moroes, warms up with 20
+  queries and times 200; it fails above 200 ms at p95 and runs only with `KARAZHAN_LATENCY=1`, in a new CI
+  job `ci-latency` (Linux, one Python) that `CI gate` needs.
+- The module-map row of `_attumen.py` is a guidance change; the owner allows running the guidance evals as
+  a multi-agent workflow. No dependency, no download. Review stops at a round with no important finding, at
+  most four rounds on the query builder; what remains goes to the pull request's known limitations.
+- During implementation (owner, 2026-12-17): an unknown type in the Python API raises `KarazhanError`
+  (`no file type named 'docx'; the types are html, markdown, python, rst, text`); `limit` below 1 raises
+  `ValueError("limit must be at least 1")`, above `2**63 - 1` `ValueError("limit must be at most
+  9223372036854775807")`, and `--limit` takes the same range; an empty filter is no filter; a quote ends a
+  word, a pair of quotes around no token is dropped, a phrase's spaces collapse, `a*b` is a plain term,
+  `foo` and `"foo"` are one term and `foo*` another; a lone surrogate or NUL reads as a space; a path glob
+  that is not UTF-8 matches nothing; the help texts stand; the common-term count is over the whole tower;
+  a snippet may repeat the passage's heading line. No banner when nothing matches. Search ranks and cuts
+  in the index before joining the fields (p95 146 ms to about 70 ms on the generated tower).
+- After the first review (owner, 2026-12-17): a character the console cannot encode is written as an
+  escape (`\u65e5`) by every command; search's human output and the shared message helper spell out
+  control characters (`\x1b`); `SECURITY.md` says `source remove` leaves terms in the index until a
+  purge; the line on the index triggers in `workflows/schema-changes.md`. Known limitations of the pull
+  request: the latency of filtered queries and of queries whose every term is common, the question kind's
+  own p95 above 100 ms while the blended p95 passes, and a few code points that Python and SQLite class
+  differently.
+- After the second review (owner, 2026-12-17): a query uses at most 32 words in all, a word being a run of
+  letters and digits (`parse_config` is two), replacing the cap of 32 terms; the term that passes the cap is
+  cut after its last word within it and loses a prefix `*`, the terms after it are dropped (a 2,000-word
+  phrase took 3.3 s). `purge` merges the index inside its delete transaction, so a refused merge purges
+  nothing; each search reads one snapshot. Known limitations: a heading with a tab or newline indexes a
+  glued word, duplicate terms collapse by `casefold`, bidirectional controls are not escaped.
+- After the third review (owner, 2026-12-17): the cap counts words as the index's tokenizer reads them
+  (SQLite decides which characters are letters and digits; Python's tables let a crafted query past the
+  cap). The texts stand: `another process is using the tower, so nothing was purged; try again when it
+  finishes`; the `search` help line `A QUERY that starts with - needs -- before it: karazhan search --
+  "-the".`; the README's sentences on `source remove`, purge and the cap; `TypeError("limit must be an
+  int")` from `Tower.search`.
+- After the fourth review (owner, 2026-12-17): review stops here, as agreed. Two prefix findings are known
+  limitations for Phase 7's sweep: a short prefix is expanded over every word it starts (`b*` took about 2 s
+  on the reviewer's 100,000-passage tower; a prefix index on 1 to 3 letters tripled the index, 62 MB to
+  197 MB, on the generated one), and a prefix matches English stems, so `authenticat*` finds nothing; the
+  README says both, and the latency check reports a short prefix without asserting it. An export after
+  `source remove` copies the terms it left, as `SECURITY.md` says.
 
 ### Phase 7 — Chess Event: evaluation
 

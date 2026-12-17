@@ -22,6 +22,7 @@ from karazhan import __version__, _moroes
 from karazhan._errors import (
     ForeignFileError,
     KarazhanError,
+    SourceNotFoundError,
     TowerBusyError,
     TowerExistsError,
     TowerNeedsMigrationError,
@@ -57,6 +58,9 @@ def _check_sqlite_afresh() -> Iterator[None]:
     _moroes.check_sqlite.cache_clear()
 
 
+SEARCH_INDEX_PARTS = ("data", "idx", "content", "docsize", "config")
+
+
 def tables(layout: Layout) -> set[str]:
     with closing(open_tower(layout)) as connection:
         rows = connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
@@ -69,6 +73,7 @@ MIGRATION_HASHES = {
     "0003_redaction_version.sql": (
         "6229ccbf92414c2a619640ffebb108c585d51883c3fd897b2c8ea1df190f4755"
     ),
+    "0004_search_index.sql": "2d141658821ae3a0249b70016afc6662efac5c522fa3daf0f73a5a319324e5f9",
 }
 
 
@@ -148,8 +153,11 @@ def test_a_new_tower_has_the_current_schema_and_our_application_id(tmp_path: Pat
         assert _moroes.schema_version(connection) == _moroes.current_version()
         assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
         strict = connection.execute("SELECT name, strict FROM pragma_table_list").fetchall()
-    assert tables(layout) == {"sources", "documents", "passages", "meta"}
-    assert {name for name, flag in strict if flag} == {"sources", "documents", "passages", "meta"}
+    ours = {"sources", "documents", "passages", "meta"}
+    # The search index is a virtual table, and FTS5 keeps its shadow tables beside it.
+    index = {"passages_fts"} | {f"passages_fts_{part}" for part in SEARCH_INDEX_PARTS}
+    assert tables(layout) == ours | index
+    assert {name for name, flag in strict if flag} == ours
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows files inherit the folder's ACLs")
@@ -363,9 +371,22 @@ INSERT INTO documents_new (id, source_id, path, content_hash, size, modified_ns,
   parser_version, chunker_version, synced_at, title, encoding)
 SELECT id, source_id, path, content_hash, size, modified_ns, parser, parser_version,
   chunker_version, synced_at, title, encoding FROM documents;
+DROP TRIGGER passages_fts_insert;
 DROP TABLE documents;
 ALTER TABLE documents_new RENAME TO documents;
 CREATE INDEX documents_content_hash ON documents(content_hash);
+CREATE TRIGGER passages_fts_insert AFTER INSERT ON passages
+BEGIN
+  INSERT INTO passages_fts (rowid, text, heading_path, title, path)
+    SELECT new.id, new.text, new.heading_path, d.title, d.path
+    FROM documents d WHERE d.id = new.document_id;
+END;
+CREATE TRIGGER passages_fts_document AFTER UPDATE OF path, title ON documents
+  WHEN old.path IS NOT new.path OR old.title IS NOT new.title
+BEGIN
+  UPDATE passages_fts SET title = new.title, path = new.path
+    WHERE rowid IN (SELECT id FROM passages WHERE document_id = new.id);
+END;
 """,
 )
 
@@ -510,6 +531,39 @@ def test_a_fresh_tower_has_the_redaction_version_column_with_an_empty_default(
         [column] = [c for c in columns if c[1] == "redaction_version"]
         assert (column[2], column[3], column[4]) == ("TEXT", 1, "''")
         assert connection.execute("SELECT redaction_version FROM documents").fetchall() == [("",)]
+
+
+def test_migrating_a_tower_built_before_the_search_index_indexes_its_passages(
+    tmp_path: Path,
+) -> None:
+    layout = create_layout(tmp_path, {})
+    shutil.copyfile(FIXTURES / "schema-0003.db", layout.database)
+
+    with closing(open_tower(layout)) as connection:
+        result = migrate_tower(connection, layout)
+
+        assert (result.from_version, result.to_version) == (3, SCHEMA)
+        indexed = connection.execute(
+            "SELECT rowid, text, heading_path, title, path FROM passages_fts"
+        )
+        assert indexed.fetchall() == [(1, "hello tower", '["A"]', "A", "a.md")]
+        found = "SELECT rowid FROM passages_fts WHERE passages_fts MATCH ?"
+        assert connection.execute(found, ("towers",)).fetchall() == [(1,)]
+        assert connection.execute(found, ("title: a AND path: a",)).fetchall() == [(1,)]
+
+
+def test_the_fixture_tower_of_the_search_index_holds_a_row_in_every_table() -> None:
+    with closing(sqlite3.connect(FIXTURES / "schema-0004.db")) as raw:
+        assert raw.execute("PRAGMA user_version").fetchone() == (4,)
+        counts = raw.execute(
+            "SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM documents),"
+            " (SELECT count(*) FROM passages), (SELECT count(*) FROM meta),"
+            " (SELECT count(*) FROM passages_fts)"
+        ).fetchone()
+        assert all(count >= 1 for count in counts), counts
+        assert raw.execute("SELECT rowid, title, path FROM passages_fts").fetchall() == [
+            (1, "A", "a.md")
+        ]
 
 
 def test_a_document_is_stale_when_its_parser_chunker_or_redaction_is_not_the_current_one(
@@ -855,6 +909,7 @@ def test_the_counts_and_the_meta_are_read_from_the_tower(tmp_path: Path) -> None
 
     with closing(open_tower(layout)) as connection:
         assert _moroes.counts(connection) == (1, 1, 1)
+        assert _moroes.passage_count(connection) == 1
         assert _moroes.stale_documents(connection, {"markdown": 1}, 1, "") == 0
         assert _moroes.read_meta(connection)["created_by"] == f"karazhan {__version__}"
         assert "ENABLE_FTS5" in _moroes.compile_options(connection)
@@ -1174,3 +1229,20 @@ def test_a_stamp_that_fails_for_another_reason_is_not_swallowed(
 def test_a_reason_is_the_operating_systems_words_or_the_error_itself() -> None:
     assert reason(OSError(28, "No space left on device")) == "No space left on device"
     assert reason(OSError("something odd")) == "something odd"
+
+
+def test_a_named_source_is_looked_up_without_counting_what_it_holds(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path)
+    add_rows(layout)
+    statements: list[str] = []
+
+    with closing(open_tower(layout)) as connection:
+        connection.set_trace_callback(statements.append)
+        _moroes.require_sources(connection, ["a", "a"])
+        with pytest.raises(SourceNotFoundError, match="no source named 'nope'"):
+            _moroes.require_sources(connection, ["a", "nope"])
+        with pytest.raises(SourceNotFoundError):
+            _moroes.require_sources(connection, ["\udc80"])
+
+    assert statements
+    assert not any("passages" in statement for statement in statements)

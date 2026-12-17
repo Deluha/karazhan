@@ -1,0 +1,229 @@
+"""The latency check of the design envelope: lexical search over 100,000 passages, warm process.
+
+It builds a tower of generated text, so it runs only on request (``KARAZHAN_LATENCY=1``) and in the
+``ci-latency`` job. The envelope says the 95th percentile stays under 100 ms; the check allows twice
+that, so that a busy shared runner does not fail a change that kept the promise.
+"""
+
+import itertools
+import math
+import os
+import random
+import statistics
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from karazhan import Tower, _moroes
+from karazhan._chunker import Passage
+from karazhan._moroes import DocumentRecord
+from tests._towers import fresh_tower, writing
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("KARAZHAN_LATENCY") != "1",
+    reason="the latency check builds a 100,000-passage tower; set KARAZHAN_LATENCY=1 to run it",
+)
+
+SEED = 20261217
+DOCUMENTS = 10_000
+PASSAGES_PER_DOCUMENT = 10
+WORDS_PER_PASSAGE = 200
+WARM_UP = 20
+TIMED = 200
+LIMIT = 10
+ENVELOPE_MS = 100.0
+MARGIN = 2.0  # the confirmed loose margin: CI runners are shared and slower than a laptop
+
+# The most frequent words of English prose and of questions, in rank order: they are in nearly every
+# passage, so a query made of them is the worst case for the index.
+COMMON = (  # noqa: SIM905 - a word list reads best as one string
+    "the of and to a in is that it for how do i what you with on this be are as can or if from "
+    "by not an at have when which use will your one all there but more so was they about has "
+    "should where why does would into out their been then these other than also each"
+).split()
+# Words of the subject matter, at the ranks below the function words.
+TECHNICAL = (  # noqa: SIM905 - a word list reads best as one string
+    "configure config configuration conflict connection server client database cache index "
+    "search query parse parser source tower document passage heading path file folder install "
+    "setup error log value setting option command session token request response schema "
+    "migration backup sync update remove create delete list export import format version "
+    "release package module function class method variable thread process memory network "
+    "timeout retry default limit filter result score ranking storage write read lock"
+).split()
+IDENTIFIERS = [
+    "parse_config",
+    "build_index",
+    "open_tower",
+    "sync_source",
+    "max_file_size",
+    "journal.mode",
+    "tower.search",
+    "http.client.get",
+]
+VERBS = ["configure", "install", "update", "remove", "export", "filter", "migrate", "parse"]
+SYLLABLES = "ba be bi bo bu da de di do du ka ke ki ko ku la le li lo lu ma me mi mo mu".split()  # noqa: SIM905 - as above
+RARE_WORDS = 20_000
+
+
+def _vocabulary() -> tuple[list[str], list[float]]:
+    """The words in rank order and the cumulative Zipf weights (a word's weight is 1 / rank)."""
+    rare = ("".join(parts) for parts in itertools.product(SYLLABLES, repeat=3))
+    words = [*COMMON, *TECHNICAL, *itertools.islice(rare, RARE_WORDS)]
+    # An identifier ranks among the technical words, as a name in a reference page does.
+    for position, identifier in enumerate(IDENTIFIERS):
+        words.insert(len(COMMON) + 8 * position, identifier)
+    return words, list(itertools.accumulate(1 / rank for rank in range(1, len(words) + 1)))
+
+
+def _passage(ordinal: int, document: int, text: str, headings: list[str]) -> Passage:
+    return Passage(
+        ordinal=ordinal,
+        heading_path=tuple(headings[: 1 + ordinal % 3]),
+        start_line=ordinal * 10 + 1,
+        end_line=ordinal * 10 + 10,
+        text=text,
+        content_hash=f"{document:06d}-{ordinal:02d}",
+        oversized=False,
+    )
+
+
+def _build(root: Path) -> int:
+    """Fill a tower through the store's own write path, so the index triggers fire as in a sync."""
+    generator = random.Random(SEED)  # noqa: S311 - a seeded generator of test data
+    words, cumulative = _vocabulary()
+    layout = fresh_tower(root, "wal")
+    count = 0
+    with writing(layout, "wal") as connection:
+        _moroes.add_source(connection, "docs", "folder", root)
+        (source_id,) = connection.execute("SELECT id FROM sources").fetchone()
+        for document in range(DOCUMENTS):
+            drawn = generator.choices(
+                words, cum_weights=cumulative, k=PASSAGES_PER_DOCUMENT * WORDS_PER_PASSAGE
+            )
+            headings = [" ".join(drawn[index * 3 : index * 3 + 3]) for index in range(3)]
+            passages = [
+                _passage(
+                    ordinal,
+                    document,
+                    " ".join(drawn[ordinal * WORDS_PER_PASSAGE :][:WORDS_PER_PASSAGE]),
+                    headings,
+                )
+                for ordinal in range(PASSAGES_PER_DOCUMENT)
+            ]
+            record = DocumentRecord(
+                path="/".join((f"area{document % 50}", f"page{document}.md")),
+                content_hash=f"{document:06d}",
+                size=1,
+                modified_ns=1,
+                parser="markdown",
+                parser_version=1,
+                chunker_version=1,
+                title=headings[0],
+                encoding="utf-8",
+                redaction_version="0",
+            )
+            _moroes.add_document(connection, source_id, record, passages)
+            count += len(passages)
+    return count
+
+
+def _queries(generator: random.Random) -> list[tuple[str, str]]:
+    """The queries with their kinds: a question, keywords, an identifier, a prefix, a phrase."""
+    pick: Callable[[], str] = lambda: generator.choice(TECHNICAL)  # noqa: E731
+
+    def question() -> str:
+        return generator.choice(
+            [
+                f"how do I configure the {pick()} of the {pick()}",
+                f"what is the {pick()} in the {pick()} and how do I use it",
+                f"how to {generator.choice(VERBS)} a {pick()} when the {pick()} is not in the list",
+                f"why does the {pick()} of a {pick()} fail to {generator.choice(VERBS)}",
+            ]
+        )
+
+    def phrase() -> str:
+        return f'"{generator.choice(["the", "of the", "how to"])} {pick()}"'
+
+    kinds: list[tuple[str, Callable[[], str]]] = [
+        ("question", question),
+        ("two words", lambda: f"{pick()} {pick()}"),
+        ("three words", lambda: f"{pick()} {pick()} {pick()}"),
+        ("identifier", lambda: generator.choice(IDENTIFIERS)),
+        ("prefix", lambda: generator.choice(["conf*", "conn*", "migr*", "conf* server"])),
+        ("phrase", phrase),
+    ]
+    chosen = [generator.choice(kinds) for _ in range(WARM_UP + TIMED)]
+    return [(kind, make()) for kind, make in chosen]
+
+
+def _percentile(values: list[float], fraction: float) -> float:
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, math.ceil(fraction * len(ordered)) - 1)]
+
+
+FILTERED_QUERY = "how do I configure the server"  # common words: the filter prunes many matches
+# Reported, not asserted, so CI logs show the cost of the known limitations (ROADMAP.md, Phase 6):
+# a filter, and a short prefix, which FTS5 expands over every word it starts (seconds each).
+REPORTED: tuple[tuple[str, str, dict[str, list[str]], int], ...] = (
+    ("by source", FILTERED_QUERY, {"sources": ["docs"]}, TIMED // 4),
+    ("by paths", FILTERED_QUERY, {"paths": ["area7/*"]}, TIMED // 4),
+    ("short prefix", "b*", {}, 5),
+    ("rare+prefix", "zzzz a* b*", {}, 5),
+)
+
+
+def _report(line: str) -> None:
+    sys.stderr.write(line + "\n")
+
+
+@pytest.fixture(scope="module")
+def tower(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tower]:
+    root = tmp_path_factory.mktemp("latency") / "tower"
+    started = time.perf_counter()
+    passages = _build(root)
+    with Tower.open(root) as opened:
+        _report(
+            f"built {passages} passages in {time.perf_counter() - started:.1f} s;"
+            f" the tower is {opened.path.stat().st_size / 1e6:.0f} MB"
+        )
+        assert passages == DOCUMENTS * PASSAGES_PER_DOCUMENT
+        yield opened
+
+
+def test_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) -> None:
+    queries = _queries(random.Random(SEED))  # noqa: S311 - a seeded generator of test data
+    for _, query in queries[:WARM_UP]:
+        tower.search(query, limit=LIMIT)
+    timings: dict[str, list[float]] = {}
+    for kind, query in queries[WARM_UP:]:
+        started = time.perf_counter()
+        results = tower.search(query, limit=LIMIT)
+        timings.setdefault(kind, []).append((time.perf_counter() - started) * 1000)
+        assert len(results) <= LIMIT
+
+    every = [milliseconds for kind in timings.values() for milliseconds in kind]
+    for kind, values in sorted(timings.items()):
+        _report(
+            f"{kind:12} n={len(values):3} p50={statistics.median(values):6.1f} ms"
+            f" p95={_percentile(values, 0.95):6.1f} ms max={max(values):6.1f} ms"
+        )
+    p95 = _percentile(every, 0.95)
+    for label, query, filters, runs in REPORTED:
+        values = []
+        for _ in range(runs):
+            started = time.perf_counter()
+            tower.search(query, limit=LIMIT, **filters)
+            values.append((time.perf_counter() - started) * 1000)
+        _report(
+            f"{label:12} n={len(values):3} p50={statistics.median(values):6.1f} ms"
+            f" p95={_percentile(values, 0.95):6.1f} ms max={max(values):6.1f} ms (not asserted)"
+        )
+    _report(
+        f"{'all':12} n={len(every):3} p50={statistics.median(every):6.1f} ms"
+        f" p95={p95:6.1f} ms max={max(every):6.1f} ms (envelope {ENVELOPE_MS:.0f} ms,"
+        f" check {ENVELOPE_MS * MARGIN:.0f} ms)"
+    )
+    assert p95 < ENVELOPE_MS * MARGIN

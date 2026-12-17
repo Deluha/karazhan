@@ -10,13 +10,13 @@ import os
 import re
 import sqlite3  # noqa: TID251 - Moroes is the store
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import karazhan
 from karazhan._chunker import Passage
@@ -132,12 +132,19 @@ def _open(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
 
 
+def _path_matches(path: str, glob: str | None) -> bool:
+    """The one path rule, for a search filter (as an SQL function) and for ``purge``: ``fnmatch``,
+    case-sensitive."""
+    return glob is not None and fnmatch.fnmatchcase(path, glob)
+
+
 def connect(database: Path) -> sqlite3.Connection:
     connection = _open(database)
     connection.execute("PRAGMA foreign_keys = ON")
     # A deleted page is overwritten with zeros, so text that was removed (a document that changed, a
     # purge) does not stay readable in the file's free pages.
     connection.execute("PRAGMA secure_delete = ON")
+    connection.create_function("karazhan_path_matches", 2, _path_matches, deterministic=True)
     return connection
 
 
@@ -227,9 +234,11 @@ def require_current(connection: sqlite3.Connection, layout: "Layout") -> None:
 
 
 @contextmanager
-def _transaction(connection: sqlite3.Connection) -> Iterator[None]:
-    """One ``BEGIN IMMEDIATE`` transaction: committed at the end of the block, else rolled back."""
-    connection.execute("BEGIN IMMEDIATE")
+def _transaction(connection: sqlite3.Connection, begin: str = "BEGIN IMMEDIATE") -> Iterator[None]:
+    """One transaction, ``BEGIN IMMEDIATE`` unless told: committed at the end of the block, else
+    rolled back.
+    """
+    connection.execute(begin)
     try:
         yield
         connection.execute("COMMIT")
@@ -239,6 +248,17 @@ def _transaction(connection: sqlite3.Connection) -> Iterator[None]:
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+@contextmanager
+def snapshot(connection: sqlite3.Connection) -> Iterator[None]:
+    """One deferred read transaction: every read of the block sees the tower as of one moment.
+
+    Without it each read is a transaction of its own, and a write committed in between (write-ahead
+    logging lets one) shows a rewritten passage in its old and its new version at once.
+    """
+    with _transaction(connection, "BEGIN"):
+        yield
 
 
 def _statements(sql: str) -> Iterator[str]:
@@ -570,6 +590,11 @@ def meta_problems(connection: sqlite3.Connection) -> list[str]:
     return problems
 
 
+def passage_count(connection: sqlite3.Connection) -> int:
+    """How many passages the tower holds."""
+    return int(connection.execute("SELECT count(*) FROM passages").fetchone()[0])
+
+
 def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
     """How many sources, documents and passages the tower holds."""
     sources, documents, passages = connection.execute(
@@ -675,6 +700,7 @@ class PurgePlan:
     passages: int
 
 
+PURGE_BUSY = "another process is using the tower, so nothing was purged; try again when it finishes"
 PURGE_INCOMPLETE = (
     "the rows were removed, but another process is reading the tower, so the removed text may"
     ' remain in its file; run a command that writes, such as "karazhan sync", once it has finished'
@@ -701,7 +727,7 @@ def _purge_matches(
         " ORDER BY s.name, d.path",
         {"source": source, "text": text},
     ).fetchall()
-    found = [row for row in rows if path is None or fnmatch.fnmatchcase(row[2], path)]
+    found = [row for row in rows if path is None or _path_matches(row[2], path)]
     sources = (source,) if source and path is None and text is None else ()
     return (
         PurgePlan(
@@ -726,10 +752,12 @@ def _scrub(connection: sqlite3.Connection) -> bool:
     ``secure_delete`` zeroes a page when its row goes, but in write-ahead logging the file still
     holds the old page until a checkpoint copies the new one over it, and the freed pages stay in
     the file until ``VACUUM`` rebuilds it. A reader in the way (a rollback journal needs the whole
-    file, a checkpoint waits for readers) leaves the work undone: the answer is no.
+    file, a checkpoint waits for readers) leaves the work undone: the answer is no. The search
+    index is not merged here: ``purge`` does that in its transaction, because no later command
+    would, and a command that writes does finish what this leaves.
     """
-    _checkpoint(connection)
     try:
+        _checkpoint(connection)
         connection.execute("VACUUM")  # cannot run inside a transaction
     except sqlite3.OperationalError as error:
         if not _is_busy(error):
@@ -749,16 +777,30 @@ def purge(
 
     The selection is made again inside the write transaction, and when ``expected`` is given and
     differs, nothing is removed: what was shown to be confirmed is what goes. The caller holds the
-    writer. Then the file is scrubbed, and ``KarazhanError`` says when a reader prevented that.
+    writer. A purge that removes something also merges the search index (FTS5 ``optimize``), in
+    the same transaction: the segments still hold the terms of the deleted passages, and a
+    second purge would match nothing, so a merge refused after the commit would be lost for good.
+    When the transaction is refused, nothing is purged (``TowerBusyError``). Then the file is
+    scrubbed, and ``KarazhanError`` says when a reader prevented that. The index's own
+    ``secure-delete`` option needs SQLite 3.42, newer than the floor.
     """
-    with _transaction(connection):
-        plan, ids = _purge_matches(connection, source, path, text)
-        if expected is not None and plan != expected:
-            raise KarazhanError(PURGE_CHANGED)
-        if source is not None and path is None and text is None:
-            connection.execute("DELETE FROM sources WHERE name = ?", (source,))
-        else:
-            connection.executemany("DELETE FROM documents WHERE id = ?", [(id_,) for id_ in ids])
+    try:
+        with _transaction(connection):
+            plan, ids = _purge_matches(connection, source, path, text)
+            if expected is not None and plan != expected:
+                raise KarazhanError(PURGE_CHANGED)
+            if source is not None and path is None and text is None:
+                connection.execute("DELETE FROM sources WHERE name = ?", (source,))
+            else:
+                connection.executemany(
+                    "DELETE FROM documents WHERE id = ?", [(id_,) for id_ in ids]
+                )
+            if plan.sources:
+                connection.execute("INSERT INTO passages_fts (passages_fts) VALUES ('optimize')")
+    except sqlite3.OperationalError as error:
+        if not _is_busy(error):
+            raise
+        raise TowerBusyError(PURGE_BUSY) from error
     if plan.sources and not _scrub(connection):
         raise KarazhanError(PURGE_INCOMPLETE)
     return plan
@@ -1048,6 +1090,175 @@ def current_journal_mode(connection: sqlite3.Connection) -> str:
 
 def compile_options(connection: sqlite3.Connection) -> list[str]:
     return [row[0] for row in connection.execute("PRAGMA compile_options")]
+
+
+@dataclass(frozen=True)
+class Hit:
+    """A passage the index found, as stored with its document and source.
+
+    ``heading_path`` is the JSON text the passage is stored with, and ``score`` the negated BM25
+    (higher is better). ``synced_at`` and ``content_hash`` are the document's, ``revision`` and
+    ``revision_dirty`` the source's.
+    """
+
+    id: int
+    source: str
+    path: str
+    title: str
+    heading_path: str
+    start_line: int
+    end_line: int
+    text: str
+    snippet: str
+    score: float
+    content_hash: str
+    synced_at: str
+    revision: str | None
+    revision_dirty: bool | None
+
+
+@dataclass(frozen=True)
+class Filters:
+    """What narrows a search: the passage must satisfy all three, and any one of each one's values.
+
+    ``sources`` are source names, ``paths`` are ``fnmatch`` globs on the document's path in its
+    source, ``types`` are parser names. An empty one narrows nothing.
+    """
+
+    sources: tuple[str, ...] = ()
+    paths: tuple[str, ...] = ()
+    types: tuple[str, ...] = ()
+
+
+# The index ranks and cuts first, so the joins for the fields of a hit run on the few passages that
+# stay and not on every passage a common word matches. The snippet is made in the same query as the
+# rank, where the index's cursor is. It is not free before the LIMIT: SQLite's sorter keeps it for
+# every match (measured on 100,000 passages, "the" took 96 ms with it here and 69 ms without). It
+# stays here because matching the query again for each top row, to snippet only those, was slower on
+# prefixes.
+TOP_SELECT = (
+    "SELECT passages_fts.rowid AS id, bm25(passages_fts, ?, ?, ?, ?) AS rank,"
+    " snippet(passages_fts, 0, '', '', '...', 24) AS excerpt FROM passages_fts{joins}"
+    " WHERE passages_fts MATCH ?{where} ORDER BY rank, passages_fts.rowid LIMIT ?"
+)
+HIT_SELECT = (
+    "SELECT p.id, s.name, d.path, d.title, p.heading_path, p.start_line, p.end_line, p.text,"
+    " top.excerpt, top.rank, d.content_hash, d.synced_at, s.revision, s.revision_dirty"
+    " FROM ({top}) top JOIN passages p ON p.id = top.id JOIN documents d ON d.id = p.document_id"
+    " JOIN sources s ON s.id = d.source_id ORDER BY top.rank, top.id"
+)
+
+
+def require_sources(connection: sqlite3.Connection, names: Sequence[str]) -> None:
+    """Raise ``SourceNotFoundError`` for the first of ``names`` that is not a registered source."""
+    for name in names:
+        # Not ``_source_rows``: its counts walk every passage of the source.
+        found = (
+            is_utf8(name)
+            and connection.execute("SELECT 1 FROM sources WHERE name = ?", (name,)).fetchone()
+        )
+        if not found:
+            raise _no_such_source(name)
+
+
+def _filter_joins(filters: Filters) -> str:
+    """The joins the clauses of ``filters`` need inside the ranking query, and no more."""
+    if not (filters.sources or filters.paths or filters.types):
+        return ""
+    joins = " JOIN passages p ON p.id = passages_fts.rowid JOIN documents d ON d.id = p.document_id"
+    return joins + (" JOIN sources s ON s.id = d.source_id" if filters.sources else "")
+
+
+def _filter_clauses(filters: Filters) -> tuple[str, list[str | None]]:
+    """The ``AND`` clauses of ``filters`` and the values to bind, in the order of the clauses."""
+    clauses: list[str] = []
+    values: list[str | None] = []
+    if filters.sources:
+        clauses.append(f"s.name IN ({', '.join('?' * len(filters.sources))})")
+        values += filters.sources
+    if filters.paths:
+        matches = " OR ".join(["karazhan_path_matches(d.path, ?)"] * len(filters.paths))
+        clauses.append(f"({matches})")
+        # A glob that is not UTF-8 cannot be bound: NULL stands for it, and matches nothing.
+        values += [glob if is_utf8(glob) else None for glob in filters.paths]
+    if filters.types:
+        clauses.append(f"d.parser IN ({', '.join('?' * len(filters.types))})")
+        values += filters.types
+    return "".join(f" AND {clause}" for clause in clauses), values
+
+
+def search(
+    connection: sqlite3.Connection,
+    match: str,
+    limit: int,
+    weights: Sequence[float],
+    filters: Filters,
+) -> list[Hit]:
+    """The passages an FTS5 ``match`` expression finds within ``filters``, best first.
+
+    ``weights`` are BM25's, one per column of the index in its order; equal scores keep the order
+    of the passage ids, so the answer is the same every time. At most ``limit`` come back, and the
+    filters apply before that.
+    """
+    where, values = _filter_clauses(filters)
+    top = TOP_SELECT.format(joins=_filter_joins(filters), where=where)
+    rows = connection.execute(HIT_SELECT.format(top=top), (*weights, match, *values, limit))
+    return [_hit(row) for row in rows]
+
+
+def _hit(row: Sequence[Any]) -> Hit:
+    """A ``Hit`` of a row of ``HIT_SELECT``: its fields in order, with the rank as the score."""
+    fields = list(row)
+    fields[9] = -fields[9]
+    fields[13] = None if fields[13] is None else bool(fields[13])
+    return Hit(*fields)
+
+
+def term_passages(connection: sqlite3.Connection, literal: str) -> int:
+    """How many passages the index finds for one term's FTS5 literal; the tokenizer decides."""
+    row = connection.execute(
+        "SELECT count(*) FROM passages_fts WHERE passages_fts MATCH ?", (literal,)
+    ).fetchone()
+    return int(row[0])
+
+
+# The answers of ``token_characters`` so far, by tokenizer and character; it starts over when full.
+_TOKEN_CHARACTERS: dict[tuple[str, str], bool] = {}
+TOKEN_CHARACTERS_LIMIT = 100_000
+
+
+def token_characters(tokenizer: str, characters: Iterable[str]) -> set[str]:
+    """Those of ``characters`` that the FTS5 ``tokenizer`` reads as part of a token.
+
+    SQLite's own tables decide, since they differ from Unicode's (U+19B0 is a letter to Python and
+    a separator to unicode61). A character is tried alone: one token means a token character, none
+    a separator. A combining mark that SQLite folds away alone (U+0301) is a separator here though
+    it joins the word before it, so "e" and U+0301 and "x" count as two words where FTS5 reads one:
+    a count that errs high keeps a query within its cap. A character that is a token alone is one
+    between letters too (checked over all of Unicode), so a run of them is never split or
+    undercounted. The characters not seen before are tried together, in a private in-memory index.
+    """
+    wanted = set(characters)
+    # One ``get`` for each character: another thread may clear the cache between a test and a read.
+    known = {c: _TOKEN_CHARACTERS.get((tokenizer, c)) for c in wanted}
+    answers = {c: is_token for c, is_token in known.items() if is_token is not None}
+    unknown = sorted(wanted - answers.keys())
+    if unknown:
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute(
+                f"CREATE VIRTUAL TABLE probe USING fts5(text, tokenize = '{tokenizer}')"
+            )
+            connection.execute("CREATE VIRTUAL TABLE tokens USING fts5vocab(probe, 'instance')")
+            connection.executemany(
+                "INSERT INTO probe (rowid, text) VALUES (?, ?)",
+                [(number, c) for number, c in enumerate(unknown, 1)],
+            )
+            counts = dict(connection.execute("SELECT doc, count(*) FROM tokens GROUP BY doc"))
+        if len(_TOKEN_CHARACTERS) + len(unknown) > TOKEN_CHARACTERS_LIMIT:
+            _TOKEN_CHARACTERS.clear()
+        for number, c in enumerate(unknown, 1):
+            answers[c] = _TOKEN_CHARACTERS[tokenizer, c] = counts.get(number) == 1
+    return {c for c, is_token in answers.items() if is_token}
 
 
 def export_to(connection: sqlite3.Connection, destination: Path) -> None:

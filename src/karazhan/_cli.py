@@ -3,9 +3,12 @@
 A command parses its arguments, calls the engine and renders the result; it holds no other logic.
 """
 
+import io
 import json
 import logging
 import sys
+import textwrap
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -20,6 +23,7 @@ from karazhan import (
     KarazhanError,
     MigrateResult,
     PurgeReport,
+    SearchResult,
     SourceInfo,
     SourceSync,
     Status,
@@ -29,9 +33,17 @@ from karazhan import (
     __version__,
 )
 from karazhan._curator import progress
-from karazhan._errors import size_text
+from karazhan._errors import printable, size_text
+from karazhan._parsers import PARSERS
 from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
-from karazhan._tower import BACKUPS_NAME, DIRECTORY_NAME, CreateResult, sources_to_dict
+from karazhan._tower import (
+    BACKUPS_NAME,
+    DIRECTORY_NAME,
+    MAX_LIMIT,
+    CreateResult,
+    results_to_dict,
+    sources_to_dict,
+)
 
 EXIT_FAILURE = 1
 EXIT_NEEDS_MIGRATION = 3
@@ -192,11 +204,23 @@ def _progress_line(show: bool) -> Iterator[None]:
         handler.clear()
 
 
+def _spell_out_unencodable() -> None:
+    """Make a character the console cannot encode print as ``\\u65e5``, not raise.
+
+    A redirect on Windows encodes with the code page, which holds few of the characters of indexed
+    text. The streams keep their encoding; only what it cannot hold is escaped.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+
+
 @click.group()
 @click.version_option(__version__, prog_name="karazhan", message="%(prog)s %(version)s")
 @click.pass_context
 def main(ctx: click.Context) -> None:
     """Karazhan: a local-first knowledge library."""
+    _spell_out_unencodable()
     engine, handler = logging.getLogger("karazhan"), _Diagnostics()
     engine.addHandler(handler)
     ctx.call_on_close(lambda: engine.removeHandler(handler))
@@ -414,6 +438,87 @@ def sync(
                 _echo_redactions(source_report)
         if dry_run:
             click.echo("karazhan: dry run: nothing was written", err=True)
+
+
+def _search_text(results: list[SearchResult]) -> str:
+    """Each result as its citation, heading path and indented snippet, a blank line apart.
+
+    Control characters of the indexed text are spelled out, so a document cannot drive the terminal.
+    """
+    blocks = []
+    for result in results:
+        heading = printable(" > ".join(result.heading_path))
+        citation = printable(result.citation)
+        lines = [f"{citation}  {heading}" if heading else citation]
+        snippet = printable(" ".join(result.snippet.split()))
+        lines.append(textwrap.fill(snippet, width=78, initial_indent="  ", subsequent_indent="  "))
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+@main.command(cls=_Command)
+@click.argument("query")
+@click.option(
+    "-n",
+    "--limit",
+    type=click.IntRange(min=1, max=MAX_LIMIT),
+    default=10,
+    show_default=True,
+    help="The most passages to show.",
+)
+@click.option(
+    "--source",
+    "sources",
+    multiple=True,
+    metavar="NAME",
+    help="Only passages of this source; repeat for several.",
+)
+@click.option(
+    "--path",
+    "paths",
+    multiple=True,
+    metavar="GLOB",
+    help="Only passages of documents whose path in their source matches this glob (case-sensitive;"
+    " * also matches /); repeat for several.",
+)
+@click.option(
+    "--type",
+    "types",
+    multiple=True,
+    type=click.Choice(sorted(PARSERS)),
+    help="Only passages of documents of this file type; repeat for several.",
+)
+def search(
+    tower_path: Path | None,
+    as_json: bool,
+    query: str,
+    limit: int,
+    sources: tuple[str, ...],
+    paths: tuple[str, ...],
+    types: tuple[str, ...],
+) -> None:
+    """Find the passages that best answer QUERY, each with its citation.
+
+    A passage must hold every word of QUERY; when there are fewer than --limit, passages with some
+    of the words fill the rest. "Words in quotes" are a phrase and a word ending in * is a prefix.
+    The filters combine: a passage must match one value of each filter given. A QUERY that starts
+    with - needs -- before it: karazhan search -- "-the".
+    """
+    with Tower.open(tower_path) as tower:
+        started = time.perf_counter()
+        results = tower.search(query, limit=limit, sources=sources, paths=paths, types=types)
+        milliseconds = int((time.perf_counter() - started) * 1000)
+    if as_json:
+        _show(results_to_dict(query, results), True, "")
+        return
+    if not results:
+        click.echo(f'karazhan: no passage matches "{printable(query)}"', err=True)
+        return
+    click.echo(_search_text(results))
+    if _is_terminal():
+        click.echo(
+            f"Attumen found {_count(len(results), 'passage')} in {milliseconds} ms", err=True
+        )
 
 
 def _purge_text(report: PurgeReport, verb: str) -> str:

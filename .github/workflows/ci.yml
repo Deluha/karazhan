@@ -215,6 +215,29 @@ jobs:
           fi
           python3 tools/check_docs_sync.py --base "origin/$BASE_REF" --require-base
 
+  # The design envelope's search latency, on a generated tower of 100,000 passages: lexical search,
+  # 95th percentile, warm process, under 100 ms, checked with a margin of two since a runner is shared.
+  ci-latency:
+    name: search latency at 100,000 passages
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      KARAZHAN_LATENCY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.14"
+      - name: Install the locked environment
+        run: uv sync --locked
+      - name: Latency of lexical search
+        run: uv run --no-sync pytest tests/test_latency.py -q -s --no-cov -p no:cacheprovider
+
   ci-gate:
     name: CI gate
     if: always()
@@ -227,6 +250,7 @@ jobs:
       - ci-build
       - ci-build-rehearsal
       - ci-docs-sync
+      - ci-latency
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
