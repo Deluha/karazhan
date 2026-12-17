@@ -1103,7 +1103,8 @@ def test_search_does_not_fail_on_a_character_the_console_cannot_encode(tower: La
 
     assert done.returncode == 0, done.stderr
     assert b"Traceback" not in done.stderr
-    assert done.stdout.decode("cp1252") == (
+    # Text-mode standard output writes the platform's line ending (\r\n on Windows).
+    assert done.stdout.decode("cp1252").replace("\r\n", "\n") == (
         "docs/a.md:1-3  Notes\n  # Notes zebra \\u65e5\\u672c\\u8a9e and \\u2713 \xe9\n"
     )
 
