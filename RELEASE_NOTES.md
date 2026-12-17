@@ -87,14 +87,15 @@ while the version is 0.x, a minor release may break a public item, and the entry
   chunker's settings.
 - Maiden of Virtue, hygiene. Secret redaction at ingestion: before a document is parsed, text that matches
   a credential pattern is replaced by `[REDACTED:<rule>]` (a private-key block keeps its `BEGIN` and `END`
-  lines), so no passage, title or heading path holds it, and the sync carries on with the file. The
-  patterns are the default rules of gitleaks v8.30.1 (MIT, vendored with its licence in the package, no
-  new dependency, no download) with Karazhan's own overlay, which is part of the tower's fingerprint.
-  Only the secret is replaced and no line is added or removed, so citations stay true. `karazhan sync`
-  gains a `redacted` column; its `--json` gains `redacted` and `redactions` (`path`, `rule`, `line`, never
-  the secret) for each source and `totals.redacted`; `--verbose` lists the documents with redactions on
-  standard error. `Tower.sync` returns them in `SourceSync.redacted`, `SourceSync.redactions` and
-  `SyncReport.redacted`, with the new `Redaction`.
+  lines; one in code, a comment or a string joined over lines is found too), so no passage, title or
+  heading path holds it, and the sync carries on with the file. The patterns are the default rules of
+  gitleaks v8.30.1 (MIT, vendored with its licence in the package, no new dependency, no download) with
+  Karazhan's own overlay, which is part of the tower's fingerprint. Only the secret is replaced and no
+  line is added or removed, so citations stay true. `karazhan sync` gains a `redacted` column; its
+  `--json` gains `redacted` and `redactions` (`path`, `rule`, `line`, never the secret) for each source
+  and `totals.redacted`; `--verbose` lists the documents with redactions on standard error.
+  `Tower.sync` returns them in `SourceSync.redacted`, `SourceSync.redactions` and `SyncReport.redacted`,
+  with the new `Redaction`.
 - `karazhan purge (--source NAME | --path GLOB [--source NAME] | --text TEXT) [--yes] [--dry-run]`, with
   `--tower` and `--json`, and `Tower.purge` with `PurgeReport` and `PurgedDocument`: remove a source, the
   documents whose path matches a glob, or every document with a passage that holds a text, and clear it

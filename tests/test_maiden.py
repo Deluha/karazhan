@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Callable
 from importlib import resources
 from typing import Any
 
@@ -252,6 +253,112 @@ def test_a_pgp_private_key_block_with_its_headers_and_checksum_line_is_redacted(
     assert findings == [Finding("private-key", 2)]
     lines = [PGP_BEGIN, "[REDACTED:private-key]", *[""] * (len(body) + 2), PGP_END, ""]
     assert redacted == newline.join(lines)
+
+
+# Where a key is written in code or in a comment: the text before and after BEGIN, before and after
+# each body line, and before and after END. A key of each shape is redacted down to its markers.
+KEY_SHAPES = {
+    "python": ('TEST_KEY = """', "", "", "", "", '"""'),
+    "shell": ('export KEY="', "", "", "", "", '"'),
+    "yaml": ('key: "', "", "  ", "", "", '"'),
+    "comment": ("# ", "", "# ", "", "# ", ""),
+    "concatenation": ('    "', '\\n" +', '    "', '\\n" +', '    "', '\\n"'),
+    "blockquote": ("> ", "", "> ", "", "> ", ""),
+}
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("shape", KEY_SHAPES)
+def test_a_key_written_in_code_or_a_comment_is_redacted_to_its_begin_and_end_lines(
+    shape: str, newline: str
+) -> None:
+    lead, begin_end, before, after, end_lead, end_tail = KEY_SHAPES[shape]
+    begin = lead + "-----BEGIN RSA " + "PRIVATE KEY-----" + begin_end
+    end = end_lead + "-----END RSA " + "PRIVATE KEY-----" + end_tail
+    for size in (20, 48, 1190, 1191, 1192):  # the last line holds 16 or more, or fewer, characters
+        body = [before + line + after for line in pem_body(size)]
+        text = newline.join(["top", begin, *body, end, "bottom", ""])
+
+        redacted, findings = redact(text)
+
+        assert findings == [Finding("private-key", 3)], (shape, size)
+        # Each line of the body goes with its prefix and suffix: the first is the marker, the rest
+        # are empty, and the BEGIN line (the text before BEGIN too) and the END line stay.
+        expected = ["top", begin, "[REDACTED:private-key]", *[""] * (len(body) - 1), end]
+        assert redacted == newline.join([*expected, "bottom", ""]), (shape, size)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # How the header strings are quoted in pyasn1's ``pkcs1dump.py``, in a ``re`` pattern of
+        # google-auth, in a comment and in a docstring.
+        f"        ('{BEGIN}', '{END}'),\n        ('-----BEGIN DSA " + "PRIVATE KEY-----', ...)\n",
+        f"b64 = '{BEGIN}\\n'\nb64 += b64encode(der_serialisation)\nb64 += '{END}\\n'\n",
+        f're.compile(b"{BEGIN}.+{END}\\r?\\n?", re.DOTALL)\n',
+        f'# "{BEGIN}...",\n# "-----BEGIN EC ' + 'PRIVATE KEY-----..."\n',
+        f"    :param marker: when your file has '{BEGIN}' and\n        '{END}' markers.\n",
+        f"    return (b'-----BEGIN ' + marker + b'-----',\n            b'{END}')\n",
+    ],
+)
+def test_code_that_quotes_the_header_strings_is_not_a_key_whatever_comes_before_them(
+    text: str,
+) -> None:
+    assert redact(text) == (text, [])
+
+
+@pytest.mark.parametrize(
+    "decorate",
+    [
+        pytest.param(lambda line: f"| {line}", id="a-prefix-outside-the-set"),
+        pytest.param(lambda line: f"{line} |", id="a-suffix-outside-the-set"),
+        pytest.param(lambda line: f"{'> ' * 5}{line}", id="five-prefix-characters"),
+    ],
+)
+def test_a_key_whose_lines_carry_more_than_the_rule_allows_is_not_found(
+    decorate: Callable[[str], str],
+) -> None:
+    body = pem_body(300)  # SECURITY.md says what the rule does not catch; this is the line it draws
+    text = "\n".join(decorate(line) for line in [BEGIN, *body, END]) + "\n"
+
+    assert redact(text) == (text, [])
+
+
+def test_a_key_with_a_line_that_is_not_base64_between_its_lines_is_not_found() -> None:
+    body = pem_body(300)
+    text = "\n".join([BEGIN, *body[:2], "# a note", *body[2:], END]) + "\n"
+
+    assert redact(text) == (text, [])
+
+
+def mib(unit: str) -> str:
+    """At least a mebibyte of ``unit`` repeated."""
+    return unit * ((1 << 20) // len(unit) + 1)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: mib(BEGIN + "\n"), id="begin-lines"),
+        pytest.param(lambda: mib("a: " + BEGIN + "\n"), id="begin-lines-that-are-headers"),
+        pytest.param(lambda: BEGIN + "\n" + mib("# \n"), id="prefix-only-lines"),
+        pytest.param(lambda: BEGIN + "\n" + mib('""\n') + "x", id="quote-pairs"),
+        pytest.param(lambda: BEGIN + "\n" + mib("+") + "!", id="plus-signs"),
+        pytest.param(lambda: BEGIN + "\n" + mib("//") + "!", id="slashes"),
+        pytest.param(lambda: BEGIN + "\n" + mib(" ") + "x", id="spaces"),
+        pytest.param(lambda: BEGIN + "\n" + mib("A" * 64 + '" +\n') + "!", id="long-body"),
+    ],
+)
+def test_adversarial_input_does_not_make_the_private_key_rule_slow(
+    build: Callable[[], str],
+) -> None:
+    text = build()
+
+    started = time.perf_counter()
+    redacted, findings = redact(text)
+
+    assert time.perf_counter() - started < 5  # under a second here: no line is ever read twice
+    assert (redacted, findings) == (text, [])
 
 
 def test_a_key_on_one_line_with_escaped_newlines_keeps_its_markers_and_the_text_around_it() -> None:
@@ -704,13 +811,14 @@ def test_a_planted_private_key_never_survives(block: str, around: tuple[str, str
     assert [f.rule for f in findings] == ["private-key"]
     assert redacted.count("\n") == text.count("\n")
     lines = re.split(r"\r?\n", block)
-    body = [line for line in lines if re.fullmatch(f"[{BASE64}]{{16,}}", line)]
+    # Every run of base64 in the block: a line's prefix and suffix are not base64 (but a ``+`` is).
+    body = re.findall(f"[{BASE64}]{{16,}}", block)
     assert body
-    assert not any(line in redacted for line in body)
+    assert not any(run in redacted for run in body)
     # The first line after BEGIN is the marker and the rest of the block is empty up to END.
     after = re.split(r"\r?\n", redacted)
-    begin = next(i for i, line in enumerate(after) if line.startswith("-----BEGIN"))
-    end = next(i for i, line in enumerate(after) if line.startswith("-----END"))
+    begin = next(i for i, line in enumerate(after) if "-----BEGIN" in line)
+    end = next(i for i, line in enumerate(after) if "-----END" in line)
     assert after[begin + 1] == "[REDACTED:private-key]"
     assert all(line == "" for line in after[begin + 2 : end])
     assert end - begin == len(lines) - 1
@@ -828,8 +936,9 @@ def test_an_allowlist_with_a_setting_that_is_not_read_fails_the_load(
 
 # Karazhan's overlay of the vendored ruleset is version 1 of `RULESET["karazhan"]`. A change to any
 # of it changes what a document stores, so it makes every document stale: bump that number, and
-# this hash with it, in the same change.
-OVERLAY_SHA256 = "f33751a1134317243f5b754aabf6dc52cf5930ec11a088e6ec1717b5e5b7af61"
+# this hash with it, in the same change. The owner kept version 1 for the wider private-key rule
+# (2026-12-17, the last change of Phase 5): the hash moved, the version did not.
+OVERLAY_SHA256 = "92fe6f4f8a61bedd928359eef3ff82d3011758f33533900b183eb8228a5896da"
 
 
 def test_the_overlay_is_pinned_so_that_a_change_to_it_bumps_the_ruleset_version() -> None:

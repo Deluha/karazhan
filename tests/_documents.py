@@ -71,16 +71,31 @@ PRIVATE_KEY_HEADERS = st.lists(
 )
 
 
-def _private_key(parts: tuple[str, str, list[str], list[str]]) -> str:
-    label, newline, headers, body = parts
-    begin = f"-----BEGIN {label}" + "PRIVATE KEY-----"
-    end = f"-----END {label}" + "PRIVATE KEY-----"
-    return newline.join([begin, *headers, *body, end])
+# What a key may follow on its BEGIN line, and what each of its lines may carry before its text and
+# after it (``_maiden``): code, a shell, YAML, a comment, a string split over lines, a blockquote.
+KEY_LEADS = st.sampled_from(
+    ["", " ", '    KEY = """', 'export KEY="', 'key: "', "echo '", "// ", "x = (", "> "]
+)
+_PREFIX_PARTS = [" ", "    ", "\t", "#", "// ", "-- ", ";", ">", "* ", '"', "'", "`"]
+LINE_PREFIXES = st.lists(st.sampled_from(_PREFIX_PARTS), max_size=4).map("".join)
+LINE_SUFFIXES = st.lists(
+    st.sampled_from([" ", "\\n", "\\r\\n", '"', "'", "`", "+", ","]), max_size=4
+).map("".join)
 
 
-PRIVATE_KEY = st.tuples(
-    PRIVATE_KEY_LABELS, PRIVATE_KEY_NEWLINES, PRIVATE_KEY_HEADERS, PRIVATE_KEY_BODY
-).map(_private_key)
+@st.composite
+def _private_key(draw: st.DrawFn) -> str:
+    label = draw(PRIVATE_KEY_LABELS)
+    newline = draw(PRIVATE_KEY_NEWLINES)
+    lines = [*draw(PRIVATE_KEY_HEADERS), *draw(PRIVATE_KEY_BODY)]
+    begin = draw(KEY_LEADS) + f"-----BEGIN {label}" + "PRIVATE KEY-----" + draw(LINE_SUFFIXES)
+    end = draw(LINE_PREFIXES) + f"-----END {label}" + "PRIVATE KEY-----" + draw(LINE_SUFFIXES)
+    return newline.join(
+        [begin, *(draw(LINE_PREFIXES) + line + draw(LINE_SUFFIXES) for line in lines), end]
+    )
+
+
+PRIVATE_KEY = _private_key()
 # A block of lines that holds a credential, or none, as a document of prose might.
 SECRETS = st.one_of(
     AWS_KEY.map("aws_access_key_id = {}".format), PRIVATE_KEY, AWS_KEY.map("Token {}".format)

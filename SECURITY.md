@@ -50,6 +50,12 @@ not a security boundary. Do not rely on it to make a document safe to share.
 
 - A secret that no rule describes is stored as it is: a password in a sentence, a token of a service the
   rules do not know, a secret split over lines or encoded.
+- A private key is found after any text on its `BEGIN` line (`KEY = """`, `export KEY="`, `key: "`), and
+  with a prefix before each line of its body and a suffix after it: whitespace, `#`, `//`, `--`, `;`, `>`,
+  `*` or a quote before (up to four), a `\n` escape, a closing quote, `+` or `,` after. It is not found
+  when a line carries anything else (a `|` before it, say), when a line between its first and last line of
+  base64 is not base64 (a note, a blank line), when it is split over lines in another way, or when it is
+  base64 encoded again (the `BEGIN` line is then not in the text).
 - A value written without quotes after `=` that looks like a code identifier, one with a `_` or a `.` in it
   (`token = self._token`), is never taken for a secret, so a real secret of that shape is missed.
 - A rule that names a file type runs only on files of that type, so the same text in another type is not

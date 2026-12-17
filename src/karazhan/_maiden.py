@@ -27,18 +27,45 @@ LINE_BREAK = re.compile(r"\r?\n")
 # What a rule with no capture group takes in after its secret (``sentry-org-token`` ends in any
 # character that is not base64): one closing character, which stays in the text.
 DELIMITER = re.compile(r"(?:[`'\";,)\]}>\s]|\\[nr])\Z")
-# Karazhan's strict replacement for gitleaks' ``private-key`` rule: a BEGIN line, optional headers,
-# base64 lines (the last one may be short, and a PGP armor ends with a checksum line) and the
-# matching END line. ``body`` is what is replaced, so both lines stay. Code that only quotes the
-# header strings has no full line of base64, so it never matches.
+# What a key written in code or in a comment may carry on each of its lines: before the text, up to
+# four of whitespace, ``#``, ``//``, ``--``, ``;``, ``>``, ``*`` or a quote; after it, a literal
+# ``\n`` escape, a closing quote, ``+`` or ``,`` and whitespace. Possessive, so that each
+# character belongs to one part and a line that does not fit fails in linear time.
+_LINE_PREFIX = r"[ \t]*+(?:(?://|--|[#;>*\"'`])[ \t]*+){0,4}"
+_LINE_SUFFIX = r"(?:[ \t]*+(?:(?:\\r)?\\n|[\"'`+,]))*+[ \t]*+"
+_LINE_END = _LINE_SUFFIX + r"\r?\n"
+# Each line of a key is an atomic group: one way to read it, so a failure is never retried line by
+# line (exponential). A header value never holds ``-----``, so a line that opens another key ends
+# the scan, and a run of such lines cannot make every BEGIN rescan the rest of the text.
+_HEADER_LINE = r"(?>" + _LINE_PREFIX + r"[A-Za-z0-9-]+:(?:(?!-----)[^\r\n])*\r?\n)"
+
+
+def _line(text: str) -> str:
+    """One line of a key: ``text`` between a prefix and a suffix."""
+    return r"(?>" + _LINE_PREFIX + text + _LINE_END + r")"
+
+
+# Karazhan's strict replacement for gitleaks' ``private-key`` rule: a BEGIN line after any text,
+# optional headers, base64 lines (the last one may be short, and a PGP armor ends with a checksum
+# line) and the matching END line. Each line after BEGIN may carry the prefix and suffix above.
+# ``body`` is what is replaced, the prefixes and suffixes of its lines with it, so the BEGIN and END
+# lines stay. Code that only quotes the header strings has no full line of base64: no match.
 PRIVATE_KEY_PATTERN = re.compile(
-    r"^[ \t]*-----BEGIN (?P<label>(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----[ \t]*\r?\n"
-    r"(?P<body>(?:[A-Za-z0-9-]+:.*\r?\n|[ \t]*\r?\n)*"
-    r"(?:[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*\r?\n)+"
-    r"(?:[ \t]*[A-Za-z0-9+/=]{1,15}[ \t]*\r?\n)?"
-    r"(?:[ \t]*=[A-Za-z0-9+/]{4}[ \t]*\r?\n)?)"
-    r"[ \t]*-----END (?P=label)-----",
-    re.MULTILINE,
+    r"-----BEGIN (?P<label>(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----"
+    + _LINE_END
+    + r"(?P<body>(?:"
+    + _HEADER_LINE
+    + "|"
+    + _line("")
+    + ")*"
+    + _line(r"[A-Za-z0-9+/=]{16,}+")
+    + "+"
+    + _line(r"[A-Za-z0-9+/=]{1,15}+")
+    + "?"
+    + _line(r"=[A-Za-z0-9+/]{4}+")
+    + "?)"
+    + _LINE_PREFIX
+    + r"-----END (?P=label)-----"
 )
 # The same key written on one line, its newlines as the two characters ``\n`` (a JSON service
 # account's ``private_key``).
