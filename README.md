@@ -193,11 +193,14 @@ document, or counted as unsupported, as below.
   diacritics ignored; provisional, until the evaluation of Phase 7). It holds the redacted text, is kept in
   step with the passages by the same transaction that writes them, and is recorded in the fingerprint
   (`tokenizer`); a tower built before it is indexed by `karazhan migrate`. `karazhan search` reads it.
-  `karazhan doctor` reads the whole index and compares it with the passages (its `index` check, which
-  writes nothing). When that check fails, `karazhan reindex` builds the index again from the passages
-  stored, in one transaction, reading no source, and prints `rebuilt the search index of N passages`
-  (`--json`: `schema_version`, `tower` and `passages`). From Python: `Tower.reindex()`, which returns a
-  `ReindexResult`.
+  `karazhan doctor` reads the whole index, compares it with the passages and searches for a few of them
+  by their own words (its `index` check, which writes nothing). That is evidence, not proof: damage that
+  loses only other words can pass, so run `karazhan reindex` as well when a search fails or misses what
+  you know is there. `karazhan reindex` builds the index again from the passages stored, in one
+  transaction, reading no source, and prints `rebuilt the search index of N passages` (`--json`:
+  `schema_version`, `tower` and `passages`). When the index cannot be rebuilt in the file (a damaged page,
+  say), it changes no table and says so: then run `karazhan init` in another folder, add the sources and
+  sync. From Python: `Tower.reindex()`, which returns a `ReindexResult`.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.

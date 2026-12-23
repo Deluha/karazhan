@@ -64,6 +64,15 @@ EMPTY_FINGERPRINT: dict[str, object] = {
 REQUIRED_META = ("created_at", "created_by", "last_written_by", "fingerprint")
 MIGRATION_NAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
 SEARCH_INDEX = "passages_fts"  # the FTS5 table of migration 0004
+# Makes the index: the statement of migration 0004 as sqlite_schema keeps it, which a test pins.
+# ``reindex`` must not take it from the file it is repairing.
+INDEX_CREATE = (
+    "CREATE VIRTUAL TABLE passages_fts USING fts5(\n"
+    "  text, heading_path, title, path,\n"
+    "  tokenize = 'porter unicode61 remove_diacritics 2'\n"
+    ")"
+)
+INDEX_DAMAGED = "the search index is damaged"
 # Fills the index from the passages stored: the statement of migration 0004, which a test pins.
 INDEX_FILL = (
     "INSERT INTO passages_fts (rowid, text, heading_path, title, path)"
@@ -1112,18 +1121,70 @@ def stale_documents(
     )
 
 
+# Database errors that say the file cannot be read or written now, not that it is damaged.
+_NOT_DAMAGE = frozenset(
+    {
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_IOERR,
+        sqlite3.SQLITE_CANTOPEN,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_INTERRUPT,
+        sqlite3.SQLITE_READONLY,
+    }
+)
+
+
+def _is_damage(error: sqlite3.DatabaseError) -> bool:
+    if isinstance(error, sqlite3.ProgrammingError):  # a mistake of the caller: a closed connection
+        return False
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF not in _NOT_DAMAGE
+
+
 def integrity_problems(connection: sqlite3.Connection) -> list[str]:
     """What ``PRAGMA integrity_check`` found; empty when the database is sound.
 
     A badly damaged file makes SQLite raise instead of list its problems; that is a finding too.
+    A newer SQLite has the check connect the FTS5 table, so damage there makes it raise without
+    saying where: the tables are then checked one by one, and it is the index's when every
+    ordinary one, its shadow tables among them, is sound.
     """
     try:
-        messages = [row[0] for row in connection.execute("PRAGMA integrity_check")]
-    except sqlite3.OperationalError:
-        raise
+        with snapshot(connection):
+            # A connection that searched before another one synced still holds the index as it was,
+            # and a newer SQLite's check reports that as damage. A search reads it anew, and no
+            # write comes between the two in one snapshot.
+            try:
+                connection.execute(
+                    "SELECT rowid FROM passages_fts WHERE passages_fts MATCH 'a' LIMIT 1"
+                ).fetchall()
+            except sqlite3.DatabaseError as error:
+                if not _is_damage(error):
+                    raise
+            messages = [row[0] for row in connection.execute("PRAGMA integrity_check")]
     except sqlite3.DatabaseError as error:
-        return [str(error)]
+        if not _is_damage(error):
+            raise
+        return _table_problems(connection) or [f"{SEARCH_INDEX}: {error}"]
     return [] if messages == ["ok"] else messages
+
+
+def _table_problems(connection: sqlite3.Connection) -> list[str]:
+    """What ``integrity_check`` finds in the tables that are not virtual, each by itself."""
+    try:
+        names = connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'"
+        ).fetchall()
+        return [
+            row[0]
+            for name in names
+            for row in connection.execute("SELECT * FROM pragma_integrity_check(?)", name)
+            if row[0] != "ok"
+        ]
+    except sqlite3.DatabaseError as error:
+        if not _is_damage(error):
+            raise
+        return [str(error)]
 
 
 def orphan_rows(connection: sqlite3.Connection) -> int:
@@ -1139,7 +1200,7 @@ def only_index_problems(problems: Sequence[str]) -> bool:
     return all(SEARCH_INDEX in problem for problem in problems)
 
 
-def _read_whole_index(connection: sqlite3.Connection) -> None:
+def _count_terms(connection: sqlite3.Connection) -> int:
     """Read every segment of the inverted index, through a temporary table of its terms.
 
     The table is in ``temp``, so nothing is written to the tower.
@@ -1148,20 +1209,74 @@ def _read_whole_index(connection: sqlite3.Connection) -> None:
         "CREATE VIRTUAL TABLE temp.karazhan_terms USING fts5vocab(main, passages_fts, 'row')"
     )
     try:
-        connection.execute("SELECT count(*) FROM temp.karazhan_terms").fetchone()
+        return int(connection.execute("SELECT count(*) FROM temp.karazhan_terms").fetchone()[0])
     finally:
         connection.execute("DROP TABLE temp.karazhan_terms")
 
 
-def index_problems(connection: sqlite3.Connection) -> list[str]:
-    """What is wrong with the search index; empty when nothing is. Reads only.
+# The passages a test query is made from. Which terms a damaged index no longer finds depends on
+# where they are in it, so one passage can miss what another meets.
+_PROBED = (
+    "SELECT p.id, p.text, d.path FROM passages p JOIN documents d ON d.id = p.document_id"
+    " ORDER BY length(p.text) DESC, p.id LIMIT 1",
+    "SELECT p.id, p.text, d.path FROM passages p JOIN documents d ON d.id = p.document_id"
+    " ORDER BY p.id LIMIT 1",
+    "SELECT p.id, p.text, d.path FROM passages p JOIN documents d ON d.id = p.document_id"
+    " ORDER BY p.id DESC LIMIT 1",
+)
+# The start of a text, to the end of the word it cuts: a part of a word is no token of the index.
+_EXTRACT = re.compile(r".{0,2000}\S*", re.DOTALL)
+_ASCII_WORD = re.compile(r"[A-Za-z0-9]")
 
-    The whole index is read first, since ``PRAGMA integrity_check`` does not look into an FTS5 table
-    on an older SQLite (3.37.2), where it says ok while every search fails. Then its rows are
-    compared with the passages and documents they were made from.
+
+def _phrase_of(text: str, path: str) -> str:
+    """An FTS5 query for a passage's own words: the start of its text as one phrase.
+
+    A text with no ASCII letter or digit there may hold no token at all; the path always does, as
+    it ends in a parser's suffix. Never a term of the index: a term is stemmed, and its stem may
+    be another word's.
     """
+    match = _EXTRACT.match(text.replace("\x00", " "))  # a NUL ends what FTS5 reads of a query
+    column, words = "text", match.group() if match else ""
+    if not _ASCII_WORD.search(words):
+        column, words = "path", path
+    quoted = words.replace('"', '""')
+    return f'{column} : "{quoted}"'
+
+
+def _tallies(connection: sqlite3.Connection) -> tuple[int, int, int, int]:
+    """How many passages there are, sizes the index holds for them, entries in ``_idx`` (0 or 1)
+    and terms, in one snapshot: a sync must not come between.
+    """
+    with snapshot(connection):
+        passages, sizes, entries = connection.execute(
+            "SELECT (SELECT count(*) FROM passages), (SELECT count(*) FROM passages_fts_docsize),"
+            " (SELECT EXISTS (SELECT 1 FROM passages_fts_idx))"
+        ).fetchone()
+        return passages, sizes, entries, _count_terms(connection)  # reads every segment
+
+
+def _finds_its_passages(connection: sqlite3.Connection) -> bool:
+    """Whether the index ranks a few passages by their own words."""
+    for probe in _PROBED:
+        with snapshot(connection):  # the passage and its row in the index as of one moment
+            row = connection.execute(probe).fetchone()
+            # ``str``: this runs before the integrity check, and a damaged file may hold any type.
+            if (
+                row
+                and not connection.execute(
+                    "SELECT bm25(passages_fts) FROM passages_fts"
+                    " WHERE passages_fts MATCH ? AND rowid = ? ORDER BY bm25(passages_fts)",
+                    (_phrase_of(str(row[1]), str(row[2])), row[0]),
+                ).fetchall()
+            ):
+                return False
+    return True
+
+
+def _look_for_index_problems(connection: sqlite3.Connection) -> list[str]:
     try:
-        _read_whole_index(connection)
+        passages, sizes, entries, terms = _tallies(connection)
         differing = connection.execute(
             "SELECT count(*) FROM passages p JOIN documents d ON d.id = p.document_id"
             " LEFT JOIN passages_fts f ON f.rowid = p.id"
@@ -1172,11 +1287,18 @@ def index_problems(connection: sqlite3.Connection) -> list[str]:
         extra = connection.execute(
             "SELECT count(*) FROM passages_fts WHERE rowid NOT IN (SELECT id FROM passages)"
         ).fetchone()[0]
-    except sqlite3.OperationalError:
-        raise
-    except sqlite3.DatabaseError:
-        return ["the search index is damaged"]
-    problems = []
+        # With a passage there is a term, and a segment with its entry in ``_idx``: without the
+        # entries a word is found only when it lies where a search happens to look first.
+        damaged = not (differing or extra) and (
+            passages != sizes
+            or bool(passages and not (terms and entries))
+            or not _finds_its_passages(connection)
+        )
+    except sqlite3.DatabaseError as error:
+        if not _is_damage(error):
+            raise
+        damaged, differing, extra = True, 0, 0
+    problems = [INDEX_DAMAGED] if damaged else []
     if differing:
         one = differing == 1
         problems.append(
@@ -1192,21 +1314,87 @@ def index_problems(connection: sqlite3.Connection) -> list[str]:
     return problems
 
 
-def rebuild_index(connection: sqlite3.Connection) -> int:
+def index_problems(connection: sqlite3.Connection) -> list[str]:
+    """What is wrong with the search index; empty when nothing is. Reads only.
+
+    ``PRAGMA integrity_check`` does not look into an FTS5 table on an older SQLite (3.37.2), where
+    it says ok while every search fails. So the whole index is read, its rows are compared with the
+    passages and documents they were made from, and a few passages are searched for by their own
+    words. It is evidence, not proof: damage that loses only other words passes.
+
+    What is found is looked for a second time: another process writing can make a read fail in a
+    way that only looks like damage.
+    """
+    return _look_for_index_problems(connection) and _look_for_index_problems(connection)
+
+
+# Literal statements: the table first, then the shadow tables that outlive a lost or broken one.
+_DROP_INDEX = (
+    "DROP TABLE IF EXISTS passages_fts",
+    "DROP TABLE IF EXISTS passages_fts_data",
+    "DROP TABLE IF EXISTS passages_fts_idx",
+    "DROP TABLE IF EXISTS passages_fts_content",
+    "DROP TABLE IF EXISTS passages_fts_docsize",
+    "DROP TABLE IF EXISTS passages_fts_config",
+)
+
+
+def _make_index(connection: sqlite3.Connection) -> int:
+    """Drop what there is of the index, create it and fill it; the caller holds a transaction."""
+    for statement in _DROP_INDEX:
+        connection.execute(statement)
+    connection.execute(INDEX_CREATE)
+    return connection.execute(INDEX_FILL).rowcount
+
+
+def _make_index_through_schema(connection: sqlite3.Connection) -> int:
+    """``_make_index`` for a table SQLite cannot connect, and so cannot drop: its row is deleted
+    from ``sqlite_schema`` first, which leaves the shadow tables as ordinary ones.
+
+    Committed only when ``quick_check`` then finds nothing. A SQLite in defensive mode refuses to
+    write to its schema, and this fails there.
+    """
+    connection.execute("PRAGMA writable_schema = ON")
+    try:
+        with _transaction(connection):
+            connection.execute(
+                "DELETE FROM sqlite_schema WHERE type = 'table' AND name = ?", (SEARCH_INDEX,)
+            )
+            connection.execute("PRAGMA writable_schema = RESET")
+            passages = _make_index(connection)
+            found = [row[0] for row in connection.execute("PRAGMA quick_check")]
+            if found != ["ok"]:
+                raise sqlite3.DatabaseError("; ".join(found[:3]))
+            return passages
+    finally:
+        # Off again, and the schema read anew: after a rollback the connection's would be wrong.
+        connection.execute("PRAGMA writable_schema = RESET")
+
+
+def rebuild_index(connection: sqlite3.Connection, layout: "Layout") -> int:
     """Build the search index again from the passages stored, in one transaction; return how many
     passages it holds. The caller holds the writer.
 
-    The table is dropped and created from its own SQL in ``sqlite_schema``, which also repairs
-    damaged segments, where deleting its rows could not. The triggers that keep it in step are on
-    ``passages`` and ``documents``, so they stay.
+    The table is dropped and created, which also repairs damaged segments, where deleting its rows
+    could not; a table too damaged to drop goes by way of the schema. A failure changes no table.
+    The triggers that keep the index in step are on ``passages`` and ``documents``, so they stay.
     """
-    with _transaction(connection):
-        sql = connection.execute(
-            "SELECT sql FROM sqlite_schema WHERE name = ?", (SEARCH_INDEX,)
-        ).fetchone()[0]
-        connection.execute("DROP TABLE passages_fts")
-        connection.execute(sql)
-        return connection.execute(INDEX_FILL).rowcount
+    try:
+        with _transaction(connection):
+            return _make_index(connection)
+    except sqlite3.DatabaseError as error:
+        if not _is_damage(error):
+            raise
+        logger.info("the search index cannot be dropped (%s); going by way of the schema", error)
+    try:
+        return _make_index_through_schema(connection)
+    except sqlite3.DatabaseError as error:
+        if not _is_damage(error):
+            raise
+        raise KarazhanError(
+            f"cannot reindex the tower {layout.database}: {error}; the index cannot be rebuilt in"
+            " this file: create a new tower, add the sources and sync"
+        ) from error
 
 
 def current_journal_mode(connection: sqlite3.Connection) -> str:

@@ -604,8 +604,7 @@ def _orphans_check(connection: _moroes.Connection) -> DoctorCheck:
     return DoctorCheck("orphans", "ok", "foreign_key_check: none")
 
 
-def _index_check(connection: _moroes.Connection) -> DoctorCheck:
-    problems = _moroes.index_problems(connection)
+def _index_check(problems: Sequence[str]) -> DoctorCheck:
     if problems:
         detail = "; ".join(problems)
         return DoctorCheck("index", "fail", f'{detail}; run "karazhan reindex"')
@@ -745,7 +744,15 @@ class Tower:
         with self._working("check") as connection:
             version, current = _moroes.sqlite_version(), _moroes.current_version()
             minimum = _moroes.MINIMUM_SQLITE_TEXT
+            # The index is read before the integrity check, and a complaint about the index alone
+            # is asked about twice: a connection that read the index before another one synced
+            # may still hold it as it was, which is not damage.
+            index = _moroes.index_problems(connection)
             problems = _moroes.integrity_problems(connection)
+            if problems and _moroes.only_index_problems(problems):
+                problems = _moroes.integrity_problems(connection)
+                if problems and not index:  # what only the check sees
+                    index = [_moroes.INDEX_DAMAGED]
             journal = _moroes.current_journal_mode(connection)
             checks = (
                 DoctorCheck("sqlite", "ok", f"{version} with FTS5 (minimum {minimum})"),
@@ -762,7 +769,7 @@ class Tower:
                 if not problems
                 else DoctorCheck("orphans", "skip", "not checked after a failed integrity check"),
                 # A problem of the index alone still gets this check, which names the remedy.
-                _index_check(connection)
+                _index_check(index)
                 if _moroes.only_index_problems(problems)
                 else DoctorCheck("index", "skip", "not checked after a failed integrity check"),
                 _meta_check(connection)
@@ -812,13 +819,14 @@ class Tower:
         """Build the search index again from the passages stored, the remedy ``doctor`` names.
 
         No source is read and no passage changes. It holds the write lock and is one transaction,
-        so a failure leaves the index as it was.
+        so a failure changes no table. When the index cannot be rebuilt in this file, a
+        ``KarazhanError`` says to create a new tower.
         """
         with (
             self._working("reindex") as connection,
             _moroes.write_session(self._layout, connection, self._config.journal_mode),
         ):
-            passages = _moroes.rebuild_index(connection)
+            passages = _moroes.rebuild_index(connection, self._layout)
             return ReindexResult(self._layout.database, passages)
 
     def sources(self) -> list[SourceInfo]:
