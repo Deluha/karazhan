@@ -39,8 +39,9 @@ pip install .
 ```bash
 karazhan init              # create a tower in the current directory
 karazhan status            # what it holds: counts, size, how it was built, what is stale
-karazhan doctor            # integrity, orphan and meta rows, journal, permissions and location checks
-                           # (add --verbose to list SQLite's compile options)
+karazhan doctor            # integrity, orphan rows, search index, meta rows, journal, permissions and
+                           # location checks (add --verbose to list SQLite's compile options)
+karazhan reindex           # rebuild the search index, when doctor says it is damaged or incomplete
 karazhan export notes.db   # one compacted, self-contained copy: the supported way to copy a tower
 karazhan migrate           # bring a tower up to this version and its configuration, after a backup
 karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
@@ -74,8 +75,9 @@ below the folder) or `git` (the tracked files of a git work tree that is already
 installed); `--kind auto`, the default, picks `git` at the top of a work tree and `directory` anywhere else.
 `source remove NAME` deletes the source's rows, with its documents and passages, from the tower and asks no
 question; it never touches a file on disk, and the removed text stays in the tower file (in the segments
-of the full-text index, and so in a `karazhan export`) until a purge that removes something merges them:
-to make the text leave the file, use `purge --source NAME` instead. From Python: `Tower.add_source`,
+of the full-text index, and so in a `karazhan export`) until a purge that removes something merges them
+(or `karazhan reindex` builds the index again, which is not a purge): to make the text leave the file, use
+`purge --source NAME` instead. From Python: `Tower.add_source`,
 `Tower.sources` and `Tower.remove_source`, which return `SourceInfo`; an unknown name raises
 `SourceNotFoundError`.
 
@@ -182,6 +184,11 @@ document, or counted as unsupported, as below.
   diacritics ignored; provisional, until the evaluation of Phase 7). It holds the redacted text, is kept in
   step with the passages by the same transaction that writes them, and is recorded in the fingerprint
   (`tokenizer`); a tower built before it is indexed by `karazhan migrate`. `karazhan search` reads it.
+  `karazhan doctor` reads the whole index and compares it with the passages (its `index` check, which
+  writes nothing). When that check fails, `karazhan reindex` builds the index again from the passages
+  stored, in one transaction, reading no source, and prints `rebuilt the search index of N passages`
+  (`--json`: `schema_version`, `tower` and `passages`). From Python: `Tower.reindex()`, which returns a
+  `ReindexResult`.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
@@ -378,7 +385,7 @@ with `karazhan export`, not with `cp`.
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
-A command that writes (`init`, `migrate`, `source add`, `source remove`, `purge`, `sync`) holds a lock on
+A command that writes (`init`, `migrate`, `reindex`, `source add`, `source remove`, `purge`, `sync`) holds a lock on
 `.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export`, `search` and
 `sync --dry-run` only read and take no lock; `export` copies one consistent snapshot, even while
 another command writes.

@@ -113,6 +113,7 @@ def steps(world: World) -> list[tuple[list[str], int]]:
         (["doctor"], 0),
         (["export", str(world.out / "copy.db")], 0),
         (["migrate"], 0),
+        (["reindex"], 0),
         (["purge", "--source", "notes", "--dry-run"], 0),
         (["purge", "--source", "notes"], 1),  # no terminal and no --yes: it refuses to ask
         (["purge", "--path", "*.md", "--source", "notes", "--yes"], 0),

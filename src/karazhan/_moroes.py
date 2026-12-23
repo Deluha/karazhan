@@ -63,6 +63,13 @@ EMPTY_FINGERPRINT: dict[str, object] = {
 }
 REQUIRED_META = ("created_at", "created_by", "last_written_by", "fingerprint")
 MIGRATION_NAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
+SEARCH_INDEX = "passages_fts"  # the FTS5 table of migration 0004
+# Fills the index from the passages stored: the statement of migration 0004, which a test pins.
+INDEX_FILL = (
+    "INSERT INTO passages_fts (rowid, text, heading_path, title, path)"
+    " SELECT p.id, p.text, p.heading_path, d.title, d.path"
+    " FROM passages p JOIN documents d ON d.id = p.document_id"
+)
 
 
 @dataclass(frozen=True)
@@ -1095,6 +1102,84 @@ def integrity_problems(connection: sqlite3.Connection) -> list[str]:
 def orphan_rows(connection: sqlite3.Connection) -> int:
     """How many rows point at a row that does not exist (``PRAGMA foreign_key_check``)."""
     return len(connection.execute("PRAGMA foreign_key_check").fetchall())
+
+
+def only_index_problems(problems: Sequence[str]) -> bool:
+    """Whether every one of ``integrity_problems`` is about the search index; true for none.
+
+    A newer SQLite has ``PRAGMA integrity_check`` look into FTS5 tables, and name them.
+    """
+    return all(SEARCH_INDEX in problem for problem in problems)
+
+
+def _read_whole_index(connection: sqlite3.Connection) -> None:
+    """Read every segment of the inverted index, through a temporary table of its terms.
+
+    The table is in ``temp``, so nothing is written to the tower.
+    """
+    connection.execute(
+        "CREATE VIRTUAL TABLE temp.karazhan_terms USING fts5vocab(main, passages_fts, 'row')"
+    )
+    try:
+        connection.execute("SELECT count(*) FROM temp.karazhan_terms").fetchone()
+    finally:
+        connection.execute("DROP TABLE temp.karazhan_terms")
+
+
+def index_problems(connection: sqlite3.Connection) -> list[str]:
+    """What is wrong with the search index; empty when nothing is. Reads only.
+
+    The whole index is read first, since ``PRAGMA integrity_check`` does not look into an FTS5 table
+    on an older SQLite (3.37.2), where it says ok while every search fails. Then its rows are
+    compared with the passages and documents they were made from.
+    """
+    try:
+        _read_whole_index(connection)
+        differing = connection.execute(
+            "SELECT count(*) FROM passages p JOIN documents d ON d.id = p.document_id"
+            " LEFT JOIN passages_fts f ON f.rowid = p.id"
+            " WHERE f.rowid IS NULL OR f.text IS NOT p.text"
+            "  OR f.heading_path IS NOT p.heading_path"
+            "  OR f.title IS NOT d.title OR f.path IS NOT d.path"
+        ).fetchone()[0]
+        extra = connection.execute(
+            "SELECT count(*) FROM passages_fts WHERE rowid NOT IN (SELECT id FROM passages)"
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError:
+        return ["the search index is damaged"]
+    problems = []
+    if differing:
+        one = differing == 1
+        problems.append(
+            f"{differing} passage{'' if one else 's'} {'is' if one else 'are'} missing from the"
+            f" search index or {'differs' if one else 'differ'} from it"
+        )
+    if extra:
+        one = extra == 1
+        problems.append(
+            f"{extra} row{'' if one else 's'} of the search index"
+            f" {'has' if one else 'have'} no passage"
+        )
+    return problems
+
+
+def rebuild_index(connection: sqlite3.Connection) -> int:
+    """Build the search index again from the passages stored, in one transaction; return how many
+    passages it holds. The caller holds the writer.
+
+    The table is dropped and created from its own SQL in ``sqlite_schema``, which also repairs
+    damaged segments, where deleting its rows could not. The triggers that keep it in step are on
+    ``passages`` and ``documents``, so they stay.
+    """
+    with _transaction(connection):
+        sql = connection.execute(
+            "SELECT sql FROM sqlite_schema WHERE name = ?", (SEARCH_INDEX,)
+        ).fetchone()[0]
+        connection.execute("DROP TABLE passages_fts")
+        connection.execute(sql)
+        return connection.execute(INDEX_FILL).rowcount
 
 
 def current_journal_mode(connection: sqlite3.Connection) -> str:

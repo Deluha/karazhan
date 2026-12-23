@@ -371,6 +371,24 @@ class MigrateResult:
 
 
 @dataclass(frozen=True)
+class ReindexResult:
+    """The search index ``reindex`` built again; ``to_dict()`` is its ``--json`` document.
+
+    ``passages`` counts the passages the index holds now.
+    """
+
+    tower: Path
+    passages: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "tower": str(self.tower),
+            "passages": self.passages,
+        }
+
+
+@dataclass(frozen=True)
 class SourceInfo:
     """A source registered in a tower, with what it holds; ``to_dict()`` is its ``--json`` document.
 
@@ -548,6 +566,14 @@ def _orphans_check(connection: _moroes.Connection) -> DoctorCheck:
     return DoctorCheck("orphans", "ok", "foreign_key_check: none")
 
 
+def _index_check(connection: _moroes.Connection) -> DoctorCheck:
+    problems = _moroes.index_problems(connection)
+    if problems:
+        detail = "; ".join(problems)
+        return DoctorCheck("index", "fail", f'{detail}; run "karazhan reindex"')
+    return DoctorCheck("index", "ok", "every passage is in the search index")
+
+
 def _journal_check(layout: Layout, config: Config, journal: str) -> DoctorCheck:
     wanted = _moroes.wanted_journal_mode(layout, config.journal_mode)
     if not _moroes.journal_mode_ok(config.journal_mode, wanted, journal):
@@ -697,6 +723,10 @@ class Tower:
                 _orphans_check(connection)
                 if not problems
                 else DoctorCheck("orphans", "skip", "not checked after a failed integrity check"),
+                # A problem of the index alone still gets this check, which names the remedy.
+                _index_check(connection)
+                if _moroes.only_index_problems(problems)
+                else DoctorCheck("index", "skip", "not checked after a failed integrity check"),
                 _meta_check(connection)
                 if not problems
                 else DoctorCheck("meta", "skip", "not checked after a failed integrity check"),
@@ -739,6 +769,19 @@ class Tower:
             return MigrateResult(
                 database, moved.from_version, moved.to_version, moved.backup, switch
             )
+
+    def reindex(self) -> ReindexResult:
+        """Build the search index again from the passages stored, the remedy ``doctor`` names.
+
+        No source is read and no passage changes. It holds the write lock and is one transaction,
+        so a failure leaves the index as it was.
+        """
+        with (
+            self._working("reindex") as connection,
+            _moroes.write_session(self._layout, connection, self._config.journal_mode),
+        ):
+            passages = _moroes.rebuild_index(connection)
+            return ReindexResult(self._layout.database, passages)
 
     def sources(self) -> list[SourceInfo]:
         """The registered sources, by name, with the documents and passages each holds."""

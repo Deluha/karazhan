@@ -35,7 +35,7 @@ from tests._towers import (
     writing,
 )
 
-COMMANDS = ["init", "status", "doctor", "export", "migrate", "purge", "search"]
+COMMANDS = ["init", "status", "doctor", "export", "migrate", "reindex", "purge", "search"]
 SOURCE_COMMANDS = [["source", "add"], ["source", "list"], ["source", "remove"]]
 
 
@@ -239,6 +239,7 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
         "schema",
         "integrity",
         "orphans",
+        "index",
         "meta",
         "journal",
         "permissions",
@@ -250,8 +251,9 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
     assert lines[1] == f"ok    schema        version {SCHEMA} of {SCHEMA}, application id matches"
     assert lines[2] == "ok    integrity     integrity_check: ok"
     assert lines[3] == "ok    orphans       foreign_key_check: none"
-    assert lines[4] == "ok    meta          created_at, created_by, last_written_by and fingerprint"
-    assert lines[5] == "ok    journal       delete"
+    assert lines[4] == "ok    index         every passage is in the search index"
+    assert lines[5] == "ok    meta          created_at, created_by, last_written_by and fingerprint"
+    assert lines[6] == "ok    journal       delete"
     assert "SQLite compile options" not in result.stdout
 
 
@@ -422,7 +424,8 @@ def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(
-    "arguments", [["status"], ["doctor"], ["export", "notes.db"], ["search", "words"]]
+    "arguments",
+    [["status"], ["doctor"], ["export", "notes.db"], ["reindex"], ["search", "words"]],
 )
 def test_every_command_but_migrate_exits_3_on_an_older_tower(
     home: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]

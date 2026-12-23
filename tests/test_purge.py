@@ -507,6 +507,16 @@ def test_a_removed_source_leaves_its_terms_in_the_index_until_a_purge_that_remov
     assert token.encode() not in index_blocks(tower)
 
 
+def test_a_reindex_drops_the_terms_a_removed_source_left(tower: Tower) -> None:
+    token = GAMMA.rsplit("-", 1)[1]  # only in a document of the source
+    tower.remove_source("docs")
+    assert token.encode() in index_blocks(tower)
+
+    tower.reindex()
+
+    assert token.encode() not in index_blocks(tower)
+
+
 def test_an_export_copies_the_terms_a_removed_source_left_until_a_purge_removes_something(
     tower: Tower, tmp_path: Path
 ) -> None:

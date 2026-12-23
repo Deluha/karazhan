@@ -23,6 +23,7 @@ from karazhan import (
     KarazhanError,
     MigrateResult,
     PurgeReport,
+    ReindexResult,
     SearchResult,
     SourceInfo,
     SourceSync,
@@ -282,6 +283,15 @@ def migrate(tower_path: Path | None, as_json: bool) -> None:
         if result.journal_switch is not None:
             before, after = result.journal_switch
             click.echo(f"karazhan: journal mode switched from {before} to {after}", err=True)
+
+
+@main.command(cls=_Command)
+def reindex(tower_path: Path | None, as_json: bool) -> None:
+    """Rebuild the search index from the passages in the tower; "doctor" says when to."""
+    with Tower.open(tower_path) as tower:
+        result: ReindexResult = tower.reindex()
+    text = f"rebuilt the search index of {_count(result.passages, 'passage')}"
+    _show(result.to_dict(), as_json, text)
 
 
 @main.group()
