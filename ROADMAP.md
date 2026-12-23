@@ -124,7 +124,8 @@ Phase 6 on, not first at release.
 | 3 — Moroes: the store | Merged | [#5](https://github.com/Deluha/karazhan/pull/5) |
 | 4 — The Curator: ingestion | Merged | [#6](https://github.com/Deluha/karazhan/pull/6) |
 | 5 — Maiden of Virtue: hygiene | Merged | [#7](https://github.com/Deluha/karazhan/pull/7) |
-| 6 — Attumen: lexical search | In review | [#8](https://github.com/Deluha/karazhan/pull/8) |
+| 6 — Attumen: lexical search | Merged | [#8](https://github.com/Deluha/karazhan/pull/8) |
+| 6.1 — Corrections after the review | In review | [#9](https://github.com/Deluha/karazhan/pull/9) |
 | 7 — Chess Event: evaluation | Not started | |
 | 8 — Shade of Aran: embeddings and vector search | Not started | |
 | 9 — Medivh: the query engine | Not started | |
@@ -139,7 +140,7 @@ All six recommendations were accepted. The phase named applies each one.
 |---|---|---|---|
 | O1 | The notice says the project "has nothing to do with World of Warcraft" while it is named after one of its raids; a reader can take the two as contradictory | The owner's wording is kept as it stands in *Name and homage*. The owner checks the trademark registers before the first release; this file is not legal advice | 1 |
 | O2 | `AGENTS.md` as the tool-neutral contract for every coding agent, with `CLAUDE.md` importing it and adding the Claude-only parts | Yes | 2 |
-| O3 | An alpha release `0.1.0a1` on PyPI once lexical search works (after Phase 6), which also holds the package name with a real release | Yes; an empty placeholder is not published | 6 |
+| O3 | An alpha release `0.1.0a1` on PyPI once lexical search works (after Phase 6), which also holds the package name with a real release | Yes; an empty placeholder is not published; tagged after Phase 6.1, not after Phase 6 (owner, 2026-12-23) | 6 |
 | O4 | A CI job that downloads the pinned embedding model to score the real retriever, on a schedule and on a label | Yes; it is the only way CI can score the vector and hybrid modes | 8 |
 | O5 | Language scope of the default tokenizer and embedding model | English first; other languages work lexically where the tokenizer allows, CJK is a documented limitation | 6, 8 |
 | O6 | `RELEASE_NOTES.md` or `CHANGELOG.md` | Keep `RELEASE_NOTES.md`, written in the Keep a Changelog form and linked as the package's `Changelog` URL | 1 |
@@ -621,6 +622,53 @@ Confirmed at sign-off (owner, 2026-12-17):
   197 MB, on the generated one), and a prefix matches English stems, so `authenticat*` finds nothing; the
   README says both, and the latency check reports a short prefix without asserting it. An export after
   `source remove` copies the terms it left, as `SECURITY.md` says.
+
+### Phase 6.1 — Corrections after the review
+
+A review of Phases 1 to 6 on 2026-12-23 found gaps to close before Phase 7 takes its baseline. No
+migration and no new dependency.
+
+| Commit | Content |
+|---|---|
+| 1 | This file: the phase, its commits and its decisions. |
+| 2 | `karazhan purge --text` also matches document titles and headings. |
+| 3 | Markdown front matter is indexed, so it is searchable. |
+| 4 | `doctor` checks the search index, and `karazhan reindex` rebuilds it. |
+| 5 | `karazhan source move`, a failing exit code for a source that could not be read, and a warning for overlapping sources. |
+| 6 | Documentation: restoring an export, and what the Python parser does not read. |
+
+Confirmed at sign-off (owner, 2026-12-23):
+
+- A text purge matches passage text, document titles and headings, not file paths (`--path` does that); a
+  document that names no title has its file name as title, so that matches too.
+- Markdown front matter is indexed whole, as ordinary text, a passage citing its lines; the Markdown parser
+  becomes version 2, so every Markdown document is stale until the next sync.
+- `doctor` gains an `index` check and stays read-only; `karazhan reindex` (`Tower.reindex`) rebuilds the
+  index.
+- `karazhan source move NAME PATH` (`Tower.move_source`) changes the stored location only; it names
+  `sync --dry-run` as the way to see what the next sync would do.
+- `sync` exits 1 when a whole source could not be read, after syncing the others.
+- Adding or moving a source so that it overlaps another warns and does not refuse.
+- The alpha `v0.1.0a1` (O3) is tagged after this phase.
+- The built-in exclusions stay as they are (they drop none of the 1,413 readable tracked files of ten
+  repositories measured), and restoring an export needs no command, only documentation.
+
+During implementation (2026-12-23), for the owner to confirm at the pull request:
+
+- `SyncReport.ok`, on the Python API only and not in `--json`: false when a whole source was not read.
+- The `index` check says `every passage is in the search index`, or what is wrong (`the search index is
+  damaged`, passages missing or different, rows with no passage) followed by `run "karazhan reindex"`.
+- `reindex` prints `rebuilt the search index of N passages`; when the index cannot be rebuilt in the file,
+  its error says to create a new tower, add the sources and sync.
+- `source move` prints `moved source NAME to PATH`, with the `sync --dry-run` note on standard error, and
+  refuses a path that is missing, not a directory, not UTF-8, another source's or unfit for the source's
+  kind, and a name that is not registered.
+- For each source skipped as a whole, `sync` prints `if the folder of NAME moved, run "karazhan source move
+  NAME PATH"`.
+- A moved source is compared by content at the next sync.
+- Known limitation, left for Phase 7's chunking evidence: short front matter before a first section of
+  level 3 or deeper joins that section's passage, which then has no heading path, as with any opening
+  paragraph.
 
 ### Phase 7 — Chess Event: evaluation
 

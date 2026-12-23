@@ -11,33 +11,7 @@ from hypothesis import strategies as st
 from karazhan import Tower
 from karazhan._maiden import redact
 from karazhan._parsers import decode, parser_for
-from tests._documents import (
-    HTML_ELEMENTS,
-    MARKDOWN_ELEMENTS,
-    MINIFIED_HTML_ELEMENTS,
-    PYTHON_ELEMENTS,
-    RST_ELEMENTS,
-    SECRETS,
-    TEXT_ELEMENTS,
-    document_of,
-)
-
-# A name that no built-in exclusion matches: a directory called "build" or "venv" is left out.
-NAME = st.text(alphabet="abcdefghij", min_size=1, max_size=4).map("n{}".format)
-STEMS = st.one_of(NAME, st.tuples(NAME, NAME).map("/".join))
-FILES = st.one_of(
-    st.tuples(st.just(".md"), document_of(MARKDOWN_ELEMENTS)),
-    st.tuples(st.just(".txt"), document_of(TEXT_ELEMENTS)),
-    st.tuples(st.just(".rst"), document_of(RST_ELEMENTS)),
-    # Documents with credentials in them, which the sync redacts before it cuts passages.
-    st.tuples(st.just(".md"), document_of(st.one_of(MARKDOWN_ELEMENTS, SECRETS))),
-    st.tuples(st.just(".txt"), document_of(st.one_of(TEXT_ELEMENTS, SECRETS))),
-    st.tuples(st.just(".rst"), document_of(st.one_of(RST_ELEMENTS, SECRETS))),
-    st.tuples(st.just(".html"), document_of(HTML_ELEMENTS)),
-    st.tuples(st.just(".htm"), st.lists(MINIFIED_HTML_ELEMENTS, max_size=30).map("".join)),
-    st.tuples(st.just(".py"), document_of(PYTHON_ELEMENTS)),
-)
-TREES = st.dictionaries(STEMS, FILES, min_size=1, max_size=4)
+from tests._documents import TREES, write_tree
 
 Row = tuple[int, str, int, int, int, str]
 
@@ -49,17 +23,6 @@ def passages_of(tower: Tower) -> list[Row]:
             "SELECT p.id, d.path, p.ordinal, p.start_line, p.end_line, p.text FROM passages p"
             " JOIN documents d ON d.id = p.document_id ORDER BY d.path, p.ordinal"
         ).fetchall()
-
-
-def write_tree(root: Path, tree: dict[str, tuple[str, str]]) -> dict[str, str]:
-    """Write the files below ``root`` as they are, without newline translation; paths to texts."""
-    texts = {}
-    for stem, (suffix, text) in tree.items():
-        path = root / f"{stem}{suffix}"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(text.encode("utf-8"))
-        texts[f"{stem}{suffix}"] = text
-    return texts
 
 
 def assert_faithful(passages: list[Row], texts: dict[str, str]) -> None:

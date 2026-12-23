@@ -1,10 +1,11 @@
 """The tower's place on disk: its layout, how it is found and how it is configured."""
 
+import logging
 import os
 import stat
 import sys
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,8 @@ from karazhan._errors import (
     printable,
     reason,
 )
+
+logger = logging.getLogger(__name__)
 
 PathLike = str | os.PathLike[str]
 
@@ -371,6 +374,24 @@ class MigrateResult:
 
 
 @dataclass(frozen=True)
+class ReindexResult:
+    """The search index ``reindex`` built again; ``to_dict()`` is its ``--json`` document.
+
+    ``passages`` counts the passages the index holds now.
+    """
+
+    tower: Path
+    passages: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "tower": str(self.tower),
+            "passages": self.passages,
+        }
+
+
+@dataclass(frozen=True)
 class SourceInfo:
     """A source registered in a tower, with what it holds; ``to_dict()`` is its ``--json`` document.
 
@@ -410,11 +431,16 @@ class SyncReport:
     """What ``sync`` did, source by source; ``to_dict()`` is its ``--json`` document.
 
     The totals add up the sources; ``skipped`` counts files and ``redacted`` the secrets replaced. A
-    dry run reports what a sync would do.
+    dry run reports what a sync would do. ``ok`` is False when a whole source could not be read.
     """
 
     dry_run: bool
     sources: tuple[SourceSync, ...]
+
+    @property
+    def ok(self) -> bool:
+        # A skip with an empty path is the source's folder itself.
+        return all(file.path for source in self.sources for file in source.skipped)
 
     @property
     def added(self) -> int:
@@ -532,6 +558,36 @@ def _source_info(row: _moroes.SourceRow) -> SourceInfo:
     )
 
 
+def _source_root(path: PathLike) -> Path:
+    """``path`` resolved, as a source's location: a directory that exists, with a UTF-8 path."""
+    root = Path(path).resolve()
+    if not root.exists():
+        raise KarazhanError(f"{root} does not exist")
+    if not root.is_dir():
+        raise KarazhanError(f"{root} is not a directory")
+    if not is_utf8(str(root)):
+        shown = printable(str(root))
+        raise KarazhanError(f"{shown} is not a valid UTF-8 path; rename it to add it as a source")
+    return root
+
+
+def _warn_overlaps(source: SourceInfo, rows: Iterable[_moroes.SourceRow]) -> None:
+    """Warn of each other source that holds ``source``'s folder or lies inside it."""
+    for other in map(_source_info, rows):
+        # ``is_relative_to`` compares whole names: /a/docs is not inside /a/doc.
+        if other.name != source.name and (
+            source.location.is_relative_to(other.location)
+            or other.location.is_relative_to(source.location)
+        ):
+            logger.warning(
+                "the source %r overlaps the source %r (%s): a file that both read is found twice"
+                " in a search",
+                source.name,
+                other.name,
+                printable(str(other.location)),
+            )
+
+
 def _purge_report(dry_run: bool, plan: _moroes.PurgePlan) -> PurgeReport:
     return PurgeReport(
         dry_run=dry_run,
@@ -546,6 +602,13 @@ def _orphans_check(connection: _moroes.Connection) -> DoctorCheck:
     if orphans:
         return DoctorCheck("orphans", "fail", f"foreign_key_check: {orphans} rows with no parent")
     return DoctorCheck("orphans", "ok", "foreign_key_check: none")
+
+
+def _index_check(problems: Sequence[str]) -> DoctorCheck:
+    if problems:
+        detail = "; ".join(problems)
+        return DoctorCheck("index", "fail", f'{detail}; run "karazhan reindex"')
+    return DoctorCheck("index", "ok", "every passage is in the search index")
 
 
 def _journal_check(layout: Layout, config: Config, journal: str) -> DoctorCheck:
@@ -681,7 +744,15 @@ class Tower:
         with self._working("check") as connection:
             version, current = _moroes.sqlite_version(), _moroes.current_version()
             minimum = _moroes.MINIMUM_SQLITE_TEXT
+            # The index is read before the integrity check, and a complaint about the index alone
+            # is asked about twice: a connection that read the index before another one synced
+            # may still hold it as it was, which is not damage.
+            index = _moroes.index_problems(connection)
             problems = _moroes.integrity_problems(connection)
+            if problems and _moroes.only_index_problems(problems):
+                problems = _moroes.integrity_problems(connection)
+                if problems and not index:  # what only the check sees
+                    index = [_moroes.INDEX_DAMAGED]
             journal = _moroes.current_journal_mode(connection)
             checks = (
                 DoctorCheck("sqlite", "ok", f"{version} with FTS5 (minimum {minimum})"),
@@ -697,6 +768,10 @@ class Tower:
                 _orphans_check(connection)
                 if not problems
                 else DoctorCheck("orphans", "skip", "not checked after a failed integrity check"),
+                # A problem of the index alone still gets this check, which names the remedy.
+                _index_check(index)
+                if _moroes.only_index_problems(problems)
+                else DoctorCheck("index", "skip", "not checked after a failed integrity check"),
                 _meta_check(connection)
                 if not problems
                 else DoctorCheck("meta", "skip", "not checked after a failed integrity check"),
@@ -740,6 +815,20 @@ class Tower:
                 database, moved.from_version, moved.to_version, moved.backup, switch
             )
 
+    def reindex(self) -> ReindexResult:
+        """Build the search index again from the passages stored, the remedy ``doctor`` names.
+
+        No source is read and no passage changes. It holds the write lock and is one transaction,
+        so a failure changes no table. When the index cannot be rebuilt in this file, a
+        ``KarazhanError`` says to create a new tower.
+        """
+        with (
+            self._working("reindex") as connection,
+            _moroes.write_session(self._layout, connection, self._config.journal_mode),
+        ):
+            passages = _moroes.rebuild_index(connection, self._layout)
+            return ReindexResult(self._layout.database, passages)
+
     def sources(self) -> list[SourceInfo]:
         """The registered sources, by name, with the documents and passages each holds."""
         with self._working("read") as connection:
@@ -752,19 +841,11 @@ class Tower:
 
         ``name`` defaults to the folder's name. ``kind`` is ``"auto"``, which picks the first
         registered kind that fits the folder (a git work tree is a ``"git"`` source), or a kind.
-        A name or a location already registered is an error.
+        A name or a location already registered is an error. A folder that holds another source's,
+        or lies inside one, is registered and logged as a warning.
         """
         with self._working("write") as connection:
-            root = Path(path).resolve()
-            if not root.exists():
-                raise KarazhanError(f"{root} does not exist")
-            if not root.is_dir():
-                raise KarazhanError(f"{root} is not a directory")
-            if not is_utf8(str(root)):
-                shown = printable(str(root))
-                raise KarazhanError(
-                    f"{shown} is not a valid UTF-8 path; rename it to add it as a source"
-                )
+            root = _source_root(path)
             name = root.name if name is None else name
             if not name:
                 raise KarazhanError("a source needs a name; give one with --name")
@@ -781,7 +862,31 @@ class Tower:
                 needs = _sources.SOURCES[kind].needs
                 raise KarazhanError(f"{root} is not {needs}; use --kind auto to pick one that fits")
             with _moroes.write_session(self._layout, connection, self._config.journal_mode):
-                return _source_info(_moroes.add_source(connection, name, kind, root))
+                added = _source_info(_moroes.add_source(connection, name, kind, root))
+                _warn_overlaps(added, _moroes.list_sources(connection))
+                return added
+
+    def move_source(self, name: str, path: PathLike) -> SourceInfo:
+        """Store ``path`` as the location of the source ``name``; nothing is read until a sync.
+
+        For a folder that was moved: the source keeps its name, kind, documents and passages, and
+        the next sync compares the content of every file with what is stored. ``path`` must be a
+        directory that fits the source's kind and that no source is registered at. A folder that
+        overlaps another source's is logged as a warning. Raises ``SourceNotFoundError`` for a
+        name that is not registered.
+        """
+        with self._working("write") as connection:
+            root = _source_root(path)
+            with _moroes.write_session(self._layout, connection, self._config.journal_mode):
+                kind = _moroes.source_named(connection, name).kind
+                if not _sources.SOURCES[kind].detect(root):
+                    needs = _sources.SOURCES[kind].needs
+                    raise KarazhanError(
+                        f"{root} is not {needs}, which the {kind} source {name!r} needs"
+                    )
+                moved = _source_info(_moroes.move_source(connection, name, root))
+                _warn_overlaps(moved, _moroes.list_sources(connection))
+                return moved
 
     def remove_source(self, name: str) -> SourceInfo:
         """Remove the source and the documents and passages it holds; files on disk are not touched.
@@ -808,7 +913,9 @@ class Tower:
         ``source`` alone removes that source with everything it holds. ``path`` is a glob
         (``fnmatch``, case-sensitive) on the document's path relative to its source, with ``/``
         between folders; ``text`` is a literal, case-sensitive string, and every whole document
-        with a passage that contains it goes. Either may be narrowed to one ``source``; ``path``
+        whose title holds it, or with a passage or a heading that holds it, goes. File paths are
+        not matched (``path`` does that), but a document that names no title has its file name as
+        its title, so that matches too. Either may be narrowed to one ``source``; ``path``
         and ``text`` do not combine, and one of the three is required (``ValueError`` otherwise).
         An unknown source raises ``SourceNotFoundError`` before anything is written. With
         ``dry_run`` the report says what would go and the tower is not written to. It never asks,
@@ -909,9 +1016,10 @@ class Tower:
 
         Each document is written in a transaction of its own, so an interrupted sync leaves a
         consistent tower and the next one resumes. A file that cannot be indexed is skipped and
-        reported, never fatal. An unknown name raises ``SourceNotFoundError`` before anything is
-        written. With ``dry_run`` the report says what would happen and the tower is not written
-        to: no lock is taken.
+        reported, never fatal; a source whose folder cannot be read is skipped whole, the others
+        are synced, and the report's ``ok`` is False. An unknown name raises ``SourceNotFoundError``
+        before anything is written. With ``dry_run`` the report says what would happen and the
+        tower is not written to: no lock is taken.
         """
         limit = self._config.max_file_size
         with self._working("sync") as connection:

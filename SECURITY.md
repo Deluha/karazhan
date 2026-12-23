@@ -87,8 +87,10 @@ and Karazhan does not rewrite them.
 
 ### What `karazhan purge` guarantees
 
-`purge` removes a source, the documents whose path matches a pattern, or every document with a passage
-that holds a given text, and then clears that text from the file, not only from query results. It deletes
+`purge` removes a source, the documents whose path matches a pattern, or every document whose title,
+headings or passages hold a given text, and then clears that text from the file, not only from query
+results. A text is not looked for in file paths (a path pattern does that), except that a document that
+names no title has its file name as its title. It deletes
 the rows in one transaction, overwrites the deleted pages (`secure_delete`), empties the write-ahead log
 (a `TRUNCATE` checkpoint) and rebuilds the file (`VACUUM`), so neither the tower file nor its log keeps the
 text. In the same transaction as the delete it merges the full-text index (FTS5 `optimize`), which
@@ -100,10 +102,12 @@ scrubbed only by a `purge` that removes something, which rebuilds the file (`VAC
 nothing writes nothing and rebuilds nothing.
 
 A `sync` that changes or removes a passage, or `source remove`, is not a purge: the terms of the old text
-stay in the segments of the full-text index until FTS5 merges them or a purge runs, as the freed pages of
-the file do. A `purge` that removes something also merges the index, so it clears what a removed source
-left; one that matches nothing writes nothing and merges nothing. To make a source's text leave the file,
-use `purge --source NAME` rather than `source remove`. A `karazhan export` copies those segments too
+stay in the segments of the full-text index until FTS5 merges them, a purge runs or `karazhan reindex`
+builds the index again, as the freed pages of the file do. A `purge` that removes something also merges the
+index, so it clears what a removed source left; one that matches nothing writes nothing and merges nothing.
+`reindex` drops those terms from the index too, but it is not a purge: it does not rebuild the file
+(`VACUUM`), so do not use it to remove text. To make a source's text leave the file, use
+`purge --source NAME` rather than `source remove`. A `karazhan export` copies those segments too
 (`VACUUM INTO` keeps them), so run a purge that removes something before you export.
 
 It does not reach:

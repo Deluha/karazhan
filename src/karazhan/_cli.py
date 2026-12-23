@@ -23,6 +23,7 @@ from karazhan import (
     KarazhanError,
     MigrateResult,
     PurgeReport,
+    ReindexResult,
     SearchResult,
     SourceInfo,
     SourceSync,
@@ -284,6 +285,15 @@ def migrate(tower_path: Path | None, as_json: bool) -> None:
             click.echo(f"karazhan: journal mode switched from {before} to {after}", err=True)
 
 
+@main.command(cls=_Command)
+def reindex(tower_path: Path | None, as_json: bool) -> None:
+    """Rebuild the search index from the passages in the tower; "doctor" says when to."""
+    with Tower.open(tower_path) as tower:
+        result: ReindexResult = tower.reindex()
+    text = f"rebuilt the search index of {_count(result.passages, 'passage')}"
+    _show(result.to_dict(), as_json, text)
+
+
 @main.group()
 def source() -> None:
     """Register the folders and git work trees a tower indexes."""
@@ -328,6 +338,22 @@ def source_remove(tower_path: Path | None, as_json: bool, name: str) -> None:
         as_json,
         f"removed source {removed.name} ({_count(removed.documents, 'document')})",
     )
+
+
+@source.command("move", cls=_Command)
+@click.argument("name")
+@click.argument("path", type=click.Path(path_type=Path))
+def source_move(tower_path: Path | None, as_json: bool, name: str, path: Path) -> None:
+    """Say that the folder of the source NAME is now at PATH; nothing is read until a sync."""
+    with Tower.open(tower_path) as tower:
+        moved = tower.move_source(name, path)
+    _show(moved.to_dict(), as_json, f"moved source {moved.name} to {moved.location}")
+    if not as_json:
+        click.echo(
+            'karazhan: nothing was read; "karazhan sync --dry-run" shows what the next sync would'
+            " change",
+            err=True,
+        )
 
 
 def _revision_text(revision: str | None, dirty: bool | None) -> str:
@@ -425,7 +451,10 @@ def _echo_redactions(source_report: SourceSync) -> None:
 def sync(
     tower_path: Path | None, as_json: bool, names: tuple[str, ...], dry_run: bool, verbose: bool
 ) -> None:
-    """Bring the index up to date with the sources: all of them, or the NAMEs given."""
+    """Bring the index up to date with the sources: all of them, or the NAMEs given.
+
+    Exits 1 if a whole source could not be read, after syncing the others.
+    """
     with _progress_line(not as_json), Tower.open(tower_path) as tower:
         report = tower.sync(names or None, dry_run=dry_run)
     _show(report.to_dict(), as_json, _sync_text(report, verbose))
@@ -434,10 +463,18 @@ def sync(
             for file in source_report.skipped:
                 where = f"{source_report.name}/{file.path}" if file.path else source_report.name
                 click.echo(f"karazhan: skipped {where}: {file.detail}", err=True)
+                if not file.path:  # the whole source: its folder may have moved
+                    click.echo(
+                        f"karazhan: if the folder of {printable(source_report.name)} moved, run"
+                        ' "karazhan source move NAME PATH"',
+                        err=True,
+                    )
             if verbose:
                 _echo_redactions(source_report)
         if dry_run:
             click.echo("karazhan: dry run: nothing was written", err=True)
+    if not report.ok:
+        raise click.exceptions.Exit(EXIT_FAILURE)
 
 
 def _search_text(results: list[SearchResult]) -> str:
@@ -568,7 +605,9 @@ def _confirm_purge(plan: PurgeReport) -> None:
 @click.option(
     "--text",
     metavar="TEXT",
-    help="Purge every document with a passage that contains this exact text (case-sensitive).",
+    help="Purge every document whose title, headings or passages contain this exact text"
+    " (case-sensitive). File paths are not matched, but a document that names no title has its file"
+    " name as its title.",
 )
 @click.option("--yes", is_flag=True, help="Do not ask first.")
 @click.option("--dry-run", is_flag=True, help="List what would be removed and write nothing.")

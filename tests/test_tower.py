@@ -323,6 +323,7 @@ def test_the_public_names_are_the_ones_the_facade_lists() -> None:
         "PurgeReport",
         "PurgedDocument",
         "Redaction",
+        "ReindexResult",
         "SearchResult",
         "SkippedFile",
         "SourceInfo",
@@ -450,6 +451,7 @@ def test_a_doctor_report_of_a_sound_tower(tmp_path: Path, monkeypatch: pytest.Mo
         "schema",
         "integrity",
         "orphans",
+        "index",
         "meta",
         "journal",
         "permissions",
@@ -461,6 +463,7 @@ def test_a_doctor_report_of_a_sound_tower(tmp_path: Path, monkeypatch: pytest.Mo
         "schema": "ok",
         "integrity": "ok",
         "orphans": "ok",
+        "index": "ok",
         "meta": "ok",
         "journal": "ok",
         "permissions": "skip" if sys.platform == "win32" else "ok",
@@ -567,6 +570,7 @@ def test_a_damaged_tower_fails_the_integrity_check_and_skips_the_orphan_scan(
     assert checks_of(report)["integrity"] == "fail"
     assert check_named(report, "integrity").detail.startswith("integrity_check: ")
     assert checks_of(report)["orphans"] == "skip"
+    assert checks_of(report)["index"] == "skip"
     assert not report.ok
 
 
@@ -967,5 +971,5 @@ def test_a_missing_meta_table_fails_one_check_and_the_others_still_report(tmp_pa
         "orphans",
     ]
     assert check_named(report, "integrity").status == "ok"
-    assert len(report.checks) == 8
+    assert len(report.checks) == 9
     assert not report.ok

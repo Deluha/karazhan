@@ -46,11 +46,16 @@ def ranges(document: ParsedDocument) -> list[tuple[int, int]]:
 # The registry and the decoding
 
 
-def test_every_parser_is_registered_under_its_name_at_version_one() -> None:
-    assert sorted(PARSERS) == ["html", "markdown", "python", "rst", "text"]
+def test_every_parser_is_registered_under_its_name_with_its_version() -> None:
+    assert {name: parser.version for name, parser in PARSERS.items()} == {
+        "html": 1,
+        "markdown": 2,
+        "python": 1,
+        "rst": 1,
+        "text": 1,
+    }
     for name, parser in PARSERS.items():
         assert parser.name == name
-        assert parser.version == 1
 
 
 def test_only_the_line_based_parsers_return_their_source_lines_verbatim() -> None:
@@ -197,20 +202,29 @@ def test_markdown_title_falls_back_to_the_first_heading_then_the_file_name() -> 
     assert parse("markdown", "just text\n", "notes/readme.md").title == "readme"
 
 
-def test_markdown_front_matter_is_no_block_and_gives_the_title() -> None:
+def test_markdown_front_matter_is_one_paragraph_over_its_lines_and_gives_the_title() -> None:
     text = "---\ntitle: 'Quoted title'\ntags: [a]\n---\n# Heading\n"
 
     document = parse("markdown", text)
 
     assert document.title == "Quoted title"
-    assert ranges(document) == [(5, 5)]
+    assert kinds(document) == ["paragraph", "heading"]
+    assert ranges(document) == [(1, 4), (5, 5)]
+    front_matter = document.blocks[0]
+    assert front_matter.text == "---\ntitle: 'Quoted title'\ntags: [a]\n---"
+    assert (front_matter.heading_path, front_matter.level) == ((), 0)
+
+
+@pytest.mark.parametrize("text", ["---\n---\nbody\n", "---\n\n  \n...\nbody\n"])
+def test_empty_markdown_front_matter_is_no_block(text: str) -> None:
+    assert texts(parse("markdown", text)) == ["body"]
 
 
 def test_markdown_front_matter_without_a_title_leaves_the_heading_to_name_it() -> None:
     document = parse("markdown", "---\nauthor: me\n...\n# Heading\n")
 
     assert document.title == "Heading"
-    assert ranges(document) == [(4, 4)]
+    assert ranges(document) == [(1, 3), (4, 4)]
 
 
 def test_a_markdown_rule_on_the_first_line_without_a_closing_one_is_not_front_matter() -> None:

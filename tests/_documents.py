@@ -5,6 +5,7 @@ import base64
 import os
 import re
 import string
+from pathlib import Path
 
 from hypothesis import strategies as st
 
@@ -108,7 +109,19 @@ def document_of(elements: st.SearchStrategy[str], max_elements: int = 8) -> st.S
     )
 
 
+# Front matter, when it is the document's first element; further down it is a rule and some text.
+FRONT_MATTER = st.tuples(
+    st.lists(
+        st.one_of(
+            TITLE.map("title: {}".format), SENTENCE.map("description: {}".format), st.just("")
+        ),
+        max_size=4,
+    ),
+    st.sampled_from(["---", "..."]),
+).map(lambda t: "\n".join(["---", *t[0], t[1]]))
+
 MARKDOWN_ELEMENTS = st.one_of(
+    FRONT_MATTER,
     LINES,
     st.tuples(st.integers(1, 6), TITLE).map(lambda t: "#" * t[0] + " " + t[1]),
     st.tuples(TITLE, st.sampled_from(["===", "---", "-----"])).map("\n".join),
@@ -270,3 +283,32 @@ PYTHON_ELEMENTS = st.one_of(
     st.tuples(WORD, SENTENCE).map(lambda t: f'class {t[0].capitalize()}:\n    """{t[1]}"""'),
     WORD.map(lambda w: f"{w} = 1  # inline"),
 )
+
+
+# A name that no built-in exclusion matches: a directory called "build" or "venv" is left out.
+NAME = st.text(alphabet="abcdefghij", min_size=1, max_size=4).map("n{}".format)
+STEMS = st.one_of(NAME, st.tuples(NAME, NAME).map("/".join))
+FILES = st.one_of(
+    st.tuples(st.just(".md"), document_of(MARKDOWN_ELEMENTS)),
+    st.tuples(st.just(".txt"), document_of(TEXT_ELEMENTS)),
+    st.tuples(st.just(".rst"), document_of(RST_ELEMENTS)),
+    # Documents with credentials in them, which the sync redacts before it cuts passages.
+    st.tuples(st.just(".md"), document_of(st.one_of(MARKDOWN_ELEMENTS, SECRETS))),
+    st.tuples(st.just(".txt"), document_of(st.one_of(TEXT_ELEMENTS, SECRETS))),
+    st.tuples(st.just(".rst"), document_of(st.one_of(RST_ELEMENTS, SECRETS))),
+    st.tuples(st.just(".html"), document_of(HTML_ELEMENTS)),
+    st.tuples(st.just(".htm"), st.lists(MINIFIED_HTML_ELEMENTS, max_size=30).map("".join)),
+    st.tuples(st.just(".py"), document_of(PYTHON_ELEMENTS)),
+)
+TREES = st.dictionaries(STEMS, FILES, min_size=1, max_size=4)
+
+
+def write_tree(root: Path, tree: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """Write the files below ``root`` as they are, without newline translation; paths to texts."""
+    texts = {}
+    for stem, (suffix, text) in tree.items():
+        path = root / f"{stem}{suffix}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+        texts[f"{stem}{suffix}"] = text
+    return texts

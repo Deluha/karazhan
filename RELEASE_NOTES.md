@@ -104,8 +104,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   redacted, where gitleaks takes the second.
 - `karazhan purge (--source NAME | --path GLOB [--source NAME] | --text TEXT) [--yes] [--dry-run]`, with
   `--tower` and `--json`, and `Tower.purge` with `PurgeReport` and `PurgedDocument`: remove a source, the
-  documents whose path matches a glob, or every document with a passage that holds a text, and clear it
-  from the tower file as well as from query results. It asks first (standard error, default No) unless
+  documents whose path matches a glob, or every document whose title, headings or passages hold a text,
+  and clear it from the tower file as well as from query results. It asks first (standard error, default No) unless
   `--yes` is given, and needs `--yes` when not run at a terminal. After a purge that removed something, a
   note on standard error says when backups in `.karazhan/backups/` predate it; and for a path or text purge,
   that the next sync indexes the files again unless they are ignored.
@@ -147,8 +147,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   meanwhile cannot show a rewritten passage twice. The human layout spells out control characters of the
   text as `\x1b`, and every command prints a character the console cannot encode as `\u65e5` instead of
   failing. `source remove`, like a `sync` that changes a passage, leaves the old terms in the full-text
-  index, and so in a `karazhan export`, until FTS5 merges them or a purge that removes something does; to
-  make a source's text leave the file, use `purge --source NAME`.
+  index, and so in a `karazhan export`, until FTS5 merges them, a purge that removes something does or
+  `karazhan reindex` rebuilds the index; to make a source's text leave the file, use `purge --source NAME`.
 - The latency check of the design envelope: `tests/test_latency.py` builds a generated tower of 100,000
   passages and times 200 searches (questions, keywords, an identifier, a prefix, a phrase) through
   `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It runs in CI as
@@ -159,6 +159,30 @@ while the version is 0.x, a minor release may break a public item, and the entry
   guarded, so that a write to, a move of or a deletion in a source fails it. Git is run with
   `--no-optional-locks`.
 - The threat model in `SECURITY.md`, and "What Karazhan stores and what it never does" in `README.md`.
+- `purge --text` looks for the text in document titles and headings too, not only in passage text, so a
+  word that is only in an HTML `<title>`, a Markdown front matter `title` or the name of a Python
+  definition is purged. It must sit inside the title, one heading or one passage. File paths are not
+  matched (`--path` does that); a document that names no title has its file name as its title.
+- Markdown front matter is indexed, whole and as ordinary text, so a `description` or a tag is found by
+  `search` and cited by its lines; before, only its `title` was read. The Markdown parser is version 2, so
+  every Markdown document indexed earlier is stale (`status` counts it) until the next `karazhan sync`
+  reads it again.
+- `karazhan doctor` has a new check, `index`: it reads the whole search index, compares it with the
+  passages and searches for a few of them by their own words, and fails when the index is damaged or
+  gone, lacks a passage, differs from one or holds a row with no passage. It writes nothing. It is
+  evidence, not proof: damage that loses only other words can pass. On SQLite 3.37.2 the integrity check
+  says ok for a damaged index, while every search fails. `karazhan reindex`, with `--tower` and `--json`,
+  and `Tower.reindex` with the new `ReindexResult` build the index again from the passages stored, also
+  when SQLite cannot drop it (which damage does that depends on its version). When it cannot be rebuilt in
+  the file, it says to create a new tower.
+- `karazhan source move NAME PATH`, with `--tower` and `--json`, and `Tower.move_source`: store the new
+  location of a source whose folder moved, keeping its documents and passages. The next sync compares the
+  content of every file of the source, whatever its size and time say.
+- `karazhan sync` exits 1 when a whole source could not be read (its folder is gone or cannot be opened,
+  or a git source is no longer the top of a work tree), after it has synced the others and printed the
+  report; it exited 0 before. For each source skipped as a whole, a line on standard error names `source move`.
+  `SyncReport.ok` is False then. A single skipped file still leaves the exit code at 0.
+- Adding or moving a source so that it overlaps another source's folder logs a warning; neither is refused.
 
 ### Changed
 

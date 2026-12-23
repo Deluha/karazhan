@@ -35,8 +35,13 @@ from tests._towers import (
     writing,
 )
 
-COMMANDS = ["init", "status", "doctor", "export", "migrate", "purge", "search"]
-SOURCE_COMMANDS = [["source", "add"], ["source", "list"], ["source", "remove"]]
+COMMANDS = ["init", "status", "doctor", "export", "migrate", "reindex", "purge", "search"]
+SOURCE_COMMANDS = [
+    ["source", "add"],
+    ["source", "list"],
+    ["source", "move"],
+    ["source", "remove"],
+]
 
 
 def run(*args: str) -> Result:
@@ -239,6 +244,7 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
         "schema",
         "integrity",
         "orphans",
+        "index",
         "meta",
         "journal",
         "permissions",
@@ -250,8 +256,9 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
     assert lines[1] == f"ok    schema        version {SCHEMA} of {SCHEMA}, application id matches"
     assert lines[2] == "ok    integrity     integrity_check: ok"
     assert lines[3] == "ok    orphans       foreign_key_check: none"
-    assert lines[4] == "ok    meta          created_at, created_by, last_written_by and fingerprint"
-    assert lines[5] == "ok    journal       delete"
+    assert lines[4] == "ok    index         every passage is in the search index"
+    assert lines[5] == "ok    meta          created_at, created_by, last_written_by and fingerprint"
+    assert lines[6] == "ok    journal       delete"
     assert "SQLite compile options" not in result.stdout
 
 
@@ -291,6 +298,38 @@ def test_doctor_fails_on_a_row_without_a_parent(tower: Layout) -> None:
     assert result.exit_code == 1
     assert "fail  orphans       foreign_key_check: 1 rows with no parent" in result.stdout
     assert json.loads(run("doctor", "--json").stdout)["ok"] is False
+
+
+def test_an_export_copied_over_a_new_tower_restores_it_and_its_sources_can_be_moved(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original, restored, docs = home / "original", home / "restored", home / "docs"
+    write_files(docs, {"a.md": "# A\n\nzeppelin words\n"})
+    original.mkdir()
+    restored.mkdir()
+    monkeypatch.chdir(original)
+    for command in (["init"], ["source", "add", str(docs)], ["sync"], ["export", "../notes.db"]):
+        assert run(*command).exit_code == 0
+    monkeypatch.chdir(restored)
+    assert run("init").exit_code == 0
+
+    shutil.copyfile(home / "notes.db", restored / ".karazhan" / "tower.db")
+
+    migrated = run("migrate")
+    assert (migrated.exit_code, "already at schema" in migrated.stdout) == (0, True)
+    assert run("doctor").exit_code == 0
+    assert "docs/a.md:1-3" in run("search", "zeppelin").stdout
+    docs.rename(home / "elsewhere")
+    assert run("source", "move", "docs", str(home / "elsewhere")).exit_code == 0
+    synced = run("sync", "--json")
+    assert synced.exit_code == 0
+    totals = json.loads(synced.stdout)["totals"]
+    assert (totals["unchanged"], totals["added"], totals["changed"], totals["removed"]) == (
+        1,
+        0,
+        0,
+        0,
+    )
 
 
 def test_export_prints_the_path_and_reports_the_size_on_standard_error(home: Path) -> None:
@@ -422,7 +461,8 @@ def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(
-    "arguments", [["status"], ["doctor"], ["export", "notes.db"], ["search", "words"]]
+    "arguments",
+    [["status"], ["doctor"], ["export", "notes.db"], ["reindex"], ["search", "words"]],
 )
 def test_every_command_but_migrate_exits_3_on_an_older_tower(
     home: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]

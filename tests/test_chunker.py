@@ -52,6 +52,20 @@ def spans(passages: tuple[Passage, ...]) -> list[tuple[int, int]]:
     return [(p.start_line, p.end_line) for p in passages]
 
 
+def test_front_matter_longer_than_the_cap_is_cut_between_its_lines() -> None:
+    lines = ["---", *(f"key{i}: {words(20, f'k{i}w')}" for i in range(30)), "---"]
+    text = "\n".join(lines)
+
+    passages = markdown(text)
+
+    assert len(passages) > 1
+    assert all(count(p.text) <= 300 for p in passages)
+    assert not any(p.oversized for p in passages)
+    assert (passages[0].start_line, passages[-1].end_line) == (1, len(lines))
+    for passage in passages:
+        assert passage.text == "\n".join(lines[passage.start_line - 1 : passage.end_line])
+
+
 # The fingerprint and the identity
 
 

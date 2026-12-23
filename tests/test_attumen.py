@@ -233,6 +233,31 @@ def test_the_index_holds_the_redacted_text_not_the_secret(tower: Tower, tmp_path
     assert AWS.encode() not in tower.path.read_bytes()
 
 
+def test_the_description_in_markdown_front_matter_is_found_and_cited_by_its_lines(
+    tower: Tower, tmp_path: Path
+) -> None:
+    text = "---\ntitle: Rollout\ndescription: how the zeppelin is moored\n---\n# Steps\n\nDo it.\n"
+    add_source(tower, tmp_path, {"a.md": text})
+    tower.sync()
+
+    [hit] = tower.search("zeppelin")
+
+    assert hit.citation == "docs/a.md:1-4"
+    assert hit.title == "Rollout"
+    assert hit.text == "---\ntitle: Rollout\ndescription: how the zeppelin is moored\n---"
+
+
+def test_a_secret_in_markdown_front_matter_is_redacted(tower: Tower, tmp_path: Path) -> None:
+    add_source(tower, tmp_path, {"a.md": f"---\ndescription: the key is {AWS} for now\n---\n"})
+
+    tower.sync()
+
+    [hit] = tower.search("REDACTED")
+    assert AWS not in hit.text
+    assert hit.citation == "docs/a.md:1-3"
+    assert AWS.encode() not in tower.path.read_bytes()
+
+
 def test_a_sync_records_the_tokenizer_it_indexed_with(tower: Tower, tmp_path: Path) -> None:
     add_source(tower, tmp_path, {"a.md": SECTIONS})
     assert tower.status().fingerprint["tokenizer"] is None
