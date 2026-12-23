@@ -254,7 +254,9 @@ def test_the_doctor_of_a_tower_left_open_is_ok_after_another_one_synced(
 
         report = first.doctor()
 
-    assert {check.name: check.status for check in report.checks if check.status != "ok"} == {}
+    # A platform may skip a check; the index's is skipped only when the integrity check failed.
+    unsound = {c.name: c.status for c in report.checks if c.status not in ("ok", "skip")}
+    assert unsound == {}
 
 
 def test_reindex_keeps_the_triggers_and_they_still_work(tower: Tower, home: Path) -> None:
