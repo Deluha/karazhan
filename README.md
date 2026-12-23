@@ -219,6 +219,14 @@ document, or counted as unsupported, as below.
   counting those inside its `<noscript>` or `<template>`; a `<body>` inside one does not end it, unless
   every other reading of the page has no text. Any other suffix is counted as unsupported and not
   indexed.
+  Of the comments of a Python file, only those on a line of their own are read, never one after code on the
+  same line; a `#!` first line, an encoding declaration and a comment for a tool (one that starts with
+  `noqa`, `type: ignore`, `pragma:`, `fmt:` or `ruff:`) are left out too. Python files are parsed by the
+  Python that runs Karazhan: a file with newer syntax than it knows is reported (`... is not valid Python
+  (line N): its docstrings are not read`) and only its comments are read (not those either when the file
+  cannot be split into tokens, which is reported too), so run Karazhan on a Python at least as new as the
+  code. A later Python does not by itself make an unchanged file be read again: for the `.py` files already
+  synced, run `karazhan purge --path "*.py"` and then `karazhan sync`.
   Text is UTF-8 (a byte-order mark is dropped), or UTF-16 when it starts with that mark; failing both it
   is read as cp1252, then latin-1, and the file is listed as a fallback encoding.
 - **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set it;
@@ -395,6 +403,21 @@ The tower appears all at once or not at all, so an interrupted `init` can simply
 command finds the tower the way git finds a repository: `--tower DIR`, then the `KARAZHAN_TOWER`
 environment variable, then the nearest `.karazhan/` in the current directory or above it. Copy a tower
 with `karazhan export`, not with `cp`.
+
+To restore an export, run `karazhan init` in a new folder, then copy the exported file over its
+`.karazhan/tower.db` while no other command uses that tower:
+
+```bash
+mkdir restored && cd restored
+karazhan init
+cp ../notes.db .karazhan/tower.db   # notes.db: what "karazhan export" wrote
+karazhan doctor
+```
+
+`init` comes first because it makes the folder private and writes its `.gitignore` and `config.toml`. If an
+older Karazhan wrote the file, run `karazhan migrate`. A source is stored by its absolute path, so on
+another machine, or when its folder is in another place, run `karazhan source move NAME PATH`
+(`karazhan source list` shows the names and the stored paths).
 
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.

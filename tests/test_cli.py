@@ -300,6 +300,36 @@ def test_doctor_fails_on_a_row_without_a_parent(tower: Layout) -> None:
     assert json.loads(run("doctor", "--json").stdout)["ok"] is False
 
 
+def test_an_export_copied_over_a_new_tower_restores_it_and_its_sources_can_be_moved(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original, restored, docs = home / "original", home / "restored", home / "docs"
+    write_files(docs, {"a.md": "# A\n\nzeppelin words\n"})
+    original.mkdir()
+    restored.mkdir()
+    monkeypatch.chdir(original)
+    for command in (["init"], ["source", "add", str(docs)], ["sync"], ["export", "../notes.db"]):
+        assert run(*command).exit_code == 0
+    monkeypatch.chdir(restored)
+    assert run("init").exit_code == 0
+
+    shutil.copyfile(home / "notes.db", restored / ".karazhan" / "tower.db")
+
+    assert run("doctor").exit_code == 0
+    assert "docs/a.md:1-3" in run("search", "zeppelin").stdout
+    docs.rename(home / "elsewhere")
+    assert run("source", "move", "docs", str(home / "elsewhere")).exit_code == 0
+    synced = run("sync", "--json")
+    assert synced.exit_code == 0
+    totals = json.loads(synced.stdout)["totals"]
+    assert (totals["unchanged"], totals["added"], totals["changed"], totals["removed"]) == (
+        1,
+        0,
+        0,
+        0,
+    )
+
+
 def test_export_prints_the_path_and_reports_the_size_on_standard_error(home: Path) -> None:
     fresh_tower(home)
 
