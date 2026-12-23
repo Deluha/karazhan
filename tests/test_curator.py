@@ -1567,7 +1567,7 @@ def test_a_folder_that_can_be_listed_but_not_searched_is_one_clean_line_and_the_
 
 
 def moved_hint(name: str) -> str:
-    return f'karazhan: if the folder of {name} moved, run "karazhan source move {name} PATH"\n'
+    return f'karazhan: if the folder of {name} moved, run "karazhan source move NAME PATH"\n'
 
 
 def test_a_git_source_whose_folder_is_gone_is_said_with_the_remedy_and_the_exit_is_1(
@@ -1611,9 +1611,8 @@ def test_a_source_that_could_not_be_read_fails_the_sync_after_the_others_are_rea
     assert documents == (0 if "--dry-run" in flags else 1)
 
 
-def test_a_source_that_is_there_but_could_not_be_read_gets_no_word_of_moving(
-    home: Path,
-) -> None:
+def test_every_source_skipped_whole_is_said_with_the_remedy(home: Path) -> None:
+    # The folder is still there: what is said holds only if it moved.
     repo = repository(home, "repo", {"README.md": "# Repo\n"})
     assert run("source", "add", "repo").exit_code == 0
     remove_git_folder(repo)
@@ -1621,16 +1620,20 @@ def test_a_source_that_is_there_but_could_not_be_read_gets_no_word_of_moving(
     result = run("sync")
 
     assert result.exit_code == 1
-    assert result.stderr == "karazhan: skipped repo: no longer the top of a git work tree\n"
+    assert result.stderr == (
+        "karazhan: skipped repo: no longer the top of a git work tree\n" + moved_hint("repo")
+    )
 
 
-def test_the_remedy_quotes_a_name_that_a_shell_would_split(home: Path) -> None:
-    root = make_source(home, "my docs", {"a.md": "# A\n"})
+def test_the_remedy_spells_out_a_control_character_of_the_name(home: Path) -> None:
+    root = home / "plain"
+    write_files(root, {"a.md": "# A\n"})
+    assert run("source", "add", "plain", "--name", "a\x1bb").exit_code == 0
     root.rename(home / "elsewhere")
 
     result = run("sync")
 
-    assert "\"karazhan source move 'my docs' PATH\"" in result.stderr
+    assert moved_hint("a\\x1bb") in result.stderr
 
 
 def test_the_report_is_not_ok_only_when_a_whole_source_was_not_read(

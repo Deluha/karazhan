@@ -239,9 +239,9 @@ document, or counted as unsupported, as below.
   document already indexed from a file that is skipped now stays in the tower. A source whose folder is gone
   or cannot be opened, or a git source that is no longer the top of a work tree, is skipped as a whole: its
   documents stay and it is not marked as synced. The other sources are synced and the report is printed
-  (with `--dry-run` and `--json` too), and the exit code is 1. When the folder is gone, one more line on
-  standard error names the remedy, `karazhan: if the folder of docs moved, run "karazhan source move docs
-  PATH"` (not with `--json`). A git source that git refuses for any other reason (a work tree another user owns,
+  (with `--dry-run` and `--json` too), and the exit code is 1. For each source skipped as a whole, one
+  more line on standard error names the remedy for a folder that moved, `karazhan: if the folder of docs
+  moved, run "karazhan source move NAME PATH"` (not with `--json`). A git source that git refuses for any other reason (a work tree another user owns,
   say) is not skipped: the sync stops with git's own message, one line on standard error, and exit code 1;
   the sources before it in that sync keep what they synced and the ones after it are not synced. A folder
   inside a source that can be listed but not searched is skipped, and so is a file or folder whose name is
@@ -414,12 +414,13 @@ To restore an export, run `karazhan init` in a new folder, then copy the exporte
 mkdir restored && cd restored
 karazhan init
 cp ../notes.db .karazhan/tower.db   # notes.db: what "karazhan export" wrote
+karazhan migrate                    # needed if an older Karazhan wrote the file, harmless otherwise
 karazhan doctor
 ```
 
-`init` comes first because it makes the folder private and writes its `.gitignore` and `config.toml`. If an
-older Karazhan wrote the file, run `karazhan migrate`. A source is stored by its absolute path, so on
-another machine, or when its folder is in another place, run `karazhan source move NAME PATH`
+`init` comes first because it makes the folder private and writes its `.gitignore` and `config.toml`.
+`migrate` comes before `doctor` because a file that an older Karazhan wrote stops `doctor`, with exit code 3,
+until it is migrated. A source is stored by its absolute path, so on another machine, or when its folder is in another place, run `karazhan source move NAME PATH`
 (`karazhan source list` shows the names and the stored paths).
 
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean

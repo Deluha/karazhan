@@ -653,6 +653,23 @@ Confirmed at sign-off (owner, 2026-12-23):
 - The built-in exclusions stay as they are (they drop none of the 1,413 readable tracked files of ten
   repositories measured), and restoring an export needs no command, only documentation.
 
+During implementation (2026-12-23), for the owner to confirm at the pull request:
+
+- `SyncReport.ok`, on the Python API only and not in `--json`: false when a whole source was not read.
+- The `index` check says `every passage is in the search index`, or what is wrong (`the search index is
+  damaged`, passages missing or different, rows with no passage) followed by `run "karazhan reindex"`.
+- `reindex` prints `rebuilt the search index of N passages`; when the index cannot be rebuilt in the file,
+  its error says to create a new tower, add the sources and sync.
+- `source move` prints `moved source NAME to PATH`, with the `sync --dry-run` note on standard error, and
+  refuses a path that is missing, not a directory, not UTF-8, another source's or unfit for the source's
+  kind, and a name that is not registered.
+- For each source skipped as a whole, `sync` prints `if the folder of NAME moved, run "karazhan source move
+  NAME PATH"`.
+- A moved source is compared by content at the next sync.
+- Known limitation, left for Phase 7's chunking evidence: short front matter before a first section of
+  level 3 or deeper joins that section's passage, which then has no heading path, as with any opening
+  paragraph.
+
 ### Phase 7 — Chess Event: evaluation
 
 Built before the vector and hybrid phases on purpose: Attumen's scores become the baseline that Shade of Aran

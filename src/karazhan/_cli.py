@@ -6,8 +6,6 @@ A command parses its arguments, calls the engine and renders the result; it hold
 import io
 import json
 import logging
-import os
-import shlex
 import sys
 import textwrap
 import time
@@ -459,23 +457,16 @@ def sync(
     """
     with _progress_line(not as_json), Tower.open(tower_path) as tower:
         report = tower.sync(names or None, dry_run=dry_run)
-        # A source that was not read because its folder is gone may have moved.
-        gone = (
-            set()
-            if report.ok
-            else {s.name for s in tower.sources() if not os.path.isdir(s.location)}
-        )
     _show(report.to_dict(), as_json, _sync_text(report, verbose))
     if not as_json:
         for source_report in report.sources:
             for file in source_report.skipped:
                 where = f"{source_report.name}/{file.path}" if file.path else source_report.name
                 click.echo(f"karazhan: skipped {where}: {file.detail}", err=True)
-                if not file.path and source_report.name in gone:
-                    shown = printable(source_report.name)
+                if not file.path:  # the whole source: its folder may have moved
                     click.echo(
-                        f"karazhan: if the folder of {shown} moved, run"
-                        f' "karazhan source move {shlex.quote(shown)} PATH"',
+                        f"karazhan: if the folder of {printable(source_report.name)} moved, run"
+                        ' "karazhan source move NAME PATH"',
                         err=True,
                     )
             if verbose:

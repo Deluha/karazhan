@@ -315,6 +315,8 @@ def test_an_export_copied_over_a_new_tower_restores_it_and_its_sources_can_be_mo
 
     shutil.copyfile(home / "notes.db", restored / ".karazhan" / "tower.db")
 
+    migrated = run("migrate")
+    assert (migrated.exit_code, "already at schema" in migrated.stdout) == (0, True)
     assert run("doctor").exit_code == 0
     assert "docs/a.md:1-3" in run("search", "zeppelin").stdout
     docs.rename(home / "elsewhere")
