@@ -172,6 +172,14 @@ while the version is 0.x, a minor release may break a public item, and the entry
   passage. It writes nothing. On SQLite 3.37.2 the integrity check says ok for a damaged index, while every
   search fails. `karazhan reindex`, with `--tower` and `--json`, and `Tower.reindex` with the new
   `ReindexResult` build the index again from the passages stored.
+- `karazhan source move NAME PATH`, with `--tower` and `--json`, and `Tower.move_source`: store the new
+  location of a source whose folder moved, keeping its documents and passages. The next sync compares the
+  content of every file of the source, whatever its size and time say.
+- `karazhan sync` exits 1 when a whole source could not be read (its folder is gone or cannot be opened,
+  or a git source is no longer the top of a work tree), after it has synced the others and printed the
+  report; it exited 0 before. When the folder is gone, a line on standard error names `source move`.
+  `SyncReport.ok` is False then. A single skipped file still leaves the exit code at 0.
+- Adding or moving a source so that it overlaps another source's folder logs a warning; neither is refused.
 
 ### Changed
 

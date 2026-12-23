@@ -682,9 +682,7 @@ def add_source(connection: sqlite3.Connection, name: str, kind: str, location: P
             raise KarazhanError(
                 f"a source named {name!r} already exists; choose another name with --name"
             )
-        taken = _source_rows(connection, "WHERE s.location = ?", str(location))
-        if taken:
-            raise KarazhanError(f"{location} is already the source {taken[0].name!r}")
+        _require_free_location(connection, location)
         connection.execute(
             "INSERT INTO sources (name, kind, location, added_at) VALUES (?, ?, ?, ?)",
             (name, kind, str(location), _utc_now(ISO_TIME)),
@@ -698,14 +696,43 @@ def _no_such_source(name: str) -> SourceNotFoundError:
     )
 
 
+def _require_free_location(connection: sqlite3.Connection, location: Path) -> None:
+    taken = _source_rows(connection, "WHERE s.location = ?", str(location))
+    if taken:
+        raise KarazhanError(f"{location} is already the source {taken[0].name!r}")
+
+
+def source_named(connection: sqlite3.Connection, name: str) -> SourceRow:
+    """The source of that name; ``SourceNotFoundError`` when there is none."""
+    found = _source_rows(connection, "WHERE s.name = ?", name)
+    if not found:
+        raise _no_such_source(name)
+    return found[0]
+
+
+def move_source(connection: sqlite3.Connection, name: str, location: Path) -> SourceRow:
+    """Store a new location for a source, which keeps all it holds; the caller holds the writer."""
+    with _transaction(connection):
+        source_named(connection, name)
+        _require_free_location(connection, location)
+        connection.execute("UPDATE sources SET location = ? WHERE name = ?", (str(location), name))
+        # No file has this time, so the next sync reads and compares each one: a size and time that
+        # agree with the stored ones say nothing of another folder's files (an extracted archive
+        # gives every file one time).
+        connection.execute(
+            "UPDATE documents SET modified_ns = -1"
+            " WHERE source_id = (SELECT id FROM sources WHERE name = ?)",
+            (name,),
+        )
+        return source_named(connection, name)
+
+
 def remove_source(connection: sqlite3.Connection, name: str) -> SourceRow:
     """Remove a source and, by cascade, its documents and passages; return what it held."""
     with _transaction(connection):
-        found = _source_rows(connection, "WHERE s.name = ?", name)
-        if not found:
-            raise _no_such_source(name)
+        removed = source_named(connection, name)
         connection.execute("DELETE FROM sources WHERE name = ?", (name,))
-        return found[0]
+        return removed
 
 
 @dataclass(frozen=True)

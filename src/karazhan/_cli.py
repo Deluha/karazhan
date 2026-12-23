@@ -6,6 +6,8 @@ A command parses its arguments, calls the engine and renders the result; it hold
 import io
 import json
 import logging
+import os
+import shlex
 import sys
 import textwrap
 import time
@@ -340,6 +342,22 @@ def source_remove(tower_path: Path | None, as_json: bool, name: str) -> None:
     )
 
 
+@source.command("move", cls=_Command)
+@click.argument("name")
+@click.argument("path", type=click.Path(path_type=Path))
+def source_move(tower_path: Path | None, as_json: bool, name: str, path: Path) -> None:
+    """Say that the folder of the source NAME is now at PATH; nothing is read until a sync."""
+    with Tower.open(tower_path) as tower:
+        moved = tower.move_source(name, path)
+    _show(moved.to_dict(), as_json, f"moved source {moved.name} to {moved.location}")
+    if not as_json:
+        click.echo(
+            'karazhan: nothing was read; "karazhan sync --dry-run" shows what the next sync would'
+            " change",
+            err=True,
+        )
+
+
 def _revision_text(revision: str | None, dirty: bool | None) -> str:
     if revision is None:
         return "-"
@@ -435,19 +453,37 @@ def _echo_redactions(source_report: SourceSync) -> None:
 def sync(
     tower_path: Path | None, as_json: bool, names: tuple[str, ...], dry_run: bool, verbose: bool
 ) -> None:
-    """Bring the index up to date with the sources: all of them, or the NAMEs given."""
+    """Bring the index up to date with the sources: all of them, or the NAMEs given.
+
+    Exits 1 if a whole source could not be read, after syncing the others.
+    """
     with _progress_line(not as_json), Tower.open(tower_path) as tower:
         report = tower.sync(names or None, dry_run=dry_run)
+        # A source that was not read because its folder is gone may have moved.
+        gone = (
+            set()
+            if report.ok
+            else {s.name for s in tower.sources() if not os.path.isdir(s.location)}
+        )
     _show(report.to_dict(), as_json, _sync_text(report, verbose))
     if not as_json:
         for source_report in report.sources:
             for file in source_report.skipped:
                 where = f"{source_report.name}/{file.path}" if file.path else source_report.name
                 click.echo(f"karazhan: skipped {where}: {file.detail}", err=True)
+                if not file.path and source_report.name in gone:
+                    shown = printable(source_report.name)
+                    click.echo(
+                        f"karazhan: if the folder of {shown} moved, run"
+                        f' "karazhan source move {shlex.quote(shown)} PATH"',
+                        err=True,
+                    )
             if verbose:
                 _echo_redactions(source_report)
         if dry_run:
             click.echo("karazhan: dry run: nothing was written", err=True)
+    if not report.ok:
+        raise click.exceptions.Exit(EXIT_FAILURE)
 
 
 def _search_text(results: list[SearchResult]) -> str:

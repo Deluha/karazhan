@@ -36,7 +36,12 @@ from tests._towers import (
 )
 
 COMMANDS = ["init", "status", "doctor", "export", "migrate", "reindex", "purge", "search"]
-SOURCE_COMMANDS = [["source", "add"], ["source", "list"], ["source", "remove"]]
+SOURCE_COMMANDS = [
+    ["source", "add"],
+    ["source", "list"],
+    ["source", "move"],
+    ["source", "remove"],
+]
 
 
 def run(*args: str) -> Result:

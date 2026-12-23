@@ -23,6 +23,7 @@ ENV = {
     "GIT_CONFIG_KEY_1": "gc.auto",
     "GIT_CONFIG_VALUE_1": "0",
 }
+LONG_AGO = 1_000_000_000 * 10**9  # a modification time far from any sync: its stat is trusted
 
 
 def git(root: Path, *args: str) -> str:
@@ -56,6 +57,21 @@ def commit(root: Path, files: dict[str, str], message: str) -> None:
     write_files(root, files)
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", message)
+
+
+def settle(root: Path, *names: str) -> None:
+    """Make a file look as old as a real one would at its second sync: its stat is then trusted."""
+    for name in names:
+        os.utime(root / name, ns=(LONG_AGO, LONG_AGO))
+
+
+def repository(root: Path, name: str, files: dict[str, str]) -> Path:
+    """A new git work tree in ``root / name`` with the files committed."""
+    path = root / name
+    path.mkdir()
+    git(path, "init", "-q")
+    commit(path, files, "first")
+    return path
 
 
 def remove_git_folder(root: Path) -> None:

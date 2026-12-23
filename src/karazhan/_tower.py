@@ -1,10 +1,11 @@
 """The tower's place on disk: its layout, how it is found and how it is configured."""
 
+import logging
 import os
 import stat
 import sys
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,8 @@ from karazhan._errors import (
     printable,
     reason,
 )
+
+logger = logging.getLogger(__name__)
 
 PathLike = str | os.PathLike[str]
 
@@ -428,11 +431,16 @@ class SyncReport:
     """What ``sync`` did, source by source; ``to_dict()`` is its ``--json`` document.
 
     The totals add up the sources; ``skipped`` counts files and ``redacted`` the secrets replaced. A
-    dry run reports what a sync would do.
+    dry run reports what a sync would do. ``ok`` is False when a whole source could not be read.
     """
 
     dry_run: bool
     sources: tuple[SourceSync, ...]
+
+    @property
+    def ok(self) -> bool:
+        # A skip with an empty path is the source's folder itself.
+        return all(file.path for source in self.sources for file in source.skipped)
 
     @property
     def added(self) -> int:
@@ -548,6 +556,36 @@ def _source_info(row: _moroes.SourceRow) -> SourceInfo:
         revision=row.revision,
         revision_dirty=row.revision_dirty,
     )
+
+
+def _source_root(path: PathLike) -> Path:
+    """``path`` resolved, as a source's location: a directory that exists, with a UTF-8 path."""
+    root = Path(path).resolve()
+    if not root.exists():
+        raise KarazhanError(f"{root} does not exist")
+    if not root.is_dir():
+        raise KarazhanError(f"{root} is not a directory")
+    if not is_utf8(str(root)):
+        shown = printable(str(root))
+        raise KarazhanError(f"{shown} is not a valid UTF-8 path; rename it to add it as a source")
+    return root
+
+
+def _warn_overlaps(source: SourceInfo, rows: Iterable[_moroes.SourceRow]) -> None:
+    """Warn of each other source that holds ``source``'s folder or lies inside it."""
+    for other in map(_source_info, rows):
+        # ``is_relative_to`` compares whole names: /a/docs is not inside /a/doc.
+        if other.name != source.name and (
+            source.location.is_relative_to(other.location)
+            or other.location.is_relative_to(source.location)
+        ):
+            logger.warning(
+                "the source %r overlaps the source %r (%s): a file that both read is found twice"
+                " in a search",
+                source.name,
+                other.name,
+                printable(str(other.location)),
+            )
 
 
 def _purge_report(dry_run: bool, plan: _moroes.PurgePlan) -> PurgeReport:
@@ -795,19 +833,11 @@ class Tower:
 
         ``name`` defaults to the folder's name. ``kind`` is ``"auto"``, which picks the first
         registered kind that fits the folder (a git work tree is a ``"git"`` source), or a kind.
-        A name or a location already registered is an error.
+        A name or a location already registered is an error. A folder that holds another source's,
+        or lies inside one, is registered and logged as a warning.
         """
         with self._working("write") as connection:
-            root = Path(path).resolve()
-            if not root.exists():
-                raise KarazhanError(f"{root} does not exist")
-            if not root.is_dir():
-                raise KarazhanError(f"{root} is not a directory")
-            if not is_utf8(str(root)):
-                shown = printable(str(root))
-                raise KarazhanError(
-                    f"{shown} is not a valid UTF-8 path; rename it to add it as a source"
-                )
+            root = _source_root(path)
             name = root.name if name is None else name
             if not name:
                 raise KarazhanError("a source needs a name; give one with --name")
@@ -824,7 +854,31 @@ class Tower:
                 needs = _sources.SOURCES[kind].needs
                 raise KarazhanError(f"{root} is not {needs}; use --kind auto to pick one that fits")
             with _moroes.write_session(self._layout, connection, self._config.journal_mode):
-                return _source_info(_moroes.add_source(connection, name, kind, root))
+                added = _source_info(_moroes.add_source(connection, name, kind, root))
+                _warn_overlaps(added, _moroes.list_sources(connection))
+                return added
+
+    def move_source(self, name: str, path: PathLike) -> SourceInfo:
+        """Store ``path`` as the location of the source ``name``; nothing is read until a sync.
+
+        For a folder that was moved: the source keeps its name, kind, documents and passages, and
+        the next sync compares the content of every file with what is stored. ``path`` must be a
+        directory that fits the source's kind and that no source is registered at. A folder that
+        overlaps another source's is logged as a warning. Raises ``SourceNotFoundError`` for a
+        name that is not registered.
+        """
+        with self._working("write") as connection:
+            root = _source_root(path)
+            with _moroes.write_session(self._layout, connection, self._config.journal_mode):
+                kind = _moroes.source_named(connection, name).kind
+                if not _sources.SOURCES[kind].detect(root):
+                    needs = _sources.SOURCES[kind].needs
+                    raise KarazhanError(
+                        f"{root} is not {needs}, which the {kind} source {name!r} needs"
+                    )
+                moved = _source_info(_moroes.move_source(connection, name, root))
+                _warn_overlaps(moved, _moroes.list_sources(connection))
+                return moved
 
     def remove_source(self, name: str) -> SourceInfo:
         """Remove the source and the documents and passages it holds; files on disk are not touched.
@@ -954,9 +1008,10 @@ class Tower:
 
         Each document is written in a transaction of its own, so an interrupted sync leaves a
         consistent tower and the next one resumes. A file that cannot be indexed is skipped and
-        reported, never fatal. An unknown name raises ``SourceNotFoundError`` before anything is
-        written. With ``dry_run`` the report says what would happen and the tower is not written
-        to: no lock is taken.
+        reported, never fatal; a source whose folder cannot be read is skipped whole, the others
+        are synced, and the report's ``ok`` is False. An unknown name raises ``SourceNotFoundError``
+        before anything is written. With ``dry_run`` the report says what would happen and the
+        tower is not written to: no lock is taken.
         """
         limit = self._config.max_file_size
         with self._working("sync") as connection:

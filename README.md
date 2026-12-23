@@ -46,6 +46,7 @@ karazhan export notes.db   # one compacted, self-contained copy: the supported w
 karazhan migrate           # bring a tower up to this version and its configuration, after a backup
 karazhan source add docs   # register a folder or a git work tree as a source (nothing is read yet)
 karazhan source list       # the sources, with their document counts and when each was last synced
+karazhan source move docs ../docs  # the folder moved: store where it is now (nothing is read)
 karazhan source remove docs  # forget a source; its files are not touched, but its text stays in the file
 karazhan purge --text "an old password" --dry-run  # which documents hold that text; nothing is written
 karazhan purge --source docs --yes  # remove a source and clear its text from the tower file, no question
@@ -73,13 +74,21 @@ a directory: its name is the folder's name unless `--name` says otherwise, and i
 absolute path, so a name and a location are each registered once. The kind is `directory` (every file
 below the folder) or `git` (the tracked files of a git work tree that is already cloned, which needs `git`
 installed); `--kind auto`, the default, picks `git` at the top of a work tree and `directory` anywhere else.
+`source move NAME PATH` stores a new location for a source whose folder moved: the source keeps its name,
+kind, documents and passages, and nothing is read until the next sync, which compares the content of every
+file with what is stored, whatever its size and time say. `PATH` is a directory that fits the source's kind
+(a `git` source needs the top of a work tree) and that no source is registered at. It prints `moved source
+NAME to PATH` and, on standard error and not with `--json`, `karazhan: nothing was read; "karazhan sync
+--dry-run" shows what the next sync would change`. A source added or moved so that its folder holds another
+source's, or lies inside it, is not refused: a warning on standard error says that a file both read is
+found twice in a search.
 `source remove NAME` deletes the source's rows, with its documents and passages, from the tower and asks no
 question; it never touches a file on disk, and the removed text stays in the tower file (in the segments
 of the full-text index, and so in a `karazhan export`) until a purge that removes something merges them
 (or `karazhan reindex` builds the index again, which is not a purge): to make the text leave the file, use
 `purge --source NAME` instead. From Python: `Tower.add_source`,
-`Tower.sources` and `Tower.remove_source`, which return `SourceInfo`; an unknown name raises
-`SourceNotFoundError`.
+`Tower.sources`, `Tower.move_source` and `Tower.remove_source`, which return `SourceInfo`; an unknown name
+raises `SourceNotFoundError`.
 
 ### Purging
 
@@ -215,10 +224,13 @@ document, or counted as unsupported, as below.
 - **Files that are skipped.** A file over the size limit (`[sync] max_file_size`, 1 MiB unless you set it;
   checked before the file is read), one that cannot be read (the reason is the operating system's) and one
   with a NUL byte in its first 8 KiB (a binary file; UTF-16 text is told by its byte-order mark) are
-  skipped and reported, never fatal: the sync goes on and exits 0. A document already indexed from a file
-  that is skipped now stays in the tower. A source whose folder is gone or cannot be opened, or a git
-  source that is no longer the top of a work tree, is skipped as a whole: its documents stay and it is not
-  marked as synced. A git source that git refuses for any other reason (a work tree another user owns,
+  skipped and reported, never fatal: the sync goes on, and a skipped file leaves the exit code at 0. A
+  document already indexed from a file that is skipped now stays in the tower. A source whose folder is gone
+  or cannot be opened, or a git source that is no longer the top of a work tree, is skipped as a whole: its
+  documents stay and it is not marked as synced. The other sources are synced and the report is printed
+  (with `--dry-run` and `--json` too), and the exit code is 1. When the folder is gone, one more line on
+  standard error names the remedy, `karazhan: if the folder of docs moved, run "karazhan source move docs
+  PATH"` (not with `--json`). A git source that git refuses for any other reason (a work tree another user owns,
   say) is not skipped: the sync stops with git's own message, one line on standard error, and exit code 1;
   the sources before it in that sync keep what they synced and the ones after it are not synced. A folder
   inside a source that can be listed but not searched is skipped, and so is a file or folder whose name is
@@ -261,7 +273,8 @@ or list item, one line of Markdown, text or reStructuredText, or a heading, or a
 that leaves no room under the cap, which stays one passage), and, on standard error, one line for each
 document with redactions: `karazhan: redacted 2 in docs/setup.md (aws-access-token, generic-api-key)`,
 the number and the distinct rules. Each skipped file is one line on standard error,
-`karazhan: skipped docs/dump.md: <why>`, and the exit code stays 0. At a terminal a line on standard error
+`karazhan: skipped docs/dump.md: <why>` (a whole source by its name alone); only a whole source skipped
+makes the exit code 1. At a terminal a line on standard error
 shows the progress; piped, or with `--json`, there is none. With no sources `sync` says
 `no sources; add one with "karazhan source add PATH"`.
 
@@ -272,8 +285,9 @@ shows the progress; piped, or with `--json`, there is none. With no sources `syn
 paths), `oversized_passages`, `redacted`, `redactions` (a list of `path`, `rule` and `line`, never the
 secret) and `passages`; `totals` has `redacted` too. From Python: `Tower.sync(names=None, *, dry_run=False)`
 returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s and whose `redacted` and
-`redactions` (`Redaction`s, each with `path`, `rule` and `line`) say what was replaced; an unknown name raises
-`SourceNotFoundError` before anything is written.
+`redactions` (`Redaction`s, each with `path`, `rule` and `line`) say what was replaced, and whose `ok` is
+False when a whole source could not be read; an unknown name raises `SourceNotFoundError` before anything
+is written.
 
 ### Searching
 
@@ -385,8 +399,8 @@ with `karazhan export`, not with `cp`.
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
-A command that writes (`init`, `migrate`, `reindex`, `source add`, `source remove`, `purge`, `sync`) holds a lock on
-`.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export`, `search` and
+A command that writes (`init`, `migrate`, `reindex`, `source add`, `source move`, `source remove`, `purge`,
+`sync`) holds a lock on `.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export`, `search` and
 `sync --dry-run` only read and take no lock; `export` copies one consistent snapshot, even while
 another command writes.
 
@@ -438,7 +452,7 @@ redaction misses and what a purge does not reach.
 | Code | Meaning |
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
-| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, or a failed `doctor` check |
+| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, or a failed `doctor` check |
 | 2 | Usage error (also an unknown `search --type`, or a `--limit` outside 1 to 2**63 - 1) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command but `migrate` stops with this) |
 

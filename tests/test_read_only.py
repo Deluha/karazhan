@@ -120,6 +120,8 @@ def steps(world: World) -> list[tuple[list[str], int]]:
         (["sync"], 0),
         (["purge", "--text", "first note", "--yes"], 0),
         (["sync"], 0),
+        (["source", "move", "notes", str(world.notes / "sub")], 0),
+        (["sync"], 0),
         (["purge", "--source", "notes", "--yes"], 0),
         (["source", "remove", "repo"], 0),
     ]

@@ -35,7 +35,15 @@ from karazhan._parsers.markdown import MarkdownParser
 from karazhan._sources import SourceFile
 from karazhan._tower import Layout
 from tests._documents import AWS, BEGIN, BODY, END, GITHUB, key_block
-from tests._git import commit, git, remove_git_folder, write_files
+from tests._git import (
+    LONG_AGO,
+    commit,
+    git,
+    remove_git_folder,
+    repository,
+    settle,
+    write_files,
+)
 from tests._towers import (
     RUNNING_AS_ROOT,
     SCHEMA,
@@ -47,7 +55,6 @@ from tests._towers import (
 )
 
 SECTIONS = "## Alpha\n\nalpha text\n\n## Beta\n\nbeta text\n\n## Gamma\n\ngamma text\n"
-LONG_AGO = 1_000_000_000 * 10**9  # a modification time far from any sync: its stat is trusted
 
 
 @pytest.fixture
@@ -55,12 +62,6 @@ def tower(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Tower]:
     monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
     with Tower.create(tmp_path / "tower") as opened:
         yield opened
-
-
-def settle(root: Path, *names: str) -> None:
-    """Make a file look as old as a real one would at its second sync: its stat is then trusted."""
-    for name in names:
-        os.utime(root / name, ns=(LONG_AGO, LONG_AGO))
 
 
 def add_source(
@@ -447,14 +448,6 @@ def test_a_git_source_records_the_commit_and_whether_the_work_tree_is_dirty(
     assert counts(dirty) == (0, 1, 0, 0, 0)
     [info] = tower.sources()
     assert (info.revision, info.revision_dirty) == (head, True)
-
-
-def repository(root: Path, name: str, files: dict[str, str]) -> Path:
-    path = root / name
-    path.mkdir()
-    git(path, "init", "-q")
-    commit(path, files, "first")
-    return path
 
 
 @pytest.mark.parametrize("kind", ["git", "directory"])
@@ -1573,7 +1566,13 @@ def test_a_folder_that_can_be_listed_but_not_searched_is_one_clean_line_and_the_
     assert result.stdout.splitlines()[1].split()[:7] == ["docs", "1", "0", "0", "0", "0", "1"]
 
 
-def test_a_git_source_whose_folder_is_gone_is_one_clean_line_and_the_exit_is_0(home: Path) -> None:
+def moved_hint(name: str) -> str:
+    return f'karazhan: if the folder of {name} moved, run "karazhan source move {name} PATH"\n'
+
+
+def test_a_git_source_whose_folder_is_gone_is_said_with_the_remedy_and_the_exit_is_1(
+    home: Path,
+) -> None:
     repo = repository(home, "repo", {"README.md": "# Repo\n\nwords\n"})
     assert run("source", "add", "repo").exit_code == 0
     assert run("sync").exit_code == 0
@@ -1581,9 +1580,70 @@ def test_a_git_source_whose_folder_is_gone_is_one_clean_line_and_the_exit_is_0(h
 
     result = run("sync")
 
-    one_line(result, f"karazhan: skipped repo: {reason_for_missing(repo)}")
+    assert result.exit_code == 1
+    assert result.stderr == (
+        f"karazhan: skipped repo: {reason_for_missing(repo)}\n" + moved_hint("repo")
+    )
     assert "install git" not in result.stderr
     assert json.loads(run("status", "--json").stdout)["documents"] == 1
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"], ["--json"], ["--dry-run", "--json"]])
+def test_a_source_that_could_not_be_read_fails_the_sync_after_the_others_are_read(
+    home: Path, flags: list[str]
+) -> None:
+    gone = make_source(home, "gone", {"a.md": "# A\n"})
+    make_source(home, "kept", {"b.md": "# B\n"})
+    gone.rename(home / "elsewhere")
+
+    result = run("sync", *flags)
+
+    assert result.exit_code == 1
+    # The report is printed all the same, and the source after the missing one was read.
+    if "--json" in flags:
+        assert result.stderr == ""
+        document = json.loads(result.stdout)
+        assert [(s["name"], s["added"]) for s in document["sources"]] == [("gone", 0), ("kept", 1)]
+    else:
+        assert result.stdout.splitlines()[2].split()[:2] == ["kept", "1"]
+        assert moved_hint("gone") in result.stderr
+    documents = json.loads(run("status", "--json").stdout)["documents"]
+    assert documents == (0 if "--dry-run" in flags else 1)
+
+
+def test_a_source_that_is_there_but_could_not_be_read_gets_no_word_of_moving(
+    home: Path,
+) -> None:
+    repo = repository(home, "repo", {"README.md": "# Repo\n"})
+    assert run("source", "add", "repo").exit_code == 0
+    remove_git_folder(repo)
+
+    result = run("sync")
+
+    assert result.exit_code == 1
+    assert result.stderr == "karazhan: skipped repo: no longer the top of a git work tree\n"
+
+
+def test_the_remedy_quotes_a_name_that_a_shell_would_split(home: Path) -> None:
+    root = make_source(home, "my docs", {"a.md": "# A\n"})
+    root.rename(home / "elsewhere")
+
+    result = run("sync")
+
+    assert "\"karazhan source move 'my docs' PATH\"" in result.stderr
+
+
+def test_the_report_is_not_ok_only_when_a_whole_source_was_not_read(
+    tower: Tower, tmp_path: Path
+) -> None:
+    root = add_source(tower, tmp_path, files={"a.md": "# A\n", "dump.txt": b"a\x00b"})
+    report = tower.sync()
+    assert (report.skipped, report.ok) == (1, True)
+
+    root.rename(tmp_path / "elsewhere")
+
+    assert not tower.sync().ok
+    assert not tower.sync(dry_run=True).ok
 
 
 def test_a_git_failure_in_a_source_is_git_s_last_line_and_the_exit_is_1(
