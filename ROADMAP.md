@@ -125,7 +125,7 @@ Phase 6 on, not first at release.
 | 4 — The Curator: ingestion | Merged | [#6](https://github.com/Deluha/karazhan/pull/6) |
 | 5 — Maiden of Virtue: hygiene | Merged | [#7](https://github.com/Deluha/karazhan/pull/7) |
 | 6 — Attumen: lexical search | Merged | [#8](https://github.com/Deluha/karazhan/pull/8) |
-| 6.1 — Corrections after the review | In progress | |
+| 6.1 — Corrections after the review | In review | [#9](https://github.com/Deluha/karazhan/pull/9) |
 | 7 — Chess Event: evaluation | Not started | |
 | 8 — Shade of Aran: embeddings and vector search | Not started | |
 | 9 — Medivh: the query engine | Not started | |
