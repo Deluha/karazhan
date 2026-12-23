@@ -392,13 +392,14 @@ def test_a_renamed_file_that_a_new_parser_reads_differently_is_renamed_and_parse
     tower.sync()
     before = passage_rows(tower)
     (root / "a.md").rename(root / "b.md")
-    monkeypatch.setattr(MarkdownParser, "version", 2)
+    newer = MarkdownParser.version + 1
+    monkeypatch.setattr(MarkdownParser, "version", newer)
 
     report = only(tower.sync())
 
     assert counts(report) == (0, 0, 1, 0, 0)
     assert ids(passage_rows(tower)) == ids(before)
-    assert rows(tower, "SELECT path, parser_version FROM documents") == [("b.md", 2)]
+    assert rows(tower, "SELECT path, parser_version FROM documents") == [("b.md", newer)]
 
 
 def test_a_deleted_file_is_removed_with_its_passages(tower: Tower, tmp_path: Path) -> None:
@@ -816,7 +817,8 @@ def test_a_parser_bump_makes_documents_stale_and_a_sync_reparses_them_keeping_pa
     tower.sync()
     before = passage_rows(tower)
     assert tower.status().stale_documents == 0
-    monkeypatch.setattr(MarkdownParser, "version", 2)
+    newer = MarkdownParser.version + 1
+    monkeypatch.setattr(MarkdownParser, "version", newer)
 
     assert tower.status().stale_documents == 1
     report = only(tower.sync())
@@ -825,7 +827,7 @@ def test_a_parser_bump_makes_documents_stale_and_a_sync_reparses_them_keeping_pa
     assert passage_rows(tower) == before
     assert tower.status().stale_documents == 0
     assert tower.status().fingerprint["parsers"] == {
-        "markdown": 2,
+        "markdown": newer,
         "text": 1,
         "rst": 1,
         "html": 1,

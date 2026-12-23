@@ -163,6 +163,10 @@ while the version is 0.x, a minor release may break a public item, and the entry
   word that is only in an HTML `<title>`, a Markdown front matter `title` or the name of a Python
   definition is purged. It must sit inside the title, one heading or one passage. File paths are not
   matched (`--path` does that); a document that names no title has its file name as its title.
+- Markdown front matter is indexed, whole and as ordinary text, so a `description` or a tag is found by
+  `search` and cited by its lines; before, only its `title` was read. The Markdown parser is version 2, so
+  every Markdown document indexed earlier is stale (`status` counts it) until the next `karazhan sync`
+  reads it again.
 
 ### Changed
 

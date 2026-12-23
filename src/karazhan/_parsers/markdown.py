@@ -45,7 +45,7 @@ def _front_matter_title(lines: list[str]) -> str:
 
 class MarkdownParser:
     name: ClassVar[str] = "markdown"
-    version: ClassVar[int] = 1
+    version: ClassVar[int] = 2
     suffixes: ClassVar[tuple[str, ...]] = (".md", ".markdown")
     verbatim: ClassVar[bool] = True
 
@@ -96,7 +96,11 @@ class MarkdownParser:
         i = 0
         end_of_front_matter = _front_matter_end(lines)
         if end_of_front_matter > 0:
-            title = _front_matter_title(lines[1:end_of_front_matter])
+            front_matter = lines[1:end_of_front_matter]
+            title = _front_matter_title(front_matter)
+            # Indexed whole, as ordinary text: a description or a tag is worth finding.
+            if not all(map(is_blank, front_matter)):
+                blocks.append(block_from_lines("paragraph", lines, 0, end_of_front_matter, ()))
             i = end_of_front_matter + 1
         while i < len(lines):
             line = lines[i]

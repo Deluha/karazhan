@@ -108,7 +108,19 @@ def document_of(elements: st.SearchStrategy[str], max_elements: int = 8) -> st.S
     )
 
 
+# Front matter, when it is the document's first element; further down it is a rule and some text.
+FRONT_MATTER = st.tuples(
+    st.lists(
+        st.one_of(
+            TITLE.map("title: {}".format), SENTENCE.map("description: {}".format), st.just("")
+        ),
+        max_size=4,
+    ),
+    st.sampled_from(["---", "..."]),
+).map(lambda t: "\n".join(["---", *t[0], t[1]]))
+
 MARKDOWN_ELEMENTS = st.one_of(
+    FRONT_MATTER,
     LINES,
     st.tuples(st.integers(1, 6), TITLE).map(lambda t: "#" * t[0] + " " + t[1]),
     st.tuples(TITLE, st.sampled_from(["===", "---", "-----"])).map("\n".join),

@@ -186,7 +186,10 @@ document, or counted as unsupported, as below.
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
 - **File types.** Markdown (`.md`, `.markdown`), plain text (`.txt`, `.text`), reStructuredText (`.rst`),
-  HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). Of an HTML page,
+  HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). The front
+  matter of a Markdown file (from a `---` on its first line to the next `---` or `...`) is indexed whole, as
+  ordinary text, the fences included, so that a `description` or a tag is found and cited by its lines; a
+  `title:` there also names the document. Of an HTML page,
   with a `<main>` only `<main>` is read, else every top-level `<article>` (one inside another is read with
   it), else the body; a page's navigation, aside, header and footer outside the article (with any article
   inside them), and its scripts, are left out. A `<nav>`, `<aside>`, `<header>` or `<footer>` that is never
