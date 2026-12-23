@@ -1224,20 +1224,23 @@ _PROBED = (
     "SELECT p.id, p.text, d.path FROM passages p JOIN documents d ON d.id = p.document_id"
     " ORDER BY p.id DESC LIMIT 1",
 )
-# The start of a text, to the end of the word it cuts: a part of a word is no token of the index.
-_EXTRACT = re.compile(r".{0,2000}\S*", re.DOTALL)
+# The start of a text for a test query, at most 300 characters: a long line with no space, searched
+# whole, takes gigabytes. It ends at the end of the text or before an ASCII character that is no
+# letter or digit, always a separator to the tokenizer: a part of a word is no token of the index.
+_EXTRACT = re.compile(r"(.{1,300})(?:[\x00-\x2f\x3a-\x40\x5b-\x60\x7b-\x7f]|\Z)", re.DOTALL)
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]")
 
 
 def _phrase_of(text: str, path: str) -> str:
     """An FTS5 query for a passage's own words: the start of its text as one phrase.
 
-    A text with no ASCII letter or digit there may hold no token at all; the path always does, as
-    it ends in a parser's suffix. Never a term of the index: a term is stemmed, and its stem may
-    be another word's.
+    The path is searched for instead when the text has no start that can be cut off whole, or one
+    with no ASCII letter or digit, which may hold no token at all; a path always does, as it ends
+    in a parser's suffix. Never a term of the index: a term is stemmed, and its stem may be
+    another word's.
     """
     match = _EXTRACT.match(text.replace("\x00", " "))  # a NUL ends what FTS5 reads of a query
-    column, words = "text", match.group() if match else ""
+    column, words = "text", match.group(1) if match else ""
     if not _ASCII_WORD.search(words):
         column, words = "path", path
     quoted = words.replace('"', '""')
@@ -1348,8 +1351,9 @@ def _make_index(connection: sqlite3.Connection) -> int:
 
 
 def _make_index_through_schema(connection: sqlite3.Connection) -> int:
-    """``_make_index`` for a table SQLite cannot connect, and so cannot drop: its row is deleted
-    from ``sqlite_schema`` first, which leaves the shadow tables as ordinary ones.
+    """``_make_index`` for a table this SQLite cannot drop: its row is deleted from
+    ``sqlite_schema`` first, which leaves the shadow tables as ordinary ones. Which damage stops a
+    drop depends on the SQLite version: a newer one drops what an older one cannot.
 
     Committed only when ``quick_check`` then finds nothing. A SQLite in defensive mode refuses to
     write to its schema, and this fails there.
@@ -1376,7 +1380,8 @@ def rebuild_index(connection: sqlite3.Connection, layout: "Layout") -> int:
     passages it holds. The caller holds the writer.
 
     The table is dropped and created, which also repairs damaged segments, where deleting its rows
-    could not; a table too damaged to drop goes by way of the schema. A failure changes no table.
+    could not; a table this SQLite cannot drop (which depends on its version) goes by way of the
+    schema. A failure changes no table.
     The triggers that keep the index in step are on ``passages`` and ``documents``, so they stay.
     """
     try:

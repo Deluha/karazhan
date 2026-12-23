@@ -173,8 +173,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   evidence, not proof: damage that loses only other words can pass. On SQLite 3.37.2 the integrity check
   says ok for a damaged index, while every search fails. `karazhan reindex`, with `--tower` and `--json`,
   and `Tower.reindex` with the new `ReindexResult` build the index again from the passages stored, also
-  when it is too damaged for SQLite to drop. When it cannot be rebuilt in the file, it says to create a
-  new tower.
+  when SQLite cannot drop it (which damage does that depends on its version). When it cannot be rebuilt in
+  the file, it says to create a new tower.
 - `karazhan source move NAME PATH`, with `--tower` and `--json`, and `Tower.move_source`: store the new
   location of a source whose folder moved, keeping its documents and passages. The next sync compares the
   content of every file of the source, whatever its size and time say.

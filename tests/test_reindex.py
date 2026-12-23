@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from click.testing import CliRunner, Result
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from karazhan import (
@@ -309,20 +309,57 @@ def test_a_reindex_that_fails_halfway_leaves_the_tower_as_it_was(
         assert [hit.path for hit in tower.search("gamma")] == ["notes.txt"]
 
 
+def refuse_the_drop(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Fail the first way to make the index, as damage does, so the way by the schema is taken.
+
+    Which real damage stops a drop depends on the SQLite version. The list grows with each try.
+    """
+    make_index = _moroes._make_index
+    tries: list[None] = []
+
+    def fail_once(connection: sqlite3.Connection) -> int:
+        tries.append(None)
+        if len(tries) == 1:
+            raise sqlite3.DatabaseError("vtable constructor failed: passages_fts")
+        return make_index(connection)
+
+    monkeypatch.setattr(_moroes, "_make_index", fail_once)
+    return tries
+
+
+@pytest.mark.parametrize("journal_mode", ["delete", "wal"])
+def test_a_reindex_through_the_schema_builds_the_index(
+    home: Path, monkeypatch: pytest.MonkeyPatch, journal_mode: str
+) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", journal_mode)
+    tries = refuse_the_drop(monkeypatch)
+    with Tower.open(home) as tower:
+        schema = rows(tower, "SELECT type, name, sql FROM sqlite_schema ORDER BY name")
+        expected = index_rows(tower)
+        damage(tower, DESTROY_SEGMENTS)
+
+        assert_repaired(tower, expected)
+
+        assert len(tries) == 2
+        assert writable_schema(tower) == 0
+        assert rows(tower, "SELECT type, name, sql FROM sqlite_schema ORDER BY name") == schema
+
+
 def test_a_reindex_through_the_schema_is_not_committed_over_a_problem_quick_check_finds(
-    tower: Tower,
+    tower: Tower, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with closing(sqlite3.connect(tower.path)) as raw:
         raw.execute("PRAGMA ignore_check_constraints = ON")
         raw.execute("UPDATE passages SET start_line = 0 WHERE id = ?", (first_passage(tower),))
         raw.commit()
-    damage(tower, "DELETE FROM passages_fts_data WHERE id = 10")
-    before = rows(tower, "SELECT type, name, sql FROM sqlite_schema ORDER BY name")
+    before = everything(tower)
+    tries = refuse_the_drop(monkeypatch)
 
     with pytest.raises(KarazhanError, match=r"CHECK constraint failed.*create a new tower"):
         tower.reindex()
 
-    assert rows(tower, "SELECT type, name, sql FROM sqlite_schema ORDER BY name") == before
+    assert len(tries) == 2
+    assert everything(tower) == before
     assert writable_schema(tower) == 0
 
 
@@ -378,16 +415,18 @@ def test_doctor_does_not_name_reindex_for_a_page_reindex_cannot_drop(tower: Towe
 @pytest.mark.skipif(
     not hasattr(sqlite3.Connection, "setconfig"), reason="Python 3.12 can set defensive mode"
 )
-def test_a_sqlite_in_defensive_mode_leaves_the_tower_as_it_was(tower: Tower) -> None:
-    damage(tower, "DELETE FROM passages_fts_data WHERE id = 10")
-    before = rows(tower, "SELECT type, name, sql FROM sqlite_schema ORDER BY name")
+def test_a_sqlite_in_defensive_mode_leaves_the_tower_as_it_was(
+    tower: Tower, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = everything(tower)
+    refuse_the_drop(monkeypatch)
     connection: Any = tower._connection
     connection.setconfig(vars(sqlite3)["SQLITE_DBCONFIG_DEFENSIVE"], True)
 
-    with pytest.raises(KarazhanError, match="create a new tower"):
+    with pytest.raises(KarazhanError, match=r"may not be modified.*create a new tower"):
         tower.reindex()
 
-    assert rows(tower, "SELECT type, name, sql FROM sqlite_schema ORDER BY name") == before
+    assert everything(tower) == before
     assert writable_schema(tower) == 0
 
 
@@ -570,10 +609,22 @@ AWKWARD = {
     "Japanese with a path of its own": {"\u5854/\u66f8.txt": "\u3053\u3093\u306b\u3061\u306f\n"},
     "quotes": {"a.txt": "say \"hello\" and 'bye' AND OR NOT NEAR( * : ^\n"},
     "a NUL": {"a.txt": FILLER + "\n\nbefore\x00after and more\n"},
-    "a word over the cut": {"a.txt": "x" * 1995 + " abcdefghijklmnop qrs\n"},
+    "a word over the cut": {"a.txt": "x" * 295 + " abcdefghijklmnop qrs\n"},
+    "one long line with no space": {"a.txt": "0," * 50_000 + "\n"},
+    "one long run with no separator": {"a.txt": "x" * 100_000 + "\n"},
     "accents and combining marks": {"a.txt": "e\u0301le\u0300ve na\u00efve \u00c5ngstro\u0308m\n"},
     "stemmed words": {"a.txt": "agreed generalizations of relational authorities\n"},
 }
+
+
+@settings(max_examples=200)
+@given(text=st.text(max_size=1000))
+@example(text="0," * 50_000)
+@example(text="x" * 100_000)
+@example(text='" ' * 50_000)
+def test_the_query_made_from_a_passage_has_a_bounded_length(text: str) -> None:
+    # 300 characters of the text, each quote doubled, and the column around them.
+    assert len(_moroes._phrase_of(text, "docs/a.md")) <= 2 * 300 + len('text : ""')
 
 
 def assert_index_ok_after_a_sync(files: dict[str, str]) -> None:

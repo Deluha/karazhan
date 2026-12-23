@@ -199,8 +199,8 @@ document, or counted as unsupported, as below.
   you know is there. `karazhan reindex` builds the index again from the passages stored, in one
   transaction, reading no source, and prints `rebuilt the search index of N passages` (`--json`:
   `schema_version`, `tower` and `passages`). When the index cannot be rebuilt in the file (a damaged page,
-  say), it changes no table and says so: then run `karazhan init` in another folder, add the sources and
-  sync. From Python: `Tower.reindex()`, which returns a `ReindexResult`.
+  say), it changes no table: then run `karazhan init` in another folder, add the sources and sync. From
+  Python: `Tower.reindex()`, which returns a `ReindexResult`.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
@@ -239,15 +239,15 @@ document, or counted as unsupported, as below.
   document already indexed from a file that is skipped now stays in the tower. A source whose folder is gone
   or cannot be opened, or a git source that is no longer the top of a work tree, is skipped as a whole: its
   documents stay and it is not marked as synced. The other sources are synced and the report is printed
-  (with `--dry-run` and `--json` too), and the exit code is 1. For each source skipped as a whole, one
-  more line on standard error names the remedy for a folder that moved, `karazhan: if the folder of docs
-  moved, run "karazhan source move NAME PATH"` (not with `--json`). A git source that git refuses for any other reason (a work tree another user owns,
-  say) is not skipped: the sync stops with git's own message, one line on standard error, and exit code 1;
-  the sources before it in that sync keep what they synced and the ones after it are not synced. A folder
-  inside a source that can be listed but not searched is skipped, and so is a file or folder whose name is
-  not valid UTF-8; a folder whose path is not valid UTF-8 cannot be added as a source, and a source name
-  that is not valid UTF-8 is refused (`karazhan: the source name is not valid UTF-8; choose another with
-  --name`).
+  (with `--dry-run` and `--json` too), and the exit code is 1. For each source skipped as a whole, one more
+  line on standard error names the remedy for a folder that moved,
+  `karazhan: if the folder of docs moved, run "karazhan source move NAME PATH"` (not with `--json`). A git
+  source that git refuses for any other reason (a work tree another user owns, say) is not skipped: the sync
+  stops with git's own message, one line on standard error, and exit code 1; the sources before it in that
+  sync keep what they synced and the ones after it are not synced. A folder inside a source that can be listed
+  but not searched is skipped, and so is a file or folder whose name is not valid UTF-8; a folder whose path
+  is not valid UTF-8 cannot be added as a source, and a source name that is not valid UTF-8 is refused
+  (`karazhan: the source name is not valid UTF-8; choose another with --name`).
 - **What is left out.** A source honours `.gitignore` at every level of a directory (a git source uses
   git's tracked files instead) and a `.karazhanignore` file in the same syntax, at every level of both.
   Some things are never indexed, whatever an ignore file says and whatever the case of their names (`.ENV`
@@ -420,16 +420,17 @@ karazhan doctor
 
 `init` comes first because it makes the folder private and writes its `.gitignore` and `config.toml`.
 `migrate` comes before `doctor` because a file that an older Karazhan wrote stops `doctor`, with exit code 3,
-until it is migrated. A source is stored by its absolute path, so on another machine, or when its folder is in another place, run `karazhan source move NAME PATH`
-(`karazhan source list` shows the names and the stored paths).
+until it is migrated. A source is stored by its absolute path, so on another machine, or when its folder is in
+another place, run `karazhan source move NAME PATH` (`karazhan source list` shows the names and the stored
+paths).
 
 The directory is readable by its owner only (mode `0700`, the database `0600`). On Windows those bits mean
 little: files inherit the permissions of the folder that holds them, and Karazhan claims no guard there.
 
 A command that writes (`init`, `migrate`, `reindex`, `source add`, `source move`, `source remove`, `purge`,
-`sync`) holds a lock on `.karazhan/write.lock`; a second one waits five seconds and then fails with a message. `export`, `search` and
-`sync --dry-run` only read and take no lock; `export` copies one consistent snapshot, even while
-another command writes.
+`sync`) holds a lock on `.karazhan/write.lock`; a second one waits five seconds and then fails with a message.
+`export`, `search` and `sync --dry-run` only read and take no lock; `export` copies one consistent snapshot,
+even while another command writes.
 
 A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in
 write-ahead logging (or in a rollback journal where SQLite refuses it) and moves it to a rollback journal
