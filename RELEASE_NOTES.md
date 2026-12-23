@@ -104,8 +104,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   redacted, where gitleaks takes the second.
 - `karazhan purge (--source NAME | --path GLOB [--source NAME] | --text TEXT) [--yes] [--dry-run]`, with
   `--tower` and `--json`, and `Tower.purge` with `PurgeReport` and `PurgedDocument`: remove a source, the
-  documents whose path matches a glob, or every document with a passage that holds a text, and clear it
-  from the tower file as well as from query results. It asks first (standard error, default No) unless
+  documents whose path matches a glob, or every document whose title, headings or passages hold a text,
+  and clear it from the tower file as well as from query results. It asks first (standard error, default No) unless
   `--yes` is given, and needs `--yes` when not run at a terminal. After a purge that removed something, a
   note on standard error says when backups in `.karazhan/backups/` predate it; and for a path or text purge,
   that the next sync indexes the files again unless they are ignored.
@@ -159,6 +159,10 @@ while the version is 0.x, a minor release may break a public item, and the entry
   guarded, so that a write to, a move of or a deletion in a source fails it. Git is run with
   `--no-optional-locks`.
 - The threat model in `SECURITY.md`, and "What Karazhan stores and what it never does" in `README.md`.
+- `purge --text` looks for the text in document titles and headings too, not only in passage text, so a
+  word that is only in an HTML `<title>`, a Markdown front matter `title` or the name of a Python
+  definition is purged. It must sit inside the title, one heading or one passage. File paths are not
+  matched (`--path` does that); a document that names no title has its file name as its title.
 
 ### Changed
 

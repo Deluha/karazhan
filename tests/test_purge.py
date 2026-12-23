@@ -202,9 +202,86 @@ def test_a_source_narrows_a_text(tower: Tower) -> None:
     assert "other/guides/other.md" in documents(tower)
 
 
-def test_a_text_that_is_not_in_a_passage_matches_nothing(tower: Tower) -> None:
-    # the document's title is not a passage's text; a text that is only in a path is not either
+def test_a_text_that_is_only_in_a_file_path_matches_nothing(tower: Tower) -> None:
     assert tower.purge(text="notes.txt", dry_run=True).documents == ()
+
+
+# The markers of the titles and headings, assembled like the others: no passage text holds them.
+IN_TITLE = "ti" + "tle-marker-" + "91be04"
+IN_HEADING = "he" + "ading_marker_" + "5ac7d2"
+TITLED = {
+    "page.html": f"<title>Plan {IN_TITLE}</title><p>Body.</p>",
+    "empty.html": f"<html><head><title>Empty {IN_TITLE}</title></head><body></body></html>",
+    "note.md": f"---\ntitle: Note {IN_TITLE}\n---\n\nThe body of the note.\n",
+    # The name of a definition is in the heading path of its docstring and in no passage text.
+    "store.py": f'class Store:\n    def {IN_HEADING}(self):\n        """Do the work."""\n',
+    "kept.md": "# Kept\n\nNothing of note.\n",
+}
+
+
+@pytest.fixture
+def titled(tower: Tower, home: Path) -> Tower:
+    write_files(home / "titled", TITLED)
+    tower.add_source(home / "titled", name="titled")
+    tower.sync(["titled"])
+    return tower
+
+
+def matched(tower: Tower, text: str) -> list[str]:
+    return [d.path for d in tower.purge(text=text, dry_run=True).documents]
+
+
+def test_a_text_in_a_title_removes_the_document_passages_or_none(titled: Tower) -> None:
+    assert matched(titled, IN_TITLE) == ["empty.html", "note.md", "page.html"]
+
+
+def test_a_text_in_one_heading_removes_the_document(titled: Tower) -> None:
+    assert not any(IN_HEADING in str(text) for (text,) in rows(titled, "SELECT text FROM passages"))
+
+    assert matched(titled, IN_HEADING) == ["store.py"]
+    # one heading has to hold all of it: the class and the method are two
+    assert matched(titled, f"Store.{IN_HEADING}") == []
+
+
+def test_a_text_is_not_matched_against_the_syntax_or_the_escapes_of_the_heading_path(
+    tower: Tower, home: Path
+) -> None:
+    # Stored as JSON, the path below reads ["Say \"hi\"", "C:\\temp"].
+    write_files(home / "quoted", {"q.md": '# Say "hi"\n\n## C:\\temp\n\nBody.\n'})
+    tower.add_source(home / "quoted", name="quoted")
+    tower.sync(["quoted"])
+    assert rows(tower, "SELECT heading_path FROM passages WHERE heading_path LIKE '%hi%'") != []
+
+    for text in ('["Say', '\\"hi', '", "C', "C:\\\\temp"):
+        assert tower.purge(source="quoted", text=text, dry_run=True).documents == (), text
+    for text in ('Say "hi"', "C:\\temp"):
+        assert tower.purge(source="quoted", text=text, dry_run=True).documents != (), text
+
+
+def test_a_text_is_not_matched_against_the_path_of_a_document_with_a_title(
+    tower: Tower, home: Path
+) -> None:
+    write_files(
+        home / "paths",
+        {"secret-folder/secret-name.md": "# A title\n\nBody.\n", "plain-name.txt": "Body.\n"},
+    )
+    tower.add_source(home / "paths", name="paths")
+    tower.sync(["paths"])
+
+    assert matched(tower, "secret-") == []
+    # A document that names no title has its file name as its title, so that does match.
+    assert matched(tower, "plain-name") == ["plain-name.txt"]
+
+
+def test_a_purged_title_is_gone_from_the_file(titled: Tower) -> None:
+    marker = IN_TITLE.encode()
+    assert any(marker in data for data in tower_files(titled).values())
+
+    titled.purge(text=IN_TITLE)
+
+    files = tower_files(titled)
+    assert not any(marker in data for data in files.values()), sorted(files)
+    assert "titled/kept.md" in documents(titled)
 
 
 def test_an_unknown_source_fails_before_anything_is_written(tower: Tower) -> None:

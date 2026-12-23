@@ -568,7 +568,9 @@ def _confirm_purge(plan: PurgeReport) -> None:
 @click.option(
     "--text",
     metavar="TEXT",
-    help="Purge every document with a passage that contains this exact text (case-sensitive).",
+    help="Purge every document whose title, headings or passages contain this exact text"
+    " (case-sensitive). File paths are not matched, but a document that names no title has its file"
+    " name as its title.",
 )
 @click.option("--yes", is_flag=True, help="Do not ask first.")
 @click.option("--dry-run", is_flag=True, help="List what would be removed and write nothing.")

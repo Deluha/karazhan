@@ -138,6 +138,15 @@ def _path_matches(path: str, glob: str | None) -> bool:
     return glob is not None and fnmatch.fnmatchcase(path, glob)
 
 
+def _heading_holds(heading_path: str, text: str | None) -> bool:
+    """Whether one heading of a stored ``heading_path`` holds ``text``, as an SQL function for
+    ``purge``.
+
+    The JSON array is decoded here: matched raw, its syntax (``", "``) and its escapes would count.
+    """
+    return text is not None and any(text in heading for heading in json.loads(heading_path))
+
+
 def connect(database: Path) -> sqlite3.Connection:
     connection = _open(database)
     connection.execute("PRAGMA foreign_keys = ON")
@@ -145,6 +154,7 @@ def connect(database: Path) -> sqlite3.Connection:
     # purge) does not stay readable in the file's free pages.
     connection.execute("PRAGMA secure_delete = ON")
     connection.create_function("karazhan_path_matches", 2, _path_matches, deterministic=True)
+    connection.create_function("karazhan_heading_holds", 2, _heading_holds, deterministic=True)
     return connection
 
 
@@ -713,8 +723,10 @@ def _purge_matches(
 ) -> tuple[PurgePlan, list[int]]:
     """The plan and the ids of its documents: ``path`` is an ``fnmatch`` glob on the relative path.
 
-    The text is matched by ``instr`` on the bound value, never by building a pattern from it, so it
-    is a literal and a case-sensitive one. An unknown source is an error.
+    The text is looked for in a document's title, the text of its passages and each of their
+    headings; never in its path, though the title of a document that names none is its file name. It
+    is matched by ``instr`` and ``in`` on the value itself, never by building a pattern from it, so
+    it is a literal and a case-sensitive one. An unknown source is an error.
     """
     if source is not None and not _source_rows(connection, "WHERE s.name = ?", source):
         raise _no_such_source(source)
@@ -722,8 +734,9 @@ def _purge_matches(
         "SELECT d.id, s.name, d.path, (SELECT count(*) FROM passages p WHERE p.document_id = d.id)"
         " FROM documents d JOIN sources s ON s.id = d.source_id"
         " WHERE (:source IS NULL OR s.name = :source)"
-        " AND (:text IS NULL OR EXISTS (SELECT 1 FROM passages p"
-        "  WHERE p.document_id = d.id AND instr(p.text, :text) > 0))"
+        " AND (:text IS NULL OR instr(d.title, :text) > 0"
+        "  OR EXISTS (SELECT 1 FROM passages p WHERE p.document_id = d.id"
+        "   AND (instr(p.text, :text) > 0 OR karazhan_heading_holds(p.heading_path, :text))))"
         " ORDER BY s.name, d.path",
         {"source": source, "text": text},
     ).fetchall()

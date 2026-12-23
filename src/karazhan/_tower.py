@@ -808,7 +808,9 @@ class Tower:
         ``source`` alone removes that source with everything it holds. ``path`` is a glob
         (``fnmatch``, case-sensitive) on the document's path relative to its source, with ``/``
         between folders; ``text`` is a literal, case-sensitive string, and every whole document
-        with a passage that contains it goes. Either may be narrowed to one ``source``; ``path``
+        whose title holds it, or with a passage or a heading that holds it, goes. File paths are
+        not matched (``path`` does that), but a document that names no title has its file name as
+        its title, so that matches too. Either may be narrowed to one ``source``; ``path``
         and ``text`` do not combine, and one of the three is required (``ValueError`` otherwise).
         An unknown source raises ``SourceNotFoundError`` before anything is written. With
         ``dry_run`` the report says what would go and the tower is not written to. It never asks,

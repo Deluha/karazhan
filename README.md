@@ -86,8 +86,11 @@ to make the text leave the file, use `purge --source NAME` instead. From Python:
 - `--source NAME` alone removes the source with everything it holds, as `source remove` does;
 - `--path GLOB` removes the documents whose path in their source (relative, with `/`) matches the glob,
   by `fnmatch`, case-sensitively and with `*` also matching `/`; `--source NAME` narrows it to one source;
-- `--text TEXT` removes every whole document with a passage that contains exactly that text (a literal
-  string, case-sensitive, not a pattern; it must sit inside one passage); `--source NAME` narrows it too.
+- `--text TEXT` removes every whole document whose title holds exactly that text, or with a passage or
+  a heading that does (a literal string, case-sensitive, not a pattern; it must sit inside the title, one
+  heading or one passage); `--source NAME` narrows it too. File paths are not matched (`--path` does
+  that), but a document that names no title has its file name as its title (a Python file's with its
+  suffix, the others' without), so a text in that name matches.
 
 `--path` and `--text` do not combine, and an empty one is refused (usage error, exit 2). An unknown source
 is an error (exit 1) before anything is written.

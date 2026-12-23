@@ -87,8 +87,10 @@ and Karazhan does not rewrite them.
 
 ### What `karazhan purge` guarantees
 
-`purge` removes a source, the documents whose path matches a pattern, or every document with a passage
-that holds a given text, and then clears that text from the file, not only from query results. It deletes
+`purge` removes a source, the documents whose path matches a pattern, or every document whose title,
+headings or passages hold a given text, and then clears that text from the file, not only from query
+results. A text is not looked for in file paths (a path pattern does that), except that a document that
+names no title has its file name as its title. It deletes
 the rows in one transaction, overwrites the deleted pages (`secure_delete`), empties the write-ahead log
 (a `TRUNCATE` checkpoint) and rebuilds the file (`VACUUM`), so neither the tower file nor its log keeps the
 text. In the same transaction as the delete it merges the full-text index (FTS5 `optimize`), which
