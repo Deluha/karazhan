@@ -12,8 +12,9 @@
 - **Hooks.** At session start in a cloud session, `.claude/hooks/session-start.sh` runs
   `tools/setup_dev_env.py` when anything that decides the install changed. After a Python edit,
   `.claude/hooks/post_edit_check.py` runs ruff and the convention checker and reports what it finds.
-- **Cloud environment.** Sessions run in `karazhan-dev`: limited network with the package registries
-  (PyPI included) and `test-files.pythonhosted.org` allowed, no setup script and no variables. To try a
+- **Cloud environment.** Sessions run in `open-source-dev`, shared with the other open source projects: limited
+  network with the package registries (PyPI included) and `test-files.pythonhosted.org` allowed, no
+  variables, and a setup script that does nothing for this repository. To try a
   release candidate published to TestPyPI, take only Karazhan's wheel from TestPyPI and every
   dependency from PyPI (anyone can upload to TestPyPI), with `<scratch>` outside the repository:
   `uv venv <scratch>/venv`
