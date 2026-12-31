@@ -25,6 +25,7 @@ Where code goes and what it is called. The systems and their codenames are defin
 | `src/karazhan/_chess.py` | Chess Event, evaluation: the golden file, the `Retriever` protocol, the metrics, the report and the comparison of two reports | Phase 7 |
 | `src/karazhan/_benchmarks.py` | Chess Event's self-contained sets: scoring one in a throwaway tower, and the `BENCHMARKS` registry of public sets with their pull | Phase 7 |
 | `src/karazhan/_download.py` | The one module that opens a network connection: a download pinned by size and checksum, and the cache folder; called only by an explicit pull | Phase 7 |
+| `src/karazhan/_embedders.py` | Shade of Aran's embedders: the `Embedder` protocol with an entry point each for queries and documents, the `EMBEDDERS` registry, the pinned models and their pull, the tokenizer, and the hashing embedder of the tests | Phase 8 |
 | `src/karazhan/_*.py` | Engine modules, one per system or concern, private | Phase 3 on |
 | `tests/` | Every test, and `conftest.py` with the offline guard | Phase 1 |
 | `tests/evaluation/` | The bundled evaluation set (`set.json`, `questions.jsonl`, `corpus/`) and the committed baselines; not in the published package | Phase 7 |

@@ -1,13 +1,23 @@
 # Third-party notices
 
-Karazhan itself is under the MIT license ([`LICENSE`](LICENSE)). This file lists what the repository holds
-that others wrote. A run-time dependency is not copied here; it carries its own licence.
+Karazhan itself is under the MIT license ([`LICENSE`](LICENSE)). This file lists what the repository holds,
+and what a command downloads, that others wrote. A run-time dependency is not copied here; it carries its own
+licence.
 
 ## In the published package
 
 The secret-redaction rules, `src/karazhan/_redaction/gitleaks.toml`, are the default configuration of
 [gitleaks](https://github.com/gitleaks/gitleaks) v8.30.1, unchanged, under the MIT license, which stands
 beside it as `LICENSE-gitleaks`.
+
+## Downloaded, not shipped
+
+The embedding model that `karazhan model pull` fetches is neither in the repository nor in the published
+package: it goes from its publisher to your cache.
+
+| What | By | Licence | Where |
+|---|---|---|---|
+| `mdbr-leaf-ir`, at commit `4262131b32c3182bd06e67e92ae69d7bd66e0c5c`: the vocabulary and the int8 ONNX weights | MongoDB | Apache-2.0 | <https://huggingface.co/MongoDB/mdbr-leaf-ir> |
 
 ## In the repository only
 

@@ -26,6 +26,7 @@ from collections.abc import Iterable, Sequence
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
+from karazhan._embedders import EMBEDDERS
 from karazhan._parsers import PARSERS
 from karazhan._sources import SOURCES
 
@@ -51,7 +52,7 @@ OPERA = PACKAGE / "_cli.py"
 STANDARD_STREAMS = frozenset({"stdout", "stderr", "__stdout__", "__stderr__"})
 REGISTERED_NAMES = frozenset({"kind", "parser", "embedder"})  # each has a registry (hard rule 1)
 # The names the registries hold; another literal (a parsed block's kind, "table") is not a lookup.
-REGISTRY_KEYS = frozenset(SOURCES) | frozenset(PARSERS)
+REGISTRY_KEYS = frozenset(SOURCES) | frozenset(PARSERS) | frozenset(EMBEDDERS)
 
 
 def stream_uses(source: str) -> list[int]:

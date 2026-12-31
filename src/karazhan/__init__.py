@@ -13,6 +13,7 @@ from karazhan._chess import (
     compare,
 )
 from karazhan._curator import Redaction, SourceSync
+from karazhan._embedders import pull_model
 from karazhan._errors import (
     KarazhanError,
     SourceNotFoundError,
@@ -67,4 +68,5 @@ __all__ = [
     "compare",
     "evaluate_set",
     "pull_benchmark",
+    "pull_model",
 ]

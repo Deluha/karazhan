@@ -11,6 +11,12 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - The `karazhan` package and command: `karazhan --version` and `python -m karazhan`. Python 3.11 to 3.14 on
   Linux, macOS and Windows; SQLite 3.37.2 or later.
 - Karazhan needs click 8.2 or later (its one run-time dependency).
+- The optional extra `karazhan[embeddings]` (numpy 2.3.2 or later, onnxruntime 1.24.1 or later), and
+  `karazhan model pull [NAME] [--json]`, also `pull_model` in Python: it downloads the embedding model
+  `mdbr-leaf-ir` (MongoDB, Apache-2.0, English, 23 MB) from Hugging Face at a fixed commit into
+  `KARAZHAN_CACHE` or the platform's cache folder, each file checked by size and SHA-256. Nothing downloads it
+  implicitly, and search does not use it yet. The extra does not install on Intel macOS or musl Linux, for
+  which onnxruntime publishes no wheel.
 - The stability policy in `README.md`: what is public, and how it may change while the version is 0.x.
 - The engineering base: a locked development environment set up by `tools/setup_dev_env.py`; lint, format,
   strict type and test gates with an offline guard and a 90 % branch-coverage floor, run together by
@@ -22,7 +28,7 @@ while the version is 0.x, a minor release may break a public item, and the entry
   MRR and nDCG at 10, per stratum and overall; `--baseline REPORT` compares with an earlier `--json` report
   and says, by a bootstrap interval, whether a difference is significant. `karazhan eval pull scifact` (or
   `nfcorpus`) downloads a public benchmark, pinned by checksum, into `KARAZHAN_CACHE` or the platform's
-  cache folder; it is the one command that uses the network. Python: `Tower.evaluate`, `evaluate_set`,
+  cache folder; it and `model pull` are the commands that use the network. Python: `Tower.evaluate`, `evaluate_set`,
   `compare`, `pull_benchmark`, `EvalReport`, `EvalComparison`, `Difference`, `QuestionScore` and `Scores`.
 - The regression gate: `tools/verify.py` scores the bundled evaluation set and fails when nDCG at 10 or
   recall at 10 drops significantly below the committed baseline.

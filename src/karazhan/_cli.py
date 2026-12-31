@@ -39,10 +39,12 @@ from karazhan import (
     compare,
     evaluate_set,
     pull_benchmark,
+    pull_model,
 )
 from karazhan._benchmarks import BENCHMARKS, benchmark_directory, is_pulled, pulled_to_dict
 from karazhan._chess import METRICS, OVERALL, load_report
 from karazhan._curator import progress
+from karazhan._embedders import EMBEDDERS, is_model_pulled, model_to_dict, pinned_model
 from karazhan._errors import printable, size_text
 from karazhan._parsers import PARSERS
 from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
@@ -852,3 +854,23 @@ def eval_pull(as_json: bool, name: str) -> None:
     _show(pulled_to_dict(benchmark, path, downloading), as_json, str(path))
     if not (as_json or downloading):
         click.echo(f"karazhan: {name} is already there; nothing was downloaded", err=True)
+
+
+@main.group("model")
+def model_group() -> None:
+    """The embedding model that vector search uses."""
+
+
+@model_group.command("pull", cls=_TowerlessCommand)
+@click.argument("name", required=False, type=click.Choice(list(EMBEDDERS)))
+def model_pull(as_json: bool, name: str | None) -> None:
+    """Download the embedding model NAME, by default the default model, into the cache.
+
+    Nothing downloads a model implicitly. A model already there is not downloaded again.
+    """
+    model = pinned_model(name)
+    downloading = not is_model_pulled(model)
+    path = pull_model(model.name)  # which says what it downloads, once it is about to
+    _show(model_to_dict(model, path, downloading), as_json, str(path))
+    if not (as_json or downloading):
+        click.echo(f"karazhan: {model.name} is already there; nothing was downloaded", err=True)

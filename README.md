@@ -18,7 +18,7 @@ not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to
 - **One file, no services.** A library is a single SQLite database, a *tower*. No server, no vector database,
   no account.
 - **Offline by default.** Indexing, search and evaluation make no network call. Nothing leaves the machine,
-  and nothing is fetched, unless you pull a benchmark or switch on a remote source or a model download.
+  and nothing is fetched, unless you pull a benchmark or the embedding model, or switch on a remote source.
 - **Every result is cited.** A passage carries its document, heading path, line range and the version of the
   content it was read from.
 - **Retrieval quality is measured.** A built-in evaluation harness scores retrieval against golden questions,
@@ -32,7 +32,11 @@ the current state, install from a clone:
 
 ```bash
 pip install .
+pip install '.[embeddings]'  # the same, with numpy and onnxruntime to run the embedding model
 ```
+
+The `embeddings` extra is optional and nothing else needs it (see *The embedding model*). onnxruntime
+publishes no wheel for Intel macOS or for musl Linux such as Alpine, so the extra does not install there.
 
 ## Quick start
 
@@ -57,10 +61,11 @@ karazhan search "reset password" --source docs --type markdown -n 5  # narrowed,
 karazhan eval --golden questions.jsonl  # score search on your own questions
 karazhan eval --set my-set --baseline before.json  # score a set, compare with an earlier --json report
 karazhan eval pull scifact  # download a public benchmark, for "karazhan eval --set scifact"
+karazhan model pull        # download the embedding model
 ```
 
 Every command takes `--json` (one JSON document on standard output, carrying `schema_version`), and every
-command but `eval pull` and `eval --set` takes `--tower DIR` (the directory that holds `.karazhan/`). Results
+command but `eval pull`, `eval --set` and `model pull` takes `--tower DIR` (the directory that holds `.karazhan/`). Results
 go to standard output; messages and errors go to standard error, as `karazhan: ...`. From Python:
 
 ```python
@@ -405,6 +410,33 @@ with Tower.open() as tower:
         print(found.citation, found.score)
 ```
 
+### The embedding model
+
+Search by meaning, which will use it, is not there yet: today `karazhan search` is keyword search only, and
+needs no model. The model is optional, and it needs the `embeddings` extra to run (see *Install*).
+
+```bash
+karazhan model pull [NAME] [--json]  # NAME: by default mdbr-leaf-ir, the one model there is to pull
+```
+
+It is [`mdbr-leaf-ir`](https://huggingface.co/MongoDB/mdbr-leaf-ir), a small English model (23 million
+parameters) by MongoDB, under the Apache-2.0 licence. `karazhan model pull` downloads three files of it from
+Hugging Face at one fixed commit, 23 MB (22 MiB) in all: its vocabulary and its int8 ONNX weights. Each is
+checked against a pinned size and SHA-256, the licence and home page are printed first, and a pull that
+fails or is interrupted leaves nothing that looks whole. The model is kept in
+`models/mdbr-leaf-ir-4262131b32c3/` in the cache folder that benchmarks use: `KARAZHAN_CACHE`, or else
+`karazhan/` under `~/.cache` (`XDG_CACHE_HOME`), `~/Library/Caches` on macOS or `%LOCALAPPDATA%` on Windows.
+A pull that is killed can leave a hidden `.mdbr-leaf-ir-...` folder in `models/` there, which is safe to
+delete.
+
+Nothing else downloads a model: not installing, not `sync`, not `search`, not an evaluation. A model that is
+already there is not downloaded again, and the command says so. `--json` prints `schema_version`, `name`,
+`revision`, `license`, `homepage`, `path` and `downloaded`. From Python, `pull_model(name=None)` returns the
+folder.
+
+The `hashing` name in the command's help is a stand-in for Karazhan's own tests, not a model for real use:
+there is nothing to pull for it.
+
 ### Evaluating
 
 `karazhan eval` scores search against golden questions, each with the passages that answer it: on your own
@@ -576,8 +608,8 @@ the paths of the files, in one SQLite file that is not encrypted, and a full-tex
 keep the files. Secrets are replaced before they are stored (see *Syncing*), by pattern matching that
 misses what its rules do not know: it is not a security boundary. `karazhan purge` removes text from the
 tower and from its file, not from the copies made earlier. Karazhan never writes to, moves or deletes a
-file in a source, and it makes no network call unless you run `karazhan eval pull` or switch a remote source
-or a model download on.
+file in a source, and it makes no network call unless you run `karazhan eval pull` or `karazhan model pull`,
+or switch a remote source on.
 [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) has the threat model, with what
 redaction misses and what a purge does not reach.
 
@@ -625,7 +657,7 @@ release may break a public item, with a release-notes entry. Machine-readable ou
 | [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md) | What is planned, phase by phase, with the owner's decisions |
 | [`RELEASE_NOTES.md`](https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md) | What changed in each release |
 | [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | The threat model, how to report a vulnerability, and the supported versions |
-| [`THIRD_PARTY_NOTICES.md`](https://github.com/Deluha/karazhan/blob/main/THIRD_PARTY_NOTICES.md) | What the repository holds that others wrote, and its licences |
+| [`THIRD_PARTY_NOTICES.md`](https://github.com/Deluha/karazhan/blob/main/THIRD_PARTY_NOTICES.md) | What the repository holds or a command downloads that others wrote, and its licences |
 | [`CODE_OF_CONDUCT.md`](https://github.com/Deluha/karazhan/blob/main/CODE_OF_CONDUCT.md) | How we treat each other |
 
 ## License

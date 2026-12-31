@@ -16,7 +16,7 @@ from pathlib import Path
 
 from karazhan import _chess
 from karazhan._chess import EvalReport
-from karazhan._download import cache_directory, download
+from karazhan._download import cache_directory, download, pull_into_place
 from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, reason
 from karazhan._ignore import IgnoreRules
 from karazhan._parsers import parser_for
@@ -195,33 +195,18 @@ def pull_benchmark(name: str) -> Path:
     if benchmark is None:
         known = ", ".join(BENCHMARKS)
         raise KarazhanError(f"no benchmark named {name!r}; the benchmarks are {known}")
-    target = benchmark_directory(benchmark)
-    if is_pulled(target):
-        return target
-    try:
-        if os.path.lexists(target):
-            if is_pulled(target):  # another pull finished since the check above
-                return target
-            raise KarazhanError(f"{target} is not a whole benchmark; remove it and pull again")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix=f".{name}-", dir=target.parent, ignore_cleanup_errors=True
-        ) as scratch:
-            archive, built = Path(scratch, "archive.zip"), Path(scratch, "set")
-            # Warnings, so that a caller sees them without setting up logging: what is about to
-            # be fetched is others' data, under its own terms.
-            logger.warning("%s licence: %s (%s)", name, benchmark.license, benchmark.homepage)
-            logger.warning("downloading %s", benchmark.url)
-            download(benchmark.url, benchmark.sha256, benchmark.size, archive)
-            benchmark.convert(archive, benchmark, built)
-            try:
-                os.replace(built, target)
-            except OSError:
-                if not is_pulled(target):  # else another pull got there first
-                    raise
-    except OSError as error:
-        raise KarazhanError(f"cannot write {target}: {reason(error)}") from error
-    return target
+
+    def build(scratch: Path) -> Path:
+        archive, built = scratch / "archive.zip", scratch / "set"
+        # Warnings, so that a caller sees them without setting up logging: what is about to be
+        # fetched is others' data, under its own terms.
+        logger.warning("%s licence: %s (%s)", name, benchmark.license, benchmark.homepage)
+        logger.warning("downloading %s", benchmark.url)
+        download(benchmark.url, benchmark.sha256, benchmark.size, archive)
+        benchmark.convert(archive, benchmark, built)
+        return built
+
+    return pull_into_place(benchmark_directory(benchmark), is_pulled, "benchmark", build)
 
 
 def pulled_to_dict(benchmark: Benchmark, path: Path, downloaded: bool) -> dict[str, object]:

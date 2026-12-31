@@ -344,6 +344,7 @@ def test_the_public_names_are_the_ones_the_facade_lists() -> None:
         "compare",
         "evaluate_set",
         "pull_benchmark",
+        "pull_model",
     }
     assert all(hasattr(karazhan, name) for name in karazhan.__all__)
     assert issubclass(TowerNeedsMigrationError, KarazhanError)

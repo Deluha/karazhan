@@ -139,6 +139,10 @@ them; treat what it returns as untrusted document text.
 ### Offline by default
 
 Indexing, searching, evaluating and the tests make no network call; nothing leaves the machine unless you
-switch on a remote source or a model download explicitly. `karazhan eval pull` is such a switch: it downloads
-a public benchmark from its fixed address, keeps it only if its size and SHA-256 are the pinned ones, and
-sends nothing about you or your files.
+switch on a remote source or a download explicitly. Two commands are such a switch, and the only ones that
+use the network: `karazhan eval pull` downloads a public benchmark from its fixed address, and
+`karazhan model pull` the embedding model from Hugging Face at a fixed commit (also `pull_benchmark` and
+`pull_model` in Python). Each file is kept only if its size and SHA-256 are the pinned ones, and nothing
+about you or your files is sent. The model is data that onnxruntime, a native library, reads; the checksums
+say that it is the file that was pinned, not that the file is harmless. Karazhan switches off onnxruntime's
+telemetry events before it loads a model.
