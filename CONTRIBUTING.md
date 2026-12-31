@@ -44,7 +44,9 @@ chunker and what is embedded, not the real model.
 Update the baseline only after a change to the set, a significant gain, or a drop the maintainer has signed
 off: run `python tools/check_retrieval.py --update` and commit the new file. After a drop that is not
 significant, leave it, so that losses add up against it. On the same set `--update` refuses to write a lower
-nDCG or recall at 10; `--accept-drop` overrides that, for a drop that is signed off.
+nDCG or recall at 10; `--accept-drop MODE` overrides that for one mode, whose drop is signed off, and is
+given once for each such mode. A baseline that is kept does not stop the others from being written, and the
+command then exits 1.
 
 Tests run offline: from start-up, `tests/conftest.py` makes any host name lookup, and any connection or
 datagram to an address other than this machine, fail (its docstring names the one known gap). The hooks scan

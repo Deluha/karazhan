@@ -312,6 +312,25 @@ def test_a_changed_title_embeds_the_passages_again(
     assert tower.status().vectors == 2
 
 
+@pytest.mark.parametrize("after", ["<title>Install</title>", ""], ids=["to-its-heading", "removed"])
+def test_a_title_changed_after_a_rename_embeds_the_passages_again(
+    tower: Tower, docs: Path, spy: Spy, after: str
+) -> None:
+    page = "<html><head>{}</head><body><h1>Install</h1><p>run it</p></body></html>"
+    write_files(docs, {"x.html": page.format("<title>guide</title>")})
+    tower.sync()
+    [first] = spy.taken()
+    assert first.startswith("guide > Install\n")
+    (docs / "x.html").rename(docs / "guide.html")
+    tower.sync()
+    assert spy.taken() == []  # a rename costs nothing
+    write_files(docs, {"guide.html": page.format(after)})
+
+    tower.sync()
+
+    assert spy.taken() == [first.removeprefix("guide > ")]
+
+
 def test_a_reused_passage_row_never_keeps_the_old_vector(
     tower: Tower, docs: Path, spy: Spy
 ) -> None:
@@ -571,6 +590,28 @@ def test_an_evaluation_set_is_scored_without_embedding(
 
 
 # The pinned model, as the tiny one of the tests.
+
+
+def test_auto_says_nothing_where_there_is_no_folder_for_a_model(
+    tower: Tower, docs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_files(docs, {"a.txt": "text\n"})
+
+    def none() -> Path:
+        raise RuntimeError("no home")
+
+    for name in ("KARAZHAN_CACHE", "XDG_CACHE_HOME", "LOCALAPPDATA"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(Path, "home", none)
+
+    report = tower.sync()
+
+    assert (report.added, report.embedding) == (1, None)
+    with pytest.raises(KarazhanError, match="set KARAZHAN_CACHE"):
+        tower.sync(reembed=True)  # asked for, so it says why not
+    monkeypatch.setenv(EMBEDDING_MODEL_ENV, DEFAULT_MODEL)
+    with reopened(tower) as named, pytest.raises(KarazhanError, match="set KARAZHAN_CACHE"):
+        named.sync()
 
 
 def test_auto_embeds_with_the_default_model_once_it_is_pulled(
@@ -966,18 +1007,23 @@ def test_a_vector_search_ranks_by_cosine_and_cites_as_lexical_search_does(notes:
     )
 
 
+WORDS = [f"w{n}" for n in range(25)]
+
+
 @pytest.mark.parametrize(
-    ("words", "snippet"),
+    ("text", "snippet"),
     [
-        (24, " ".join(f"w{n}" for n in range(24))),
-        (25, " ".join(f"w{n}" for n in range(24)) + "..."),
+        ("\n".join(WORDS[:24]), " ".join(WORDS[:24])),
+        ("\n".join(WORDS), " ".join(WORDS[:24]) + "..."),
+        ("x" * 400, "x" * 400),
+        ("x" * 401, "x" * 400 + "..."),
     ],
-    ids=["whole", "cut"],
+    ids=["24-words", "25-words", "400-characters", "401-characters"],
 )
-def test_the_snippet_of_a_vector_search_is_the_first_24_words(
-    tower: Tower, docs: Path, spy: Spy, words: int, snippet: str
+def test_the_snippet_of_a_vector_search_is_24_words_and_400_characters_at_most(
+    tower: Tower, docs: Path, spy: Spy, text: str, snippet: str
 ) -> None:
-    write_files(docs, {"a.txt": "\n".join(f"w{n}" for n in range(words)) + "\n"})
+    write_files(docs, {"a.txt": text + "\n"})
     tower.sync()
 
     [found] = tower.search("w1", mode="vector")
@@ -1222,6 +1268,13 @@ def test_an_unknown_mode_of_search_is_a_value_error(tower: Tower, tmp_path: Path
         tower.evaluate(tmp_path / "golden.jsonl", mode="hybrid")
     with pytest.raises(ValueError, match=message):
         evaluate_set(tmp_path, mode="hybrid")
+
+
+def test_the_mode_of_an_evaluation_is_given_by_name(tower: Tower, tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match="positional argument"):
+        evaluate_set(tmp_path, "vector")  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="positional argument"):
+        tower.evaluate(tmp_path / "golden.jsonl", "vector")  # type: ignore[call-arg]
 
 
 # The core install has no numpy.

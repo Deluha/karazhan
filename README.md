@@ -398,12 +398,13 @@ counts. (In a vector search the score is another number; see below.)
 embedding model (see *The embedding model*) and finds the passages whose vectors are nearest to it, so a
 question can find a passage that shares no word with it. The model reads English. None of the rules about
 words above applies: a quote or a `*` is only text, and a query of nothing but white space finds nothing.
+Only the first 2048 tokens of a query are read, as of a passage.
 
 - Every passage that has a vector is compared (exact cosine, no approximate index), after the filters. So
   a vector search finds something whenever a passage passes them, however far it is from the question.
 - `score` is the cosine of the two vectors, at most 1 (give or take rounding); passages that score the same
-  come in the same order every time. The snippet is the first 24 words of the passage, with `...` when it
-  is cut.
+  come in the same order every time. The snippet is the first 24 words of the passage, at most 400
+  characters, with `...` when it is cut.
 - It needs the `embeddings` extra, the model and the vectors, and says what is missing in one line, exit 1:
   `vector search needs the embeddings extra; run "pip install 'karazhan[embeddings]'"`, `the model NAME is
   not here yet; run "karazhan model pull"`, `the tower has no vectors; run "karazhan model pull", then
@@ -556,8 +557,9 @@ does not count); a file of an unsupported type is not scored. A checkout of this
 
 **The mode.** `--mode lexical`, the default, scores keyword search; `--mode vector` scores search by meaning.
 In lexical mode a set is indexed without any embedding, whatever is configured. In vector mode its corpus is
-embedded with the configured model (`auto` meaning the default one, which must be pulled), which takes
-minutes for a public benchmark. With `--golden`, vector mode searches your tower as `search --mode vector`
+embedded with the model `KARAZHAN_EMBEDDING_MODEL` names, else the default one, which must be pulled; the
+`config.toml` of your tower does not count for a set. That takes minutes for a public benchmark. With
+`--golden`, vector mode searches your tower as `search --mode vector`
 does, and warns once of passages without a vector. To see what the model changes, score one mode and
 compare the other with it:
 
@@ -617,8 +619,8 @@ where no answer exists. With `--baseline` there is also `comparison`: `overall`,
 metric's `before`, `after`, `difference`, `low` and `high`. `eval pull --json` prints `schema_version`,
 `name`, `version`, `license`, `homepage`, `path` and `downloaded`.
 
-From Python, `Tower.evaluate(golden, mode="lexical")` and `evaluate_set(folder_or_name, mode="lexical")`
-return an `EvalReport` (with
+From Python, `Tower.evaluate(golden, *, mode="lexical")` and
+`evaluate_set(folder_or_name, *, mode="lexical")` return an `EvalReport` (with
 `overall` and `strata` of `Scores`, `questions` of `QuestionScore`, `no_answer`, `to_dict()` and
 `EvalReport.from_dict`), `compare(before, after)` returns an `EvalComparison` of `Difference`s, each with
 `worse` and `better`, and `pull_benchmark(name)` returns the folder of the set.

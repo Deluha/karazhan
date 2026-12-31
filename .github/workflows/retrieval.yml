@@ -12,8 +12,10 @@ on:
 
 permissions: {}
 
+# Another label put on the pull request starts a run too, which skips every job: it gets a group of its
+# own, so that it does not cancel the scores.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'real-model' && github.run_id || 'scores' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -26,7 +28,10 @@ env:
 jobs:
   scores:
     name: scores (${{ matrix.set }})
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'real-model')
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'real-model') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'real-model'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -63,7 +68,10 @@ jobs:
   # The figures of the design envelope that need the model, on its reference hardware.
   speed:
     name: indexing throughput and one-shot search
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'real-model')
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'real-model') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'real-model'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

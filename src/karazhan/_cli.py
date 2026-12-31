@@ -889,7 +889,7 @@ def evaluation(
             report = tower.evaluate(golden, mode=mode)
     else:
         with _progress_line(not as_json):
-            report = evaluate_set(str(set_where), mode)
+            report = evaluate_set(str(set_where), mode=mode)
     document = report.to_dict()
     comparison = None
     if earlier is not None:

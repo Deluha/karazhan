@@ -11,7 +11,8 @@ the rule that decides what is significant.
    `--set scifact` and `--set nfcorpus`, one file per set (`karazhan eval pull NAME` fetches each once; it
    needs the network). A change that touches what a vector is made of (chunking, the embedded text, the
    model) also scores `--mode vector` with the real model (`karazhan model pull`): the offline gate's hashing
-   embedder says nothing of its quality. The label `real-model` has CI do it on the pull request.
+   embedder says nothing of its quality. The label `real-model` has CI score the changed code
+   only, vector against lexical: it does not replace the scores before and after.
 2. **State the hypothesis.** Which stratum should move, and why. Try variants outside the repository; keep one.
 3. **Score after.** The same commands with `--baseline <scratch>/before-<set>.json`. A difference counts
    only when its interval leaves out zero. One passage can satisfy several answers, so nDCG can reach 1.0

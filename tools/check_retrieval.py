@@ -1,4 +1,5 @@
-"""Chess Event's regression gate: ``python tools/check_retrieval.py [--update [--accept-drop]]``.
+"""Chess Event's regression gate:
+``python tools/check_retrieval.py [--update [--accept-drop MODE]...]``.
 
 Scores the bundled set (``tests/evaluation``) and compares each mode of search with its committed
 baseline. A mode fails when its overall nDCG at 10 or recall at 10 is significantly worse
@@ -6,8 +7,8 @@ baseline. A mode fails when its overall nDCG at 10 or recall at 10 is significan
 set or mode. A stratum's scores are shown, not gated. The vector mode is scored with the hashing
 embedder, which needs no download: it guards the plumbing, the chunker and what is embedded, not
 the real model. ``--update`` writes the current scores as the
-baselines, but not over a higher score of the same set unless ``--accept-drop`` is given
-(``CONTRIBUTING.md`` says when a baseline moves).
+baselines, but not over a higher score of the same set unless ``--accept-drop`` names the mode; a
+baseline that is kept leaves the others written (``CONTRIBUTING.md`` says when a baseline moves).
 Prints a table and one line per problem for each mode, and exits 1 when there is a problem. The
 advice of a mode that passes goes to standard error, which ``tools/verify.py`` shows.
 """
@@ -34,7 +35,7 @@ MODES: dict[str, Callable[[Path], EvalReport]] = {
 }
 GATED = ("ndcg_at_10", "recall_at_10")
 UPDATE = "python tools/check_retrieval.py --update"
-ACCEPT_DROP = f"{UPDATE} --accept-drop"
+ACCEPT_DROP = f"{UPDATE} --accept-drop"  # the mode whose drop is accepted follows
 
 
 def baseline_path(root: Path, mode: str) -> Path:
@@ -73,7 +74,8 @@ def verdict(mode: str, comparison: EvalComparison, lower: Sequence[str]) -> tupl
         f"retrieval: {mode} {metric} is significantly worse than its baseline:"
         f" {found.before:.4f} to {found.after:.4f} (difference {found.difference:+.4f},"
         f" 95 % interval {found.low:+.4f} to {found.high:+.4f}); a significant drop needs the"
-        f' owner\'s sign-off (ROADMAP.md, "Measured retrieval"), and with it run "{ACCEPT_DROP}"\n'
+        f' owner\'s sign-off (ROADMAP.md, "Measured retrieval"), and with it run'
+        f' "{ACCEPT_DROP} {mode}"\n'
         for metric, found in comparison.overall.items()
         if metric in GATED and found.worse
     ]
@@ -86,7 +88,7 @@ def verdict(mode: str, comparison: EvalComparison, lower: Sequence[str]) -> tupl
     if lower:
         advice = (
             f', but {" and ".join(lower)} is lower, so "{UPDATE}" will refuse;'
-            f' "{ACCEPT_DROP}" needs the maintainer\'s sign-off'
+            f' "{ACCEPT_DROP} {mode}" needs the maintainer\'s sign-off'
         )
     return True, (
         f"retrieval: {mode} {' and '.join(better)} significantly better than the baseline{advice}\n"
@@ -134,7 +136,7 @@ def check_mode(mode: str, root: Path, update: bool, accept_drop: bool) -> bool:
         sys.stdout.write(
             f"retrieval: {mode}: baseline not written, as {' and '.join(lower)} would go down;"
             " it stays, so that small losses add up (CONTRIBUTING.md); with the maintainer's"
-            f' sign-off run "{ACCEPT_DROP}"\n'
+            f' sign-off run "{ACCEPT_DROP} {mode}"\n'
         )
         return False
     write_baseline(path, report)
@@ -147,13 +149,17 @@ def main(arguments: Sequence[str] = (), root: Path = ROOT) -> int:
     parser.add_argument("--update", action="store_true", help="write the scores as the baselines")
     parser.add_argument(
         "--accept-drop",
-        action="store_true",
-        help="with --update, write them even when a score went down: a drop that is signed off",
+        action="append",
+        choices=list(MODES),
+        default=[],
+        metavar="MODE",
+        help="with --update, write MODE's even when a score went down: a drop that is signed off;"
+        " give it once for each mode",
     )
     options = parser.parse_args(arguments)
     if options.accept_drop and not options.update:
         parser.error("--accept-drop goes with --update")
-    passed = [check_mode(mode, root, options.update, options.accept_drop) for mode in MODES]
+    passed = [check_mode(mode, root, options.update, mode in options.accept_drop) for mode in MODES]
     return 0 if all(passed) else 1
 
 

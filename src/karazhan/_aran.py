@@ -34,6 +34,7 @@ TEMPLATE_VERSION = 1  # of ``passage_text``: it goes into the fingerprint beside
 BATCH_SIZE = 32  # passages embedded and written in one transaction
 PROBE = "karazhan"  # embedded to see that a model runs, before the vectors it replaces are deleted
 SNIPPET_WORDS = 24  # of a passage that a vector search shows, as lexical search shows 24 tokens
+SNIPPET_CHARACTERS = 400  # at most: minified or unspaced text has few words and no end
 EVERY_PASSAGE = _moroes.Filters()  # filters that narrow nothing
 
 NOTHING_EMBEDS = (
@@ -91,10 +92,12 @@ def retitled(old: tuple[str, str], new: tuple[str, str], heading_path: Sequence[
     document went from the title and path ``old`` to ``new``.
 
     A title that stays the same never is: a file renamed to another name than its title's would
-    else be told apart from the file that was named after it.
+    else be told apart from the file that was named after it. A title that changes under one path
+    always is: the vector may have been made under an earlier path, so the current one cannot tell
+    what title it holds.
     """
-    return old[0] != new[0] and embedded_title(*old, heading_path) != embedded_title(
-        *new, heading_path
+    return old[0] != new[0] and (
+        old[1] == new[1] or embedded_title(*old, heading_path) != embedded_title(*new, heading_path)
     )
 
 
@@ -109,7 +112,11 @@ def embedder_for(model: str, *, required: bool = False) -> Embedder | None:
             raise KarazhanError(NOTHING_EMBEDS)
         return None
     name = DEFAULT_MODEL if model == AUTO else model
-    if why := unavailable(name):
+    try:
+        why = unavailable(name)
+    except KarazhanError as error:  # no folder for a cache, so no model can be pulled
+        why = str(error)
+    if why:
         if required or model != AUTO:
             raise KarazhanError(why)
         return None
@@ -222,8 +229,8 @@ def embed(
 def _snippet(text: str) -> str:
     """The first words of a passage: a vector search has no words of a match to show."""
     words = text.split()
-    cut = "..." if len(words) > SNIPPET_WORDS else ""
-    return " ".join(words[:SNIPPET_WORDS]) + cut
+    shown = " ".join(words[:SNIPPET_WORDS])[:SNIPPET_CHARACTERS]
+    return shown + ("..." if len(shown) < len(" ".join(words)) else "")
 
 
 @dataclass(frozen=True)

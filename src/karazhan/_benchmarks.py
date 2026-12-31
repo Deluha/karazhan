@@ -306,12 +306,13 @@ def _require_complete(report: SyncReport, corpus: Path) -> None:
     )
 
 
-def evaluate_set(where: PathLike, mode: str = _chess.LexicalRetriever.mode) -> EvalReport:
+def evaluate_set(where: PathLike, *, mode: str = _chess.LexicalRetriever.mode) -> EvalReport:
     """Score search on a self-contained evaluation set.
 
     ``mode`` is the way of searching, as for ``Tower.search``. A lexical evaluation embeds nothing.
-    A vector one embeds the corpus and the questions with the configured embedding model (``auto``
-    meaning the default), which takes minutes for a public benchmark.
+    A vector one embeds the corpus and the questions with the model ``KARAZHAN_EMBEDDING_MODEL``
+    names, else the default one, which must be pulled; the ``config.toml`` of no tower counts. It
+    takes minutes for a public benchmark.
 
     ``where`` is a folder that holds ``set.json``, ``questions.jsonl`` and ``corpus/``, or the name
     of a pulled benchmark. The corpus is indexed into a tower of its own in a temporary folder,

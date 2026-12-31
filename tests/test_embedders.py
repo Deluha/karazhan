@@ -4,9 +4,11 @@ import importlib.util
 import json
 import logging
 import math
+import os
 import struct
 import subprocess
 import sys
+import types
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,7 @@ from karazhan._embedders import (
     model_directory,
     unavailable,
 )
+from tests._git import write_files
 from tests._models import WIDTH, fake_model, model_files, put_model, row, tokenizer_document
 from tests._sets import serving
 
@@ -324,7 +327,16 @@ def test_a_document_over_the_input_limit_is_embedded_from_its_start_and_flagged(
     assert found.vectors[0] == found.vectors[1]
 
 
-def test_the_session_runs_on_the_cpu_at_full_precision_without_telemetry(
+def test_a_query_is_read_no_further_than_a_passage(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = model_files()
+    put_model(fake_model(monkeypatch, files, max_tokens=4), files)
+    embedder = OnnxEmbedder(DEFAULT_MODEL)
+
+    assert embedder.embed_query("abc") == embedder.embed_query("ab")
+    assert embedder.embed_query("ab") != embedder.embed_query("a")
+
+
+def test_the_session_runs_on_the_cpu_at_full_precision_with_its_events_off(
     pulled: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[str] = []
@@ -361,14 +373,70 @@ def test_without_the_extra_the_message_says_how_to_get_it(
         OnnxEmbedder(DEFAULT_MODEL).embed_query("otter")
 
 
-def test_an_extra_that_is_installed_but_cannot_be_imported_is_a_karazhan_error(
-    pulled: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "module", [None, types.ModuleType("onnxruntime")], ids=["cannot-be-imported", "empty"]
+)
+def test_an_extra_that_is_installed_but_broken_is_not_blamed_on_the_model(
+    module: types.ModuleType | None, pulled: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: True)
-    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    monkeypatch.setitem(sys.modules, "onnxruntime", module)
 
-    with pytest.raises(KarazhanError, match=r"cannot load the embeddings extra: .*onnxruntime"):
+    with pytest.raises(
+        KarazhanError, match=r"cannot load the embeddings extra: .*onnxruntime"
+    ) as e:
         OnnxEmbedder(DEFAULT_MODEL).embed_query("otter")
+
+    assert "model pull" not in str(e.value)
+
+
+# Says what the variable is when it is imported, and offers nothing else.
+STAND_IN = 'import os\n\nprint(os.environ.get("ORT_DISABLE_TELEMETRY"))\n'
+# Loads the default model, with the stand-in for onnxruntime or not at all.
+LOAD_WITH_THE_STAND_IN = """\
+import importlib.util, sys
+from pathlib import Path
+
+if Path(importlib.util.find_spec("onnxruntime").origin).resolve() != Path(sys.argv[1]).resolve():
+    sys.exit("the real onnxruntime must not be imported here")
+
+from karazhan import KarazhanError
+from karazhan._embedders import DEFAULT_MODEL, OnnxEmbedder
+
+try:
+    OnnxEmbedder(DEFAULT_MODEL).embed_query("otter")
+except KarazhanError as error:
+    print(error)
+"""
+
+
+@pytest.mark.parametrize("inherited", [None, "0"], ids=["unset", "set-to-0"])
+def test_onnxruntime_is_imported_with_its_telemetry_switched_off(
+    inherited: str | None, tmp_path: Path
+) -> None:
+    """onnxruntime starts its telemetry as it is imported, before any call can stop it.
+
+    A stand-in records what the import would see. The real one must never be run without the
+    variable: it opens network connections, which the tests' guard cannot see.
+    """
+    write_files(tmp_path, {"stand_in/onnxruntime.py": STAND_IN})
+    stand_in = tmp_path / "stand_in" / "onnxruntime.py"
+    model = MODELS[DEFAULT_MODEL]
+    put_model(model, {file.path: b"" for file in model.files})
+    environment = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+    environment["PYTHONPATH"] = str(stand_in.parent)
+    if inherited is not None:
+        environment["ORT_DISABLE_TELEMETRY"] = inherited
+
+    done = subprocess.run(  # noqa: S603 - this interpreter, running the lines above
+        [sys.executable, "-c", LOAD_WITH_THE_STAND_IN, str(stand_in)],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=environment,
+    )
+
+    assert done.stdout.splitlines()[0] == "1"
 
 
 def test_a_model_that_is_not_pulled_names_the_pull() -> None:

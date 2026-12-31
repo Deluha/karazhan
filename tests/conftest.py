@@ -6,6 +6,10 @@ name, connecting to or sending a datagram to an address other than this machine 
 ``NetworkBlockedError``. Loopback and Unix sockets stay allowed: asyncio needs them for its own
 plumbing on some platforms.
 
+The patches see Python's ``socket`` module only, not what native code opens. onnxruntime, which the
+tests of the embedder load, would report by its telemetry: ``ORT_DISABLE_TELEMETRY`` switches that
+off, set before any test module imports it, and child processes inherit it.
+
 Known gaps: on Windows, asyncio's proactor event loop connects through ``_overlapped`` and bypasses
 ``socket.connect``; a module that bound a socket function to its own name before start-up (``from
 socket import getaddrinfo``) keeps the real one. The lint ban on network modules in the package is
@@ -152,6 +156,7 @@ def _no_pulled_model(
 
 def pytest_configure(config: pytest.Config) -> None:
     _install_guard(_guard)
+    _guard.setenv("ORT_DISABLE_TELEMETRY", "1")
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

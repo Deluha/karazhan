@@ -151,5 +151,7 @@ use the network: `karazhan eval pull` downloads a public benchmark from its fixe
 `karazhan model pull` the embedding model from Hugging Face at a fixed commit: IBM's model in the ONNX
 conversion that Hugging Face publishes (also `pull_benchmark` and `pull_model` in Python). Each file is kept only if its size and SHA-256 are the pinned ones, and nothing
 about you or your files is sent. The model is data that onnxruntime, a native library, reads; the checksums
-say that it is the file that was pinned, not that the file is harmless. Karazhan switches off onnxruntime's
-telemetry events before it loads a model.
+say that it is the file that was pinned, not that the file is harmless. onnxruntime has telemetry that
+starts as it is imported, unless `ORT_DISABLE_TELEMETRY=1` is set by then: Karazhan sets that variable in its
+process (child processes inherit it) before it imports onnxruntime. A Python program that imports
+onnxruntime itself before Karazhan does must set the variable before that import.

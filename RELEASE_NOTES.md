@@ -20,7 +20,7 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - Vector search: `karazhan search --mode lexical|vector` and `Tower.search(..., mode=)`, by default
   `lexical`. `vector` finds the passages nearest the query in meaning, by exact cosine over the stored
   vectors, with the same filters and citations; its `score` is the cosine and its `snippet` the first 24
-  words of the passage. It says in one line what is missing (the extra, the model, the vectors, or
+  words of the passage, at most 400 characters. It says in one line what is missing (the extra, the model, the vectors, or
   `sync --reembed` for vectors of another model or setting), and warns of passages without a vector. A
   `Tower` keeps the model and the vectors in memory and loads them again after a change. Keyword search
   needs neither numpy nor the model.

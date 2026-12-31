@@ -328,18 +328,23 @@ class OnnxEmbedder:
         """The session and the tokenizer of the pulled model."""
         if why := unavailable(self.name):
             raise KarazhanError(why)
+        # onnxruntime reads this as it is imported, and otherwise starts its telemetry then: a
+        # device ID on disk and, later, uploads. The call below does not stop that, and is kept for
+        # the Windows builds. Not setdefault: an inherited "0" must not win.
+        os.environ["ORT_DISABLE_TELEMETRY"] = "1"
         try:
             import numpy  # noqa: F401 - a broken install must fail here, with a message
             import onnxruntime
-        except ImportError as error:
-            raise KarazhanError(f"cannot load the embeddings extra: {error}") from error
-        directory = model_directory(self._model)
-        try:
-            tokenizer = ByteLevelBPE(json.loads((directory / TOKENIZER_FILE).read_bytes()))
+
             onnxruntime.disable_telemetry_events()
             options = onnxruntime.SessionOptions()
             # The int8 weights overflow on x86 processors without VNNI otherwise.
             options.add_session_config_entry("session.x64quantprecision", "1")
+        except (ImportError, AttributeError) as error:  # a broken install, not a damaged model
+            raise KarazhanError(f"cannot load the embeddings extra: {error}") from error
+        directory = model_directory(self._model)
+        try:
+            tokenizer = ByteLevelBPE(json.loads((directory / TOKENIZER_FILE).read_bytes()))
             session = onnxruntime.InferenceSession(
                 str(directory / GRAPH_FILE),
                 sess_options=options,
