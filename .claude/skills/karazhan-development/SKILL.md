@@ -20,6 +20,7 @@ file it names, and follow it. Scope, codenames, phases and the owner's decisions
 | Changing what a tower stores: a migration, a table, a column, an index, the meta rows | [workflows/schema-changes.md](workflows/schema-changes.md) |
 | Adding or changing a source kind: the protocol, the registry, scanning | [workflows/adding-a-source.md](workflows/adding-a-source.md) |
 | Adding or changing a parser or the chunker: the protocol, the registry, versions and staleness | [workflows/adding-a-parser.md](workflows/adding-a-parser.md) |
+| Changing what a search returns or its order: query building, ranking, weights, tokenizer, chunking; the golden questions and the baseline | [workflows/retrieval-changes.md](workflows/retrieval-changes.md) |
 
 Each later phase adds one workflow file and one row here. Before a guidance change merges, run the prompts
 of [evals/evals.json](evals/evals.json) by hand, as `workflows/changing-guidance.md` describes.

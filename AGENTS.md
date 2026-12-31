@@ -36,7 +36,8 @@ area's docs → simplicity audit, and the `reviewer` agent on every non-trivial 
    permanent docs and the guidance machinery.
 5. Moroes is the only writer: every SQLite statement lives in the store module, and a schema change is a
    new numbered migration.
-6. A retrieval change carries its Chess Event scores before and after (binding from Phase 7).
+6. A retrieval change carries its Chess Event scores before and after, held-out sets
+   included.
 7. Docs move with the code.
 8. Entry points hold only their flow: a command parses, calls the engine and renders; logic lives in
    private `_*.py` engine modules behind the package facade.

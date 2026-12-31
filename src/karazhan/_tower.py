@@ -12,10 +12,12 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from karazhan import _attumen, _curator, _moroes, _sources
+from karazhan import _attumen, _chess, _curator, _moroes, _sources
 from karazhan._attumen import SearchResult
+from karazhan._chess import EvalReport
 from karazhan._curator import SourceSync
 from karazhan._errors import (
+    JSON_SCHEMA_VERSION,
     ConfigError,
     KarazhanError,
     TowerExistsError,
@@ -28,6 +30,9 @@ from karazhan._errors import (
 logger = logging.getLogger(__name__)
 
 PathLike = str | os.PathLike[str]
+
+# How an answer's document that is not in the user's tower is reported, and the remedy.
+_NOT_IN_TOWER = 'which the tower does not have; check the path, or run "karazhan sync"'
 
 DIRECTORY_NAME = ".karazhan"
 BACKUPS_NAME = "backups"
@@ -255,9 +260,6 @@ def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
             else from_file.max_file_size or DEFAULT_MAX_FILE_SIZE
         ),
     )
-
-
-JSON_SCHEMA_VERSION = 1  # of the --json documents and the to_dict() of every result
 
 
 @dataclass(frozen=True)
@@ -983,9 +985,11 @@ class Tower:
         """The passages that best answer ``query``, best first, at most ``limit`` (at least 1).
 
         Passages that hold every word come first; when there are fewer than ``limit`` and the
-        query has two words or more, passages that hold some of them fill the rest, leaving out a
-        word found in more than half of all the passages unless every word is. Text between a pair
-        of ``"`` is a phrase, and a word that ends in ``*`` is a prefix; nothing else in the query
+        query has two words or more, passages that hold some of them fill the rest. That second
+        step leaves out English stop words (``the``, ``how``), unless the query holds nothing
+        else, and then a word found in more than half of all the passages, unless every word left
+        is. Text between a pair of ``"`` is a phrase, and a word that ends in ``*`` is a prefix;
+        neither a phrase of several words nor a prefix is a stop word. Nothing else in the query
         is syntax, and a query with no letter or digit finds nothing. Each filter is a string or a
         sequence of them: ``sources`` are source names, ``paths`` are globs (``fnmatch``,
         case-sensitive) on the document's path in its source, ``types`` are parser names such as
@@ -1009,6 +1013,52 @@ class Tower:
                 sources=_values(sources),
                 paths=_values(paths),
                 types=_values(types),
+            )
+
+    def evaluate(self, golden: PathLike) -> EvalReport:
+        """Score this tower's lexical search against the questions of the golden file ``golden``.
+
+        The file is JSON Lines (see ``README.md``); its name and checksum go into the report. An
+        answer that names a document the tower does not have is a ``KarazhanError``, as a mistyped
+        path must not read as a bad score. It reads the tower as of one moment, so a sync that
+        runs meanwhile does not show in the report, and writes nothing. In a rollback journal
+        (``journal_mode = "delete"``) it holds off writers until it ends, so a sync meanwhile can
+        fail as busy.
+        """
+        path = Path(golden)
+        loaded = _chess.load_golden(path)
+        return self._evaluate(
+            loaded.questions,
+            name=path.name,
+            version=None,
+            digest=loaded.digest,
+            absent=_NOT_IN_TOWER,
+        )
+
+    def _evaluate(
+        self,
+        questions: Sequence[_chess.Question],
+        *,
+        name: str,
+        version: str | None,
+        digest: str,
+        absent: str,
+    ) -> EvalReport:
+        """Score the questions of a set of that name, version and digest against this tower.
+
+        ``absent`` is for an answer whose document is missing (``_chess.require_documents``).
+        """
+        # One snapshot: the documents checked and the fingerprint are those the questions see.
+        with self._working("evaluate") as connection, _moroes.snapshot(connection):
+            _chess.require_documents(questions, _moroes.document_paths(connection), absent)
+            retriever = _chess.LexicalRetriever(connection)
+            return EvalReport(
+                mode=retriever.mode,
+                set_name=name,
+                set_version=version,
+                set_digest=digest,
+                fingerprint=_moroes.read_fingerprint(connection, self._layout),
+                questions=_chess.score(retriever, questions),
             )
 
     def sync(self, names: Sequence[str] | None = None, *, dry_run: bool = False) -> SyncReport:

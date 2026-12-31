@@ -31,7 +31,17 @@ It runs every gate with the development environment and prints one pass/fail tab
 | guidance | `tools/check_guidance_integrity.py`: the agent guidance's links, budget and routing |
 | docs-sync | `tools/check_docs_sync.py`: a change under `src/karazhan/` moves `README.md` |
 | types | `mypy` in strict mode, for Linux, Windows and macOS |
+| retrieval | `tools/check_retrieval.py`: search on the bundled evaluation set is not significantly worse than its baseline |
 | tests | `pytest` with branch coverage of at least 90 % |
+
+The `retrieval` gate fails when the overall nDCG at 10 or recall at 10 on `tests/evaluation/` is significantly
+worse than the committed `baseline-lexical.json` (a bootstrap interval, not a raw difference), or when that
+baseline was made from another set or mode.
+
+Update the baseline only after a change to the set, a significant gain, or a drop the maintainer has signed
+off: run `python tools/check_retrieval.py --update` and commit the new file. After a drop that is not
+significant, leave it, so that losses add up against it. On the same set `--update` refuses to write a lower
+nDCG or recall at 10; `--accept-drop` overrides that, for a drop that is signed off.
 
 Tests run offline: from start-up, `tests/conftest.py` makes any host name lookup, and any connection or
 datagram to an address other than this machine, fail (its docstring names the one known gap). The hooks scan

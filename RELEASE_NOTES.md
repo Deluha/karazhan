@@ -17,6 +17,15 @@ while the version is 0.x, a minor release may break a public item, and the entry
   `tools/verify.py`; pre-commit hooks with a secret scan; CI on every supported platform and Python version;
   a release pipeline that publishes to PyPI by trusted publishing with attestations.
 - `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and `SECURITY.md`.
+- Chess Event, evaluation: `karazhan eval --golden FILE` scores a tower's search against your own golden
+  questions, `karazhan eval --set SET` a self-contained set in a tower of its own, with recall at 5 and 10,
+  MRR and nDCG at 10, per stratum and overall; `--baseline REPORT` compares with an earlier `--json` report
+  and says, by a bootstrap interval, whether a difference is significant. `karazhan eval pull scifact` (or
+  `nfcorpus`) downloads a public benchmark, pinned by checksum, into `KARAZHAN_CACHE` or the platform's
+  cache folder; it is the one command that uses the network. Python: `Tower.evaluate`, `evaluate_set`,
+  `compare`, `pull_benchmark`, `EvalReport`, `EvalComparison`, `Difference`, `QuestionScore` and `Scores`.
+- The regression gate: `tools/verify.py` scores the bundled evaluation set and fails when nDCG at 10 or
+  recall at 10 drops significantly below the committed baseline.
 - Guidance for coding agents: `AGENTS.md`, the contract every agent follows, imported by `CLAUDE.md`; for
   Claude Code, a development skill that routes each task to its detail, four agents (implementer, reader,
   reviewer, scribe), hooks that set up cloud sessions and check each edit, path rules, a workflow for
@@ -113,7 +122,7 @@ while the version is 0.x, a minor release may break a public item, and the entry
   tower made by an earlier build, after a backup.
 - Attumen, lexical search, first step. Schema 4 (`0004_search_index.sql`): an FTS5 index over the
   passages (their text, heading path, document title and file path; tokenizer `porter unicode61
-  remove_diacritics 2`, provisional), filled from the passages already stored and kept in step by
+  remove_diacritics 2`), filled from the passages already stored and kept in step by
   triggers, so `sync` and `purge` update it in the same transaction; `karazhan migrate` upgrades a tower
   made by an earlier build, after a backup. The index holds the redacted text. `meta.fingerprint` records
   the `tokenizer` once a sync has run; `status` shows it, and no document becomes stale through it.
@@ -128,9 +137,10 @@ while the version is 0.x, a minor release may break a public item, and the entry
   uses at most 32 words in all, counting every word
   of a phrase and every word of a term as the index reads it (a term past the limit is cut after its last
   word within it, and a prefix loses its `*`). Passages with every word come first; when there are fewer
-  than the limit and the query has two words or more, passages with any word fill the rest, leaving out a
-  word found in more than half of all the passages unless every word is.
-  Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1, provisional); the
+  than the limit and the query has two words or more, passages with any word fill the rest, leaving out
+  English stop words (unless the query holds nothing else; a phrase of several words and a prefix are never
+  one) and then a word found in more than half of all the passages unless every word left is.
+  Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1); the
   order is the contract and `score`, the negated BM25, compares only within one query. Each result
   carries its citation (`SOURCE/PATH:START-END`, or `SOURCE/PATH:N` for one line), title, heading path,
   line range, text, snippet, the document's content hash and sync time, and the source's revision and

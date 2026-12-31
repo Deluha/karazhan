@@ -36,9 +36,11 @@ import pytest
 from click.testing import CliRunner
 
 from karazhan import _sources
+from karazhan._benchmarks import BENCHMARKS, benchmark_directory
 from karazhan._cli import main
 from karazhan._sources import DirectorySource
 from tests._git import commit, git, write_files
+from tests._sets import answer, question, write_golden, write_set
 from tests.test_cli import COMMANDS, SOURCE_COMMANDS
 
 # The git subcommands a source may be asked, and the one option that keeps ``git status`` from
@@ -62,8 +64,9 @@ class World(NamedTuple):
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> World:
-    """Two sources and, apart from both, the tower's folder and a folder for the export."""
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    """Two sources and, apart from both, the tower's folder, a folder for the export, the golden
+    questions and a cache that holds a benchmark, so that nothing is downloaded."""
     notes, repo = tmp_path / "sources" / "notes", tmp_path / "sources" / "repo"
     out = tmp_path / "out"
     for folder in (notes / "empty", repo, out):
@@ -91,6 +94,9 @@ def world(tmp_path: Path) -> World:
     guide = repo / "docs" / "guide.md"
     times = guide.stat()
     os.utime(guide, ns=(times.st_atime_ns, times.st_mtime_ns + 5_000_000_000))
+    write_golden(out / "golden.jsonl", [question("one", "first note", answer("a.md"))])
+    monkeypatch.setenv("KARAZHAN_CACHE", str(tmp_path / "cache"))
+    write_set(benchmark_directory(BENCHMARKS["scifact"]))
     return World(tmp_path / "tower", notes, repo, out)
 
 
@@ -109,6 +115,9 @@ def steps(world: World) -> list[tuple[list[str], int]]:
             ["search", "second note", "--source", "notes", "--path", "sub/*", "--type", "markdown"],
             0,
         ),
+        (["eval", "--golden", str(world.out / "golden.jsonl")], 0),
+        (["eval", "--set", "scifact"], 0),
+        (["eval", "pull", "scifact"], 0),
         (["status"], 0),
         (["doctor"], 0),
         (["export", str(world.out / "copy.db")], 0),
@@ -128,11 +137,14 @@ def steps(world: World) -> list[tuple[list[str], int]]:
 
 
 def command_paths(group: click.Group, prefix: tuple[str, ...] = ()) -> set[tuple[str, ...]]:
-    """The name of every command under ``group``, a subcommand as its group's name and its own."""
+    """The name of every command under ``group``, a subcommand as its group's name and its own; a
+    group that runs by itself is a command too."""
     found: set[tuple[str, ...]] = set()
     for name, command in group.commands.items():
         if isinstance(command, click.Group):
             found |= command_paths(command, (*prefix, name))
+            if command.invoke_without_command:
+                found.add((*prefix, name))
         else:
             found.add((*prefix, name))
     return found
@@ -141,7 +153,10 @@ def command_paths(group: click.Group, prefix: tuple[str, ...] = ()) -> set[tuple
 def run_every_command(world: World, watch: Sequence[str] = ()) -> None:
     """Run the scenario; ``watch`` is the guard's live list of writes, which must stay empty."""
     for arguments, expected in steps(world):
-        result = CliRunner().invoke(main, [*arguments, "--tower", str(world.tower)])
+        # A set brings its own tower and a pull has none.
+        towerless = "--set" in arguments or arguments[:2] == ["eval", "pull"]
+        tower = [] if towerless else ["--tower", str(world.tower)]
+        result = CliRunner().invoke(main, [*arguments, *tower])
         assert not watch, f"{arguments} wrote to a source: {list(watch)}"
         assert result.exit_code == expected, (arguments, result.output, result.exception)
 
@@ -170,11 +185,14 @@ def changed(before: Snapshot, after: Snapshot) -> list[str]:
 
 
 def test_the_scenario_runs_every_command_of_the_command_line(world: World) -> None:
-    ran = {tuple(args[: 2 if args[0] == "source" else 1]) for args, _ in steps(world)}
+    ran = {
+        tuple(args[: 2 if args[0] == "source" or args[1:2] == ["pull"] else 1])
+        for args, _ in steps(world)
+    }
 
     assert ran == command_paths(main)  # a command added without a step here fails this
     known = {(name,) for name in COMMANDS} | {tuple(command) for command in SOURCE_COMMANDS}
-    assert known | {("sync",)} == ran
+    assert known | {("sync",), ("eval", "pull")} == ran
 
 
 def test_commands_leave_the_sources_as_they_were(world: World) -> None:

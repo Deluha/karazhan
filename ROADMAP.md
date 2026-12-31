@@ -115,6 +115,18 @@ Phase 6 on, not first at release.
 | Re-sync of an unchanged source | no document re-parsed, no passage re-embedded; a renamed file and an unchanged passage of an edited file are not re-embedded either |
 | Platforms | Linux, macOS and Windows, tested in CI from Phase 1 |
 
+### Delegation for Phases 7 to 11 (owner, 2026-12-31)
+
+- The owner delegated the sign-off of the remaining phases of v0.1 to the development sessions: each session
+  takes the option best supported by evidence and records it, dated and marked *decided under the delegation*,
+  under its phase. The scope rules and every decision already confirmed stand. The owner may revisit any of them.
+- A phase's pull request is merged by its session once `CI gate` passes and the review has nothing important
+  left; the next phase then starts in a new session, on the same working branch.
+- The golden questions are cross-checked by independent agents and marked as not yet reviewed by a person;
+  the owner reviews them before v0.1.0 is released.
+- The owner pushes the tags of both releases, `v0.1.0a1` (due since Phase 6.1) and `v0.1.0`, and checks the
+  trademark registers first (O1). The phases do not wait for the alpha.
+
 ### Status
 
 | Phase | Status | Pull request |
@@ -125,8 +137,8 @@ Phase 6 on, not first at release.
 | 4 — The Curator: ingestion | Merged | [#6](https://github.com/Deluha/karazhan/pull/6) |
 | 5 — Maiden of Virtue: hygiene | Merged | [#7](https://github.com/Deluha/karazhan/pull/7) |
 | 6 — Attumen: lexical search | Merged | [#8](https://github.com/Deluha/karazhan/pull/8) |
-| 6.1 — Corrections after the review | In review | [#9](https://github.com/Deluha/karazhan/pull/9) |
-| 7 — Chess Event: evaluation | Not started | |
+| 6.1 — Corrections after the review | Merged | [#9](https://github.com/Deluha/karazhan/pull/9) |
+| 7 — Chess Event: evaluation | In review | [#12](https://github.com/Deluha/karazhan/pull/12) |
 | 8 — Shade of Aran: embeddings and vector search | Not started | |
 | 9 — Medivh: the query engine | Not started | |
 | 10 — Netherspite: the MCP server | Not started | |
@@ -689,6 +701,53 @@ Sign-off: the corpus and its licence; the size of the golden set (*confirmed 202
 who writes it (questions drafted by a language model are reviewed by a person, and a subset shares no wording
 with its passage); the metrics and the values of k; the significance rule; the held-out public sets; the
 golden-file format.
+
+Decided under the delegation (2026-12-31):
+
+- Corpus: 253 documents (3,156 passages) of the documentation of pytest, Flask, Jinja, Click, attrs, Trio,
+  Starlette, structlog (MIT or BSD-3-Clause) and SQLite (public domain), and nine source modules of Click, in
+  Markdown, reStructuredText, HTML and Python, unchanged, under `tests/evaluation/corpus/`, each project with
+  its licence (SQLite needs none); in neither the wheel nor the sdist. The secret scan, the hooks, lint and
+  types leave that folder alone.
+- Golden set: 300 questions, 60 in each of five strata (`exact`, `question`, `paraphrase`, `spread`, `none`),
+  drafted by a language model, each verified by a second agent that looked for the answer on its own; a
+  paraphrase shares no stemmed content word with the passages that answer it, checked by a script that is not
+  in the repository, against its own list of function words. With the shipped `STOP_WORDS` instead, 20 of the
+  60 share a stem, mostly of function words.
+- Golden file: JSON Lines with `id`, `question`, `stratum` and `answers` (`path`, and optionally `source`,
+  `lines` and `grade`). An answer is a line range, not a passage, so it outlives a change of the chunker. A
+  set is a folder of `set.json`, `questions.jsonl` and `corpus/`, scored in a throwaway tower.
+- Metrics: recall at 5 and 10, mean reciprocal rank and nDCG at 10. An answer counts once, at the first passage
+  that overlaps it. A question with no answer in the corpus is left out of them; how many found nothing is
+  reported.
+- Significance: a 95 % percentile bootstrap interval of the mean paired difference, 10,000 resamples, fixed
+  seed. Worse means that the whole interval is below zero. The gate holds a mode's overall nDCG at 10 and
+  recall at 10; the strata are shown, not gated.
+- Held-out sets: SciFact and NFCorpus in the BEIR packaging, pinned by checksum, fetched only by
+  `karazhan eval pull`. Their scores are not comparable with published ones, which rank whole documents.
+- `karazhan eval --golden FILE` scores the user's own tower and `karazhan eval --set SET` a self-contained set;
+  `--baseline REPORT` compares with an earlier `--json` report. Python: `Tower.evaluate`, `evaluate_set`,
+  `pull_benchmark`, `compare` and their result classes. Downloads go to the user's cache folder,
+  `KARAZHAN_CACHE` when set.
+- No new dependency.
+- The lexical sweep (2026-12-31), nDCG at 10 as before → after and the interval of the difference. Every row
+  is compared with the Phase 6 default (0.619 / 0.686 / 0.306), before the stop words were adopted and before
+  Click's `parser.py` left the corpus:
+
+  | Change | Bundled | SciFact | NFCorpus | Decision |
+  |---|---|---|---|---|
+  | English stop words left out of the any-term step | 0.619 → 0.635 [+0.002, +0.031] | 0.686 → 0.687 [−0.003, +0.005] | 0.306 → 0.313 [+0.003, +0.011] | adopted |
+  | No stemmer (`unicode61`) | 0.597 [−0.040, −0.006] | 0.666 [−0.038, −0.002] | 0.286 [−0.030, −0.010] | worse |
+  | A term in over 20 % of the passages left out | 0.611 [−0.017, −0.000] | 0.684 [−0.010, +0.005] | 0.303 [−0.007, −0.000] | worse |
+  | Any term only, no all-terms step | 0.618 [−0.003, +0.000] | 0.688 [+0.000, +0.006] | 0.306 [−0.002, +0.001] | no difference |
+  | A column of split identifier parts | 0.619 [−0.002, +0.002] | 0.689 [−0.000, +0.008] | 0.306 [−0.001, +0.000] | no difference |
+  | `_` kept inside a token | 0.621 [−0.005, +0.010] | 0.686 [0, 0] | 0.306 [0, 0] | no difference |
+  | Every column weighted 1 | 0.622 [−0.001, +0.008] | 0.686 [−0.003, +0.005] | 0.311 [+0.001, +0.008] | no difference on the bundled set |
+
+  The tokenizer and the column weights (1, 2, 2, 1) of Phase 6 are therefore confirmed, with no migration. A
+  trigram tokenizer (bundled set only) scored 0.569. The two prefix limitations of Phase 6 stand: the golden set holds no prefix query.
+- The passages of short front matter (Phase 6.1's known limitation) are left to Phase 8, which confirms the chunk
+  sizes against the embedding model.
 
 ### Phase 8 — Shade of Aran: embeddings and vector search
 

@@ -281,8 +281,12 @@ def snapshot(connection: sqlite3.Connection) -> Iterator[None]:
     """One deferred read transaction: every read of the block sees the tower as of one moment.
 
     Without it each read is a transaction of its own, and a write committed in between (write-ahead
-    logging lets one) shows a rewritten passage in its old and its new version at once.
+    logging lets one) shows a rewritten passage in its old and its new version at once. Inside a
+    transaction that is already open, that one is the snapshot, and it is left open.
     """
+    if connection.in_transaction:
+        yield
+        return
     with _transaction(connection, "BEGIN"):
         yield
 
@@ -619,6 +623,14 @@ def meta_problems(connection: sqlite3.Connection) -> list[str]:
 def passage_count(connection: sqlite3.Connection) -> int:
     """How many passages the tower holds."""
     return int(connection.execute("SELECT count(*) FROM passages").fetchone()[0])
+
+
+def document_paths(connection: sqlite3.Connection) -> set[tuple[str, str]]:
+    """Every document of the tower, as its source's name and its path in the source."""
+    rows = connection.execute(
+        "SELECT s.name, d.path FROM documents d JOIN sources s ON s.id = d.source_id"
+    )
+    return {(name, path) for name, path in rows}
 
 
 def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:

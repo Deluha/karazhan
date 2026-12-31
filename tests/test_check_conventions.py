@@ -24,6 +24,8 @@ def problems(name: str) -> list[str]:
         "AGENTS.md",
         ".claude/skills/karazhan-development/SKILL.md",
         ".github/pull_request_template.md",
+        "THIRD_PARTY_NOTICES.md",
+        "tests/evaluation/corpus/click/options.md",
     ],
 )
 def test_a_compliant_file_passes(name: str) -> None:
@@ -42,7 +44,9 @@ def test_a_test_outside_tests_is_reported(name: str) -> None:
     assert problems(name) == [f"{name}: test-location: tests live in tests/ only (hard rule 4)"]
 
 
-@pytest.mark.parametrize("name", ["NOTES.md", "docs/PLAN.md", "tests/README.md"])
+@pytest.mark.parametrize(
+    "name", ["NOTES.md", "docs/PLAN.md", "tests/README.md", "tests/evaluation/README.md"]
+)
 def test_markdown_beyond_the_permanent_docs_is_reported(name: str) -> None:
     assert problems(name) == [
         f"{name}: markdown: no markdown beyond the permanent docs and the guidance machinery"
