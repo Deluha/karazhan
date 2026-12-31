@@ -1095,7 +1095,8 @@ class Tower:
         A result can be several neighbouring passages of one document, three at most. A passage
         with nine tenths of the three-word sequences of a better one (Jaccard) is left out and
         cited in that one's result's ``duplicates``. A document gets at most three results unless
-        the other passages do not fill the list; those past the three come last.
+        the other passages do not fill the list; those past the three come last. A near duplicate
+        of a passage kept back that way takes its place when it can.
 
         ``mode`` is ``"auto"``, ``"hybrid"``, ``"lexical"`` (search by the words) or ``"vector"``
         (search by meaning); any other is a ``ValueError``. ``"hybrid"`` runs both searches and

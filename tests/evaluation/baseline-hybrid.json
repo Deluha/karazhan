@@ -38,10 +38,10 @@
  },
  "overall": {
   "questions": 300,
-  "recall_at_5": 0.632639,
-  "recall_at_10": 0.678472,
+  "recall_at_5": 0.635417,
+  "recall_at_10": 0.68125,
   "mrr_at_10": 0.640476,
-  "ndcg_at_10": 0.62672
+  "ndcg_at_10": 0.629909
  },
  "strata": {
   "exact": {
@@ -67,10 +67,10 @@
   },
   "spread": {
    "questions": 60,
-   "recall_at_5": 0.7125,
-   "recall_at_10": 0.813889,
+   "recall_at_5": 0.723611,
+   "recall_at_10": 0.825,
    "mrr_at_10": 0.817698,
-   "ndcg_at_10": 0.764763
+   "ndcg_at_10": 0.777519
   },
   "none": {
    "questions": 60,
@@ -1680,10 +1680,10 @@
    "stratum": "spread",
    "answered": true,
    "returned": 10,
-   "recall_at_5": 0.333333,
-   "recall_at_10": 0.666667,
+   "recall_at_5": 0.666667,
+   "recall_at_10": 1.0,
    "mrr_at_10": 1.0,
-   "ndcg_at_10": 0.636439
+   "ndcg_at_10": 0.932521
   },
   {
    "id": "pallets-spread-05",
@@ -2940,10 +2940,10 @@
    "stratum": "spread",
    "answered": true,
    "returned": 10,
-   "recall_at_5": 0.333333,
-   "recall_at_10": 0.333333,
+   "recall_at_5": 0.666667,
+   "recall_at_10": 0.666667,
    "mrr_at_10": 1.0,
-   "ndcg_at_10": 0.469279
+   "ndcg_at_10": 0.938557
   },
   {
    "id": "async-spread-11",

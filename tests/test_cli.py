@@ -1310,7 +1310,7 @@ def test_search_markdown_names_the_mode_only_at_a_terminal(
 
     result = run("search", "zebra", "--markdown")
 
-    assert result.stderr == "Medivh found 3 passages in 12 ms (lexical)\n"
+    assert result.stderr == "Medivh found 3 results in 12 ms (lexical)\n"
     assert result.stdout.startswith("The passages below")
 
 
@@ -1398,7 +1398,7 @@ def test_search_at_a_terminal_ends_with_the_banner_on_standard_error(
 
     result = run("search", "zebra")
 
-    assert result.stderr == "Medivh found 3 passages in 500 ms (lexical)\n"
+    assert result.stderr == "Medivh found 3 results in 500 ms (lexical)\n"
     assert result.stdout.startswith("docs/")
 
 
@@ -1408,7 +1408,7 @@ def test_the_banner_says_one_passage_in_the_singular(
     searchable(tower.root)
     at_terminal(monkeypatch, 3.0, 3.0079)
 
-    assert run("search", "alpha").stderr == "Medivh found 1 passage in 7 ms (lexical)\n"
+    assert run("search", "alpha").stderr == "Medivh found 1 result in 7 ms (lexical)\n"
 
 
 def test_no_banner_follows_the_no_match_message(

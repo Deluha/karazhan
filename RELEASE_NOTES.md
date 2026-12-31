@@ -35,8 +35,10 @@ while the version is 0.x, a minor release may break a public item, and the entry
   (Jaccard) is left out and cited in `duplicates` (a new field of `SearchResult` and of `--json`; `also in` in
   the human layout); neighbouring passages of a document are one result, three at most, with their lines and
   text joined, the headings they share and the score and snippet of the best; and a document fills at most
-  three results unless the others do not fill the list, when its further ones follow at the end. `--limit`
-  counts results, made from the best passages, twice the limit and 20 at least.
+  three results unless the others do not fill the list, when its further ones follow at the end. A near
+  duplicate of a passage kept back by that limit takes its place when it can, and one kept back gets into
+  a result as soon as it can. `--limit` counts results, made from the best passages, twice the limit and 20 at
+  least.
 - Context assembly: a search returns 3,000 words of passage text at most (`karazhan search --budget WORDS`,
   `Tower.search(..., budget=)`), in every mode and layout. A result that does not fit is left out whole, the
   best one always stays, and the citations of those left out are `SearchResults.omitted`, `omitted` in
@@ -187,7 +189,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - Attumen, lexical search: `karazhan search QUERY [-n/--limit N] [--source NAME]... [--path GLOB]...
   [--type TYPE]...`, with `--tower` and `--json`, and `Tower.search(query, *, limit=10, sources=None,
   paths=None, types=None)`, which returns `SearchResults`, a sequence of `SearchResult`s with `query`, `mode`,
-  `results` and `to_dict()` (new public names; `heading_path` is a tuple).
+  `reranker`, `results`, `omitted`, `to_dict()` and `to_markdown()` (new public names; `heading_path` is a
+  tuple).
   A query is never search syntax: text in a pair of `"` is a phrase, a word ending in `*` is a prefix of
   a word's English stem (`run*`, not `runn*`), a word with no letter or digit is dropped, and a query
   uses at most 32 words in all, counting every word
@@ -205,8 +208,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
   source, a type by parser name (`html`, `markdown`, `python`, `rst`, `text`); the limit applies after
   them. Human output is the citation, the heading path and an indented snippet per result; with no match
   nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
-  code is 0. At a terminal, when something matches, standard error also shows `Medivh found N passages
-  in T ms (MODE)`, with the mode that ran. `--json` has `schema_version`, `query`, `mode` and `results`. The
+  code is 0. At a terminal, when something matches, standard error also shows `Medivh found N results
+  in T ms (MODE)`, with the mode that ran. `--json` has `schema_version`, `query`, `mode`, `reranker`,
+  `results` and `omitted`. The
   limit is 1 to 2**63 - 1 (a larger
   one is a usage error, and a `ValueError` from `Tower.search`, which raises a `TypeError` for a limit that
   is not an `int`). A query that starts with `-` is taken as an option: put `--` before it (`karazhan

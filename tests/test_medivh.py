@@ -9,15 +9,16 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from itertools import pairwise
 from pathlib import Path
+from random import Random
 from typing import Any
 
 import pytest
 from click.testing import CliRunner
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from karazhan import (
@@ -324,7 +325,9 @@ def unusable(case: str, tower: Tower, model: Model, monkeypatch: pytest.MonkeyPa
         change(tower, "UPDATE vectors SET vector = zeroblob(3) WHERE passage_id = 2")
         return 'a vector in the tower does not have 256 dimensions; run "karazhan sync --reembed"'
     model.broken = True
-    return f"cannot embed with {HASHING}: the model broke"
+    return (
+        f"cannot embed with {HASHING}: the model broke; --mode lexical searches without the model"
+    )
 
 
 UNUSABLE = ["not pulled", "no extra", "stale", "short vector", "broken model"]
@@ -348,6 +351,23 @@ def test_auto_searches_by_words_and_says_why_once_when_the_vectors_cannot_be_use
         ]
         assert found.mode == "lexical"
         assert found == tower.search("otter", mode="lexical")
+
+
+def test_passages_without_a_vector_are_warned_of_only_where_the_vectors_were_used(
+    notes: Tower, model: Model, caplog: pytest.LogCaptureFixture
+) -> None:
+    change(notes, "DELETE FROM vectors WHERE passage_id = (SELECT min(passage_id) FROM vectors)")
+    missing = '1 passage has no vector yet; run "karazhan sync"'
+
+    with reopened(notes) as tower:
+        assert tower.search("otter").mode == "hybrid"
+        assert caplog.messages == [missing]
+        caplog.clear()
+        model.broken = True
+        assert tower.search("otter").mode == "lexical"
+
+    [warning] = caplog.messages
+    assert warning.startswith("searched by words only: cannot embed with hashing")
 
 
 @pytest.mark.parametrize("mode", ["hybrid", "vector"])
@@ -412,6 +432,21 @@ def test_the_filters_narrow_every_mode(notes: Tower, mode: str) -> None:
     assert paths(notes.search("hammer", types="text", mode=mode)) == ["hammer.txt"]
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_the_filters_apply_before_the_candidates_are_cut(
+    tmp_path: Path, model: Model, mode: str
+) -> None:
+    files = {f"n{number:02d}.txt": f"otter otter n{number}\n" for number in range(45)}
+    files["small/one.txt"] = "otter and a long tail of other words\n"
+
+    with synced(tmp_path, files) as tower:
+        [found] = tower.search("otter", limit=1, paths="small/*", mode=mode)
+
+    assert found.path == "small/one.txt"
+    if mode == "hybrid":
+        assert found.score == pytest.approx(2 / 61)  # the first of both sides
+
+
 # What a search returns.
 
 
@@ -458,7 +493,7 @@ def test_search_on_the_command_line_is_hybrid_and_names_the_mode_at_a_terminal(
     text = CliRunner().invoke(main, ["search", "otter", *tower])
     document = json.loads(CliRunner().invoke(main, ["search", "otter", "--json", *tower]).stdout)
 
-    assert text.stderr.startswith("Medivh found 3 passages in ")
+    assert text.stderr.startswith("Medivh found 3 results in ")
     assert text.stderr.endswith(" ms (hybrid)\n")
     assert document["mode"] == "hybrid"
 
@@ -635,12 +670,192 @@ def test_the_passages_put_aside_may_merge_too_and_their_duplicates_are_cited() -
         candidate(path="b.md", text=text),
     ]
 
+    # Without the copy they fill the short list, where they are one result.
+    assert cited(shaped(candidates[:-1]))[3:] == ["a.md:81-99"]
+
     results = shaped(candidates)
 
-    assert cited(results) == ["a.md:1-9", "a.md:21-29", "a.md:41-49", "a.md:81-99"]
-    assert results[-1].duplicates == ("docs/b.md:1-9",)
-    # Cut off before it is placed, the passage it repeats leaves nothing to cite it at.
-    assert [r.duplicates for r in shaped([*candidates, candidate(path="c.md")], 4)] == [()] * 4
+    # The copy takes the place of the passage it repeats; the other one still waits.
+    assert cited(results)[3:] == ["b.md:1-9", "a.md:91-99"]
+    assert results[3].duplicates == ("docs/a.md:81-89",)
+
+
+def test_a_repeat_of_a_passage_put_aside_takes_its_place_and_cites_it() -> None:
+    text = numbered(*range(20))
+    candidates = [
+        *(candidate(ordinal) for ordinal in (0, 2, 4)),
+        candidate(6, text=text),  # put aside
+        candidate(8, text=text),  # put aside with it: the same document
+        candidate(path="b.md", text=text),  # takes the place of both
+        candidate(path="c.md", text=text),
+        candidate(path="d.md"),
+        candidate(path="e.md"),
+    ]
+
+    results = shaped(candidates, 5)
+
+    assert cited(results) == ["a.md:1-9", "a.md:21-29", "a.md:41-49", "b.md:1-9", "d.md:1-9"]
+    assert results[3].duplicates == ("docs/a.md:61-69", "docs/a.md:81-89", "docs/c.md:1-9")
+    # Neither is put aside any more, so neither fills a list that is still short.
+    assert cited(shaped(candidates, 8))[5:] == ["e.md:1-9"]
+
+
+def test_a_later_repeat_of_the_passage_that_gave_up_its_place_goes_to_the_one_that_took_it() -> (
+    None
+):
+    # w1..w29 is nine tenths of each of the two others, which are no such share of each other.
+    candidates = [
+        *(candidate(ordinal) for ordinal in (0, 2, 4)),
+        candidate(6, text=numbered(*range(1, 30))),  # put aside
+        candidate(path="b.md", text=numbered(*range(3, 30))),  # takes its place
+        candidate(path="c.md", text=numbered(*range(30))),  # repeats only the one put aside
+        candidate(path="d.md", text=numbered(*range(4, 30))),  # repeats only b.md's
+    ]
+
+    results = shaped(candidates)
+
+    assert cited(results)[3:] == ["b.md:1-9"]
+    assert results[3].duplicates == ("docs/a.md:61-69", "docs/c.md:1-9", "docs/d.md:1-9")
+
+
+def test_a_repeat_of_a_held_passage_and_one_put_aside_is_cited_by_the_result() -> None:
+    candidates = [
+        *(candidate(ordinal) for ordinal in (0, 2, 4)),
+        candidate(6, text=numbered(*range(30))),  # put aside
+        candidate(path="b.md", text=numbered(*range(3, 30))),  # not nine tenths of it: held
+        candidate(path="c.md", text=numbered(*range(1, 30))),  # nine tenths of both
+    ]
+
+    results = shaped(candidates)
+
+    assert cited(results)[3:] == ["b.md:1-9", "a.md:61-69"]
+    assert [r.duplicates for r in results] == [(), (), (), ("docs/c.md:1-9",), ()]
+
+
+def test_a_slot_that_a_merge_frees_goes_to_the_best_passage_put_aside() -> None:
+    candidates = [
+        *(candidate(ordinal) for ordinal in (0, 2, 6)),
+        candidate(10),  # put aside
+        candidate(1),  # makes two results one
+        candidate(14),
+        *(candidate(path=f"z{n}.md") for n in range(3)),
+    ]
+
+    assert cited(shaped(candidates, 5)) == [
+        "a.md:1-29",
+        "a.md:61-69",
+        "a.md:101-109",
+        "z0.md:1-9",
+        "z1.md:1-9",
+    ]
+    # The one that takes the slot lets its waiting neighbour join, before the list is full.
+    candidates.insert(3, candidate(11))
+    assert cited(shaped(candidates, 5))[2] == "a.md:101-119"
+
+
+def test_a_passage_put_aside_joins_a_result_that_a_merge_makes_its_neighbour() -> None:
+    candidates = [
+        *(candidate(ordinal) for ordinal in (0, 2, 8)),
+        candidate(10),  # put aside
+        candidate(9),  # joins the third result
+        candidate(path="b.md"),
+    ]
+
+    assert cited(shaped(candidates, 4)) == ["a.md:1-9", "a.md:21-29", "a.md:81-109", "b.md:1-9"]
+
+
+def test_the_passages_put_aside_are_tried_again_after_one_of_them_joins() -> None:
+    candidates = [
+        *(candidate(ordinal) for ordinal in (0, 4, 8)),
+        candidate(11),  # put aside: beside none, until 10 has joined
+        candidate(10),
+        candidate(9),  # joins the third result: 10 then does, which leaves 11 no room
+        candidate(path="b.md"),
+    ]
+
+    assert cited(shaped(candidates, 4)) == ["a.md:1-9", "a.md:41-49", "a.md:81-109", "b.md:1-9"]
+
+
+def test_a_repeat_that_joins_a_result_in_place_of_one_put_aside_lets_the_others_in() -> None:
+    text = numbered(*range(20))
+    candidates = [
+        *(candidate(ordinal) for ordinal in (0, 2, 8)),
+        candidate(14, text=text),  # put aside
+        candidate(10),  # put aside
+        candidate(9, text=text),  # joins the third result, and 10 then does
+        candidate(path="b.md"),
+    ]
+
+    results = shaped(candidates, 4)
+
+    assert cited(results) == ["a.md:1-9", "a.md:21-29", "a.md:81-109", "b.md:1-9"]
+    assert results[2].duplicates == ("docs/a.md:141-149",)
+
+
+# Candidates of three documents, some of them next to each other and some with the same text.
+CANDIDATES = st.lists(
+    st.tuples(
+        st.sampled_from(["a.md", "a.md", "b.md", "c.md", "d.md"]),
+        st.integers(0, 11),
+        st.sampled_from(["one two three", "four five six", None, None, None]),
+    ),
+    min_size=8,
+    max_size=24,
+    unique_by=lambda drawn: drawn[:2],
+)
+
+
+@settings(max_examples=500)
+@given(CANDIDATES, st.integers(3, 12))
+def test_every_candidate_walked_is_shown_cited_or_waits(
+    drawn: list[tuple[str, int, str | None]], limit: int
+) -> None:
+    hits = [candidate(ordinal, path, text) for path, ordinal, text in drawn]
+    walked: list[int] = []
+    repeated = _medivh._Taken.repeated
+
+    def looked_up(taken: _medivh._Taken, rank: int) -> Any:
+        walked.append(rank)
+        return repeated(taken, rank)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_medivh._Taken, "repeated", looked_up)
+        results = shaped(hits, limit)
+
+    assert len(results) <= limit
+    # Each candidate has its own citation: its document and its ten lines.
+    names = [(path, ordinal) for path, ordinal, _ in drawn]
+    held = [
+        [(r.path, o) for o in range((r.start_line - 1) // 10, (r.end_line - 1) // 10 + 1)]
+        for r in results
+    ]
+    shown = [name for passages in held for name in passages]
+    cited_at = [
+        (path.removeprefix("docs/"), int(lines.split("-")[0]) // 10)
+        for r in results
+        for path, lines in (citation.split(":") for citation in r.duplicates)
+    ]
+    accounted = Counter(shown + cited_at)
+    assert set(accounted) <= set(names)
+    assert set(accounted.values()) <= {1}
+    assert all(len(passages) <= _medivh.MERGED_PASSAGES for passages in held)
+    texts = [hits[names.index(name)].text for name in shown]
+    assert len(texts) == len(set(texts))
+
+    of_document = Counter(r.path for r in results)
+    if any(number > _medivh.RESULTS_PER_DOCUMENT for number in of_document.values()):
+        assert len(walked) == len(hits)  # the list was still short at the end of the walk
+    left = [rank for rank in walked if names[rank] not in accounted]
+    waiting = {hits[rank].text: rank for rank in reversed(left)}  # the best of each text
+    # A repeat of one that waits was kept out by its own document's cap; a later merge can have
+    # made one result of two there, never of three.
+    assert all(of_document[names[rank][0]] >= _medivh.RESULTS_PER_DOCUMENT - 1 for rank in left)
+    for rank in waiting.values():
+        path = names[rank][0]
+        assert of_document[path] >= _medivh.RESULTS_PER_DOCUMENT
+        if of_document[path] == _medivh.RESULTS_PER_DOCUMENT:
+            # None founded after it: each holds a better passage.
+            assert all(r.score > 100 - rank for r in results if r.path == path)
 
 
 def test_the_walk_stops_when_the_list_is_full() -> None:
@@ -657,6 +872,14 @@ def test_a_merge_makes_room_for_the_next_candidate() -> None:
 
     assert cited(shaped(candidates, 2)) == ["a.md:1-9", "a.md:21-29"]  # full before the merge
     assert cited(shaped(candidates, 3)) == ["a.md:1-29", "b.md:1-9"]
+    # Two results made one leave their document room for another.
+    later = [candidate(0), candidate(2), candidate(1), candidate(5), candidate(8)]
+    assert cited(shaped([*later, candidate(path="b.md")], 4)) == [
+        "a.md:1-29",
+        "a.md:51-59",
+        "a.md:81-89",
+        "b.md:1-9",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -666,7 +889,8 @@ def test_a_merge_makes_room_for_the_next_candidate() -> None:
         (((1, 3), "a\nb\nc"), ((3, 3), "x"), "a\nb\nc\nx"),  # the same lines, other text
         (((1, 2), "a\nb"), ((3, 3), "c"), "a\nb\nc"),
         (((1, 2), "a\nb"), ((4, 4), "c"), "a\nb\n\nc"),
-        (((1, 1), "a\nb"), ((1, 1), "b"), "a\nb"),
+        (((1, 1), "a\nb"), ((1, 1), "b"), "a\nb\nb"),  # cut from one line: each its own
+        (((1, 3), "a\nb\nc"), ((3, 3), "c"), "a\nb\nc"),
     ],
 )
 def test_a_merged_text_holds_the_lines_two_passages_share_once(
@@ -710,7 +934,10 @@ def test_the_text_of_merged_neighbours_loses_no_word_and_is_the_source_where_it_
                 ]
             )
             words = Counter(joined.split())
-            assert not (Counter(before.text.split()) | Counter(after.text.split())) - words
+            mine, theirs = Counter(before.text.split()), Counter(after.text.split())
+            assert not (mine | theirs) - words
+            if before.start_line == after.end_line:  # pieces of one line share nothing
+                assert words == mine + theirs
             # Between the two there may be lines of no passage: a rule, or a run of blank ones.
             between = rows_of("\n".join(lines[before.end_line : after.start_line - 1]))
             if parser.verbatim and (after.start_line <= before.end_line + 1 or between == [""]):
@@ -731,45 +958,56 @@ VARIANTS = st.tuples(
 
 
 @given(st.lists(VARIANTS, max_size=16))
+@example([numbered(*range(30)), numbered(*range(3, 30)), numbered(*range(1, 30))])  # the best one
+@example([numbered(*range(21)), numbered(*range(20))])  # one order for all the sequences
 def test_the_duplicates_found_are_those_of_comparing_every_pair(texts: list[str]) -> None:
     hits = [candidate(path=f"{number}.md", text=text) for number, text in enumerate(texts)]
-    taken, kept = _medivh._Taken(hits), list[tuple[int, set[tuple[str, ...]]]]()
+    taken, kept = _medivh._Taken(hits), list[tuple[int, set[int]]]()
 
     for rank, text in enumerate(texts):
         mine = _medivh._shingles(text)
-        expected = next(
-            (
-                other
-                for other, theirs in kept
-                if len(mine & theirs) >= _medivh.DUPLICATE_SIMILARITY * len(mine | theirs)
-            ),
-            None,
-        )
+        expected = [
+            other
+            for other, theirs in kept
+            if len(mine & theirs) >= _medivh.DUPLICATE_SIMILARITY * len(mine | theirs)
+        ]
         assert taken.repeated(rank) == expected
-        if expected is None:
+        if not expected:
+            taken.take(rank)
             kept.append((rank, mine))
 
 
-def test_passages_that_share_a_phrase_are_not_compared(monkeypatch: pytest.MonkeyPatch) -> None:
-    # What keeps the work near the number of passages: each is read once. Five words are three
-    # sequences, and fewer than four shared ones bring no two passages together.
-    candidates = [
-        candidate(
-            path=f"{n}.md", text=f"one of the things that {numbered(*range(n * 9, n * 9 + 9))}"
-        )
-        for n in range(200)
-    ]
-    real, read = _medivh._shingles, list[str]()
+@pytest.mark.parametrize(
+    "text",
+    [
+        lambda n: f"one of the things that {numbered(*range(n * 9, n * 9 + 9))}",
+        # A header that every file of a project starts with, half of each passage.
+        lambda n: f"{numbered(*range(30))} {numbered(*range(30 + n * 30, 60 + n * 30))}",
+    ],
+    ids=["a phrase", "half their words"],
+)
+def test_passages_that_share_a_part_are_not_compared(
+    monkeypatch: pytest.MonkeyPatch, text: Callable[[int], str]
+) -> None:
+    # What keeps the work near the number of passages: each is read once, and what many of them
+    # hold does not bring them together.
+    candidates = [candidate(path=f"{n}.md", text=text(n)) for n in range(200)]
+    shingles, near = _medivh._shingles, _medivh._near
+    read, compared = list[str](), list[int]()
 
-    def counted(text: str) -> set[tuple[str, ...]]:
+    def counted(text: str) -> set[int]:
         read.append(text)
-        return real(text)
+        return shingles(text)
+
+    def compare(one: set[int], other: set[int]) -> bool:
+        compared.append(1)
+        return near(one, other)
 
     monkeypatch.setattr(_medivh, "_shingles", counted)
+    monkeypatch.setattr(_medivh, "_near", compare)
 
-    assert _medivh.PREFIX_SHARED == 4
     assert len(shaped(candidates, 1000)) == 200
-    assert len(read) == 200
+    assert (len(read), len(compared)) == (200, 0)
 
 
 # What shaping looks like from a tower.
@@ -1051,7 +1289,8 @@ def test_an_evaluation_under_auto_settles_on_words_once(
     assert report.mode == "lexical"
     assert report.questions == notes.evaluate(golden, mode="lexical").questions
     assert caplog.messages == [
-        f"searched by words only: cannot embed with {HASHING}: the model broke"
+        f"searched by words only: cannot embed with {HASHING}: the model broke;"
+        " --mode lexical searches without the model"
     ]
 
 
@@ -1064,19 +1303,34 @@ def test_an_evaluation_in_an_explicit_mode_raises_before_the_first_question(
 
     with pytest.raises(KarazhanError, match="the model broke"):
         notes.evaluate(golden, mode=mode)
+    with (
+        notes._working("read") as connection,
+        _moroes.snapshot(connection),
+        pytest.raises(KarazhanError, match="the model broke"),
+    ):
+        _medivh.Retriever(connection, notes._vector_search(), mode)
 
 
 @pytest.mark.parametrize("mode", MODES)
 def test_an_evaluation_scores_what_a_search_returns(
-    notes: Tower, tmp_path: Path, mode: str
+    tmp_path: Path, model: Model, mode: str
 ) -> None:
-    report = notes.evaluate(write_golden(tmp_path / "golden.jsonl", QUESTIONS), mode=mode)
+    # More passages than a search ranks, so that an evaluation that ranked others would show.
+    random = Random(0)  # noqa: S311 - the same passages every time
+    words = "amber birch cedar delta ember flint grove heron iris jade kelp loam".split()  # noqa: SIM905
+    files = {
+        f"n{n:02d}.txt": " ".join(random.choices(words, k=random.randint(3, 30))) + "\n"
+        for n in range(80)
+    }
+    asked = [" ".join(random.sample(words, k)) for k in range(1, 7)]
 
-    assert report.mode == mode
-    assert [score.returned for score in report.questions] == [
-        len(notes.search(row["question"], mode=mode))  # type: ignore[arg-type]
-        for row in QUESTIONS
-    ]
+    with synced(tmp_path, files) as tower:
+        with tower._working("read") as connection, _moroes.snapshot(connection):
+            retriever = _medivh.Retriever(connection, tower._vector_search(), mode)
+            retrieved = [retriever.retrieve(question, 10) for question in asked]
+
+        assert retriever.mode == mode
+        assert retrieved == [tuple(tower.search(question, mode=mode)) for question in asked]
 
 
 def test_a_set_under_auto_is_scored_hybrid_when_the_corpus_can_be_embedded(
@@ -1110,3 +1364,18 @@ def test_a_set_under_auto_is_scored_by_words_when_the_corpus_cannot_be_embedded(
     assert report.mode == "lexical"
     assert report.fingerprint["embedding"] is None
     assert caplog.messages == warnings
+
+
+def test_a_set_under_auto_is_scored_by_words_when_the_model_fails(
+    tmp_path: Path, model: Model, caplog: pytest.LogCaptureFixture
+) -> None:
+    model.broken = True
+
+    report = evaluate_set(write_set(tmp_path / "set"))
+
+    assert report.mode == "lexical"
+    assert report.fingerprint["embedding"] is None
+    assert caplog.messages == [
+        f"searched by words only: cannot embed with {HASHING}: the model broke;"
+        " --mode lexical searches without the model"
+    ]

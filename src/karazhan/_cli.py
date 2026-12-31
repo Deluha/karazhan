@@ -664,7 +664,7 @@ def search(
             err=True,
         )
     if _is_terminal():
-        found = f"Medivh found {_count(len(results), 'passage')} in {milliseconds} ms"
+        found = f"Medivh found {_count(len(results), 'result')} in {milliseconds} ms"
         click.echo(f"{found} ({results.mode})", err=True)
 
 

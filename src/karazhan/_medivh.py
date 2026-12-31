@@ -7,7 +7,7 @@ import json
 import logging
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -44,9 +44,6 @@ RERANKED = 50
 DUPLICATE_SIMILARITY = Fraction(9, 10)  # of two passages' three-word sequences (Jaccard)
 MERGED_PASSAGES = 3  # the neighbouring passages of a document that one result holds, at most
 RESULTS_PER_DOCUMENT = 3  # unless the other passages do not fill the list
-# How many sequences of the prefixes near duplicates are asked to share, to be compared at all.
-# One finds them too, but then a phrase that a corpus repeats brings unlike passages together.
-PREFIX_SHARED = 4
 _WORD = re.compile(r"\w+")
 _BACKTICKS = re.compile("`+")
 # What, at the start of a line outside a fence, opens a fence, a heading or an HTML block.
@@ -315,46 +312,54 @@ def _reranked(hits: list[_moroes.Hit], query: str, reranker: Reranker | None) ->
     ]
 
 
-def _shingles(text: str) -> set[tuple[str, ...]]:
-    """The three-word sequences of a text, whatever its case. A text of one or two words is one
-    sequence of those, and a text with no word equals only itself.
+def _shingles(text: str) -> set[int]:
+    """The three-word sequences of a text, whatever its case, as their hashes, which take a
+    fraction of the memory. A text of one or two words is one sequence of those, and a text with
+    no word equals only itself.
     """
     words = _WORD.findall(text.casefold())
-    return set(zip(words, words[1:], words[2:], strict=False)) or {tuple(words) or (text,)}
+    sequences = set(map(hash, zip(words, words[1:], words[2:], strict=False)))
+    return sequences or {hash(tuple(words) or (text,))}
+
+
+def _near(one: set[int], other: set[int]) -> bool:
+    """Whether two sets of sequences are so alike that one passage repeats the other."""
+    both = len(one & other)
+    return both >= DUPLICATE_SIMILARITY * (len(one) + len(other) - both)
 
 
 class _Taken:
-    """The candidates taken so far, to tell whether the next one nearly repeats one of them.
+    """The candidates taken so far, to tell which of them the next one nearly repeats.
 
-    Prefix filtering finds whom to compare with, and misses none. Put all sequences in one order,
-    here of their hashes: two sets of ``n`` and ``m`` that have ``o`` in common, ``r`` or more,
-    share ``r`` among the first ``n - o + r`` of the one and ``m - o + r`` of the other. Near
-    duplicates (t) have ``o >= ceil(t * n)``, so ``n - ceil(t * n) + r`` of each are enough. So
-    the work grows with the passages and not with their pairs.
+    Prefix filtering finds whom to compare with, and misses none. Put all sequences in one order:
+    near duplicates (t) of ``n`` and ``m`` sequences have ``ceil(t * n)`` or more in common, so
+    the first ``n - ceil(t * n) + 1`` of the one and as many of the other, counted alike, share
+    one. The order is rarest first among the candidates, so what many passages hold, such as a
+    licence header, is in no prefix and does not bring them together.
     """
 
     def __init__(self, hits: Sequence[_moroes.Hit]) -> None:
-        self._hits = hits
-        # A sequence's hash to the ranks of the taken passages that have it in their prefix.
+        self._shingles = [_shingles(hit.text) for hit in hits]
+        held = Counter(chain.from_iterable(self._shingles))  # by how many candidates
+        # Two stable sorts: by that number, then by the hash.
+        self._prefixes = [
+            sorted(sorted(own), key=held.__getitem__)[
+                : len(own) - math.ceil(DUPLICATE_SIMILARITY * len(own)) + 1
+            ]
+            for own in self._shingles
+        ]
+        # A sequence to the ranks of the taken passages that have it in their prefix.
         self._ranks: dict[int, list[int]] = {}
 
-    def repeated(self, rank: int) -> int | None:
-        """The rank of the best passage taken that ``hits[rank]`` nearly repeats. With none,
-        it is taken itself and the answer is None.
-        """
-        shingles = _shingles(self._hits[rank].text)
-        least = math.ceil(DUPLICATE_SIMILARITY * len(shingles))  # that a near duplicate shares
-        shared = min(PREFIX_SHARED, least)
-        keys = sorted(map(hash, shingles))[: len(shingles) - least + shared]
-        sharing = Counter(chain.from_iterable(self._ranks.get(key, ()) for key in keys))
-        for other in sorted([other for other, number in sharing.items() if number >= shared]):
-            theirs = _shingles(self._hits[other].text)
-            both = len(shingles & theirs)
-            if both >= DUPLICATE_SIMILARITY * (len(shingles) + len(theirs) - both):
-                return other
-        for key in keys:
+    def repeated(self, rank: int) -> list[int]:
+        """The ranks of the taken passages that ``hits[rank]`` nearly repeats, best first."""
+        mine = self._shingles[rank]
+        sharing = set(chain.from_iterable(self._ranks.get(key, ()) for key in self._prefixes[rank]))
+        return [other for other in sorted(sharing) if _near(mine, self._shingles[other])]
+
+    def take(self, rank: int) -> None:
+        for key in self._prefixes[rank]:
             self._ranks.setdefault(key, []).append(rank)
-        return None
 
 
 def _joined(passages: Sequence[_moroes.Hit]) -> str:
@@ -366,7 +371,10 @@ def _joined(passages: Sequence[_moroes.Hit]) -> str:
     text = passages[0].text
     for before, after in pairwise(passages):
         rows = after.text.split("\n")
-        shared = before.end_line - after.start_line + 1
+        # Passages of one and the same line are pieces cut from it, which never overlap. HTML
+        # passages that only meet on a line of a longer page are still taken to share it.
+        one_line = before.start_line == after.end_line
+        shared = 0 if one_line else before.end_line - after.start_line + 1
         if shared > 0 and before.text.split("\n")[-shared:] == rows[:shared]:
             rows = rows[shared:]
         if rows:
@@ -397,27 +405,38 @@ def _merged(
     return replace(result, duplicates=tuple(cited))
 
 
+def _document(hit: _moroes.Hit) -> tuple[str, str]:
+    return hit.source, hit.path
+
+
 def _results(hits: Sequence[_moroes.Hit], limit: int) -> tuple[SearchResult, ...]:
     """At most ``limit`` results of the candidates ``hits``, which are walked best first until
-    the list is full. For each in turn:
+    the list is full. A passage is placed when it joins a result or founds one:
 
-    1. A near duplicate of a passage taken before is left out and cited by the result that holds
-       that passage.
-    2. A neighbour of a result's passage in its document joins that result, which holds
+    1. A neighbour of a result's passage in its document joins that result, which holds
        ``MERGED_PASSAGES`` at most; one that lies between two results makes them one if they fit.
-    3. A new result of a document that has ``RESULTS_PER_DOCUMENT`` is put aside. Those put aside
-       fill a list that is still short, in their order.
+    2. Any other founds a result, unless its document has ``RESULTS_PER_DOCUMENT``: it then waits.
+    3. A near duplicate of a passage that a result holds is not placed: that result cites it.
+    4. A near duplicate of a waiting passage is tried in its place. If it can be placed, it
+       cites the waiting one, which waits no longer; if not, the waiting one cites it.
+    5. After a passage is placed, the waiting ones of its document are tried again, best first:
+       it can have made room for one, or made one a neighbour.
+
+    Those still waiting fill a list that is short at the end, in their order.
     """
     results: dict[int, list[int]] = {}  # each result's ranks of ``hits``; in the list's order
     holders: dict[tuple[str, str, int], int] = {}  # source, path and ordinal to a result
     of_document: Counter[tuple[str, str]] = Counter()  # the results of each
-    repeats: dict[int, list[int]] = {}
+    repeats: defaultdict[int, list[int]] = defaultdict(list)  # a rank to those that cite it
+    # Each document's waiting ranks, in their order, as the keys of a dict.
+    waiting: defaultdict[tuple[str, str], dict[int, None]] = defaultdict(dict)
+    stands: dict[int, int] = {}  # a rank that no longer waits to the one in its place
     serial = count()  # names the results: a lower one stands higher in the list
 
     def place(rank: int, *, capped: bool) -> bool:
         """Put ``hits[rank]`` into a result; False when the cap keeps it out."""
         hit = hits[rank]
-        document = (hit.source, hit.path)
+        document = _document(hit)
         beside = (
             holders.get((*document, ordinal)) for ordinal in (hit.ordinal - 1, hit.ordinal + 1)
         )
@@ -440,17 +459,36 @@ def _results(hits: Sequence[_moroes.Hit], limit: int) -> tuple[SearchResult, ...
         holders[*document, hit.ordinal] = result
         return True
 
+    def try_waiting(document: tuple[str, str]) -> None:
+        """Place those of a document that wait and now fit, while the list has room."""
+        queue = waiting[document]
+        while len(results) < limit:
+            rank = next((rank for rank in queue if place(rank, capped=True)), None)
+            if rank is None:
+                return
+            del queue[rank]
+
     taken = _Taken(hits)
-    aside: list[int] = []
-    for rank in range(len(hits)):
+    for rank, hit in enumerate(hits):
         if len(results) >= limit:
             break
-        original = taken.repeated(rank)
-        if original is not None:
-            repeats.setdefault(original, []).append(rank)
-        elif not place(rank, capped=True):
-            aside.append(rank)
-    for rank in aside:
+        originals = [stands.get(other, other) for other in taken.repeated(rank)]
+        held = [other for other in originals if other not in waiting[_document(hits[other])]]
+        if held:
+            repeats[held[0]].append(rank)
+        elif place(rank, capped=True):
+            taken.take(rank)
+            for other in originals:  # all waiting: it takes their place
+                del waiting[_document(hits[other])][other]
+                stands[other] = rank
+                repeats[rank] += [other, *repeats.pop(other, ())]
+            try_waiting(_document(hit))
+        elif originals:
+            repeats[originals[0]].append(rank)
+        else:
+            taken.take(rank)
+            waiting[_document(hit)][rank] = None
+    for rank in sorted(chain.from_iterable(waiting.values())):
         if len(results) >= limit:
             break
         place(rank, capped=False)
@@ -474,6 +512,15 @@ def _within(
             kept.append(result)
             budget -= words
     return tuple(kept), tuple(omitted)
+
+
+def _answer(
+    hits: list[_moroes.Hit], query: str, limit: int, budget: int, reranker: Reranker | None
+) -> tuple[tuple[SearchResult, ...], tuple[str, ...]]:
+    """The results of the candidates and the citations of those the budget left out: what a
+    search and an evaluation both do with them.
+    """
+    return _within(_results(_reranked(hits, query, reranker), limit), budget)
 
 
 def search(
@@ -504,18 +551,20 @@ def search(
     with _moroes.snapshot(connection):
         _moroes.require_sources(connection, sources)
         filters = _moroes.Filters(tuple(sources), tuple(paths), tuple(types))
+        load = functools.cache(functools.partial(vectors.load, connection))
         ran, hits = _candidates(
             connection,
-            functools.partial(vectors.load, connection),
+            load,
             query,
             limit,
             filters,
             _without_asking(connection, vectors.model, mode),
         )
+        if ran != LEXICAL:  # only a search that used the vectors says what they lack
+            load().warn_unembedded()
     # Outside the snapshot: a slow reranker holds no read open.
-    results = _results(_reranked(hits, query, reranker), limit)
     name = None if reranker is None else reranker.name
-    return SearchResults(query, ran, name, *_within(results, budget))
+    return SearchResults(query, ran, name, *_answer(hits, query, limit, budget, reranker))
 
 
 class Retriever:
@@ -541,10 +590,12 @@ class Retriever:
         mode = _without_asking(connection, vectors.model, mode)
         if mode != LEXICAL:  # a search of any word shows whether the model and the vectors work
             mode, _ = _candidates(connection, self._load, _aran.PROBE, 1, _aran.EVERY_PASSAGE, mode)
+        if mode != LEXICAL:
+            self._load().warn_unembedded()
         self.mode = mode
 
     def retrieve(self, question: str, limit: int) -> tuple[SearchResult, ...]:
         _, hits = _candidates(
             self._connection, self._load, question, limit, _aran.EVERY_PASSAGE, self.mode
         )
-        return _within(_results(_reranked(hits, question, self._reranker), limit), BUDGET)[0]
+        return _answer(hits, question, limit, BUDGET, self._reranker)[0]

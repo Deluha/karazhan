@@ -1075,9 +1075,13 @@ def test_a_vector_search_takes_the_filters_before_the_limit(
     (tmp_path / "other").mkdir()
     notes.add_source(tmp_path / "other", name="other")
 
-    found = notes.search("otter", limit=2, mode="vector", **filters)
+    # The vectors themselves, asked for two: a search takes more candidates than there are notes.
+    with notes._working("read") as connection:
+        narrowed = {k: (v,) if isinstance(v, str) else tuple(v) for k, v in filters.items()}
+        vectors = notes._vector_search().load(connection)
+        found = vectors.nearest(connection, "otter", 2, _moroes.Filters(**narrowed))
 
-    assert sorted(paths(found)) == expected
+    assert sorted(hit.path for hit in found) == expected
 
 
 @pytest.mark.parametrize("model", [_aran.NONE, _aran.AUTO], ids=["none", "nothing-pulled"])
@@ -1343,7 +1347,7 @@ def test_search_mode_vector_prints_the_results_and_names_its_mode(
 
     assert result.exit_code == 0
     assert result.stdout == "docs/hammer.txt:1\n  A hammer drives nails into wood.\n"
-    assert re.fullmatch("Medivh found 1 passage in \\d+ ms \\(vector\\)\n", result.stderr)
+    assert re.fullmatch("Medivh found 1 result in \\d+ ms \\(vector\\)\n", result.stderr)
 
 
 def test_search_mode_vector_json_is_the_document_of_search(notes: Tower) -> None:

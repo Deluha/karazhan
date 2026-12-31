@@ -351,7 +351,8 @@ def score_set(
                 _aran.require_embedder(model)  # before the corpus is indexed for nothing
             else:
                 try:
-                    _aran.embedder_for(model)
+                    if embedder := _aran.embedder_for(model):
+                        _aran.embed_query(embedder, _aran.PROBE)
                 except KarazhanError as error:  # the sync would refuse it, auto does without
                     logger.warning("searched by words only: %s", error)
                     model = _aran.NONE

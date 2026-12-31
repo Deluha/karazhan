@@ -123,6 +123,12 @@ def embedder_for(model: str, *, required: bool = False) -> Embedder | None:
     return EMBEDDERS[name]()
 
 
+def embed_query(embedder: Embedder, query: str) -> bytes:
+    """``embedder``'s vector of a query; a model that fails is an error that names the way on."""
+    with running(f"embed with {embedder.name}", "--mode lexical searches without the model"):
+        return embedder.embed_query(query)
+
+
 def _fingerprint(embedder: Embedder) -> dict[str, object]:
     """What decides the vectors an embedder makes of a tower's passages."""
     return {**embedder.fingerprint(), "template": TEMPLATE_VERSION}
@@ -240,6 +246,13 @@ class Vectors:
     matrix: "NDArray[np.float32]"
     unembedded: int
 
+    def warn_unembedded(self) -> None:
+        """Warn of the passages that a search by meaning cannot find, if there are any."""
+        if self.unembedded == 1:
+            logger.warning('1 passage has no vector yet; run "karazhan sync"')
+        elif self.unembedded:
+            logger.warning('%d passages have no vector yet; run "karazhan sync"', self.unembedded)
+
     def nearest(
         self,
         connection: _moroes.Connection,
@@ -256,8 +269,7 @@ class Vectors:
             return []
         import numpy as np
 
-        with running(f"embed with {self.embedder.name}"):
-            vector = np.frombuffer(self.embedder.embed_query(query), "<f4")
+        vector = np.frombuffer(embed_query(self.embedder, query), "<f4")
         # Both are unit vectors, so the dot product is the cosine. Not ``matrix @ vector``: BLAS
         # rounds a row by where it stands, and equal vectors must tie.
         scores = np.einsum("ij,j->i", self.matrix, vector)
@@ -332,7 +344,7 @@ class VectorSearch:
         """The vectors as the caller's snapshot sees them, to search within that snapshot.
 
         A ``KarazhanError`` that names the remedy when there is nothing to embed a query with, no
-        vector, or vectors of another model or setting. Passages without a vector are warned of.
+        vector, or vectors of another model or setting.
         """
         if self._embedder is None:
             self._embedder = require_embedder(self.model)
@@ -340,9 +352,4 @@ class VectorSearch:
         if self._vectors is None or self._vectors.marker != marker:
             self._vectors = None  # the old array must not stay in memory beside the new one
             self._vectors = _read_vectors(connection, self._layout, self._embedder, marker)
-        missing = self._vectors.unembedded
-        if missing == 1:
-            logger.warning('1 passage has no vector yet; run "karazhan sync"')
-        elif missing:
-            logger.warning('%d passages have no vector yet; run "karazhan sync"', missing)
         return self._vectors

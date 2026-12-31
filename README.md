@@ -338,7 +338,8 @@ case-sensitively and with `*` also matching `/`; `--type` is a file type, one of
 - `hybrid`: by the words of the query and by its meaning, the two rankings fused.
 - `lexical`: by the words alone (see below).
 - `vector`: by the meaning alone (see *Searching by meaning* below). Try it for a question that shares no
-  word with its answer: there it finds more than `hybrid`, which does better on everything else measured.
+  word with its answer: there it finds more than `hybrid`, which does better on the other kinds of question
+  of the bundled set and about as well or better on the two public sets.
 
 `hybrid` and `vector` never fall back: when they cannot run, they say what is missing and exit 1.
 
@@ -351,13 +352,17 @@ limit:
   (the Jaccard similarity of the two sets, whatever the case and the punctuation) is left out. The result
   that holds the better one names its citation: `also in ...` in the human layout, `duplicates` in `--json`.
   A passage of one or two words counts as one sequence, and one with no word only repeats the same text.
+  When the better one is waiting because its document is full (see below), the other is taken in its place
+  if it can be, and the result that holds it names the better one.
 - **Neighbouring passages are one result.** Passages that follow each other in a document are merged, three
   at most. The result stands where the best of them would, with its score and snippet; its lines go from the
   first to the last, its heading path is what theirs share, and its text is theirs in the document's order,
   with lines that two of them share only once.
-- **A document fills at most three results.** Further passages of it wait; when the other documents do not
-  fill the list, they follow at its end, in their order, so a search narrowed to one document still fills
-  its list. Such a result can have a higher score than one above it.
+- **A document fills at most three results.** Further passages of it wait. One gets in as soon as it can:
+  into a result with room once a neighbour of it is there, or as a result of its own once two results of the
+  document have become one, so a worse passage of the document does not get there first. When the other
+  documents do not fill the list, those still waiting follow at its end, in their order, so a search narrowed
+  to one document still fills its list. Such a result can have a higher score than one above it.
 
 A list can be shorter than the limit: a search looks only among the passages it ranked, and some of those
 were merged or left out, by the rules above or by the budget.
@@ -457,7 +462,7 @@ that cannot encode a character (a redirect on Windows uses the code page) every 
 
 With no match nothing goes to standard output; `karazhan: no passage matches "QUERY"` goes to standard
 error and the exit code is 0. At a terminal only, standard error also gets the line
-`Medivh found 3 passages in 12 ms (hybrid)` (`1 passage` for one), which names the mode that ran, never with
+`Medivh found 3 results in 12 ms (hybrid)` (`1 result` for one), which names the mode that ran, never with
 `--json` and never when nothing matches.
 
 **Markdown for a prompt.** `--markdown` prints the results to paste into the prompt of a language model, each
@@ -846,8 +851,8 @@ redaction misses and what a purge does not reach.
 | Code | Meaning |
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
-| 1 | Failure: no tower found, a tower already there, an embedding model that cannot run or fails, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
-| 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `--mode` or `search --type`, a `--limit` outside 1 to 2**63 - 1, or `eval` without exactly one of `--golden` and `--set`) |
+| 1 | Failure: no tower found, a tower already there, an embedding model or a reranker that cannot run or fails, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
+| 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `--mode` or `search --type`, a `--limit` or `--budget` outside 1 to 2**63 - 1, `search --markdown` with `--json`, or `eval` without exactly one of `--golden` and `--set`) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command that opens it but `migrate` stops with this) |
 
 ## Codenames

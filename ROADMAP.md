@@ -848,8 +848,10 @@ changes only with held-out evidence.
 
 Decided under the delegation (2026-12-31), from a sweep over the shipped passages and vectors of the three sets:
 
-- Fusion: reciprocal rank fusion with the constant 60 and equal weights, as confirmed. A constant of 5 gained under
-  0.01 nDCG at 10 on the bundled set and SciFact and nothing on NFCorpus; weights of 1.5 or 2 for either side were no better
+- Fusion: reciprocal rank fusion with the constant 60 and equal weights, as confirmed. A constant of 5 gained a
+  little nDCG at 10 on the bundled set (+0.009 [+0.004, +0.016]) and SciFact (+0.009 [+0.003, +0.016]), both significant, nothing
+  on NFCorpus and no recall at 10 on any set. By the rule for defaults it could replace 60; the confirmed standard constant
+  stays, as the gain is small, and the owner may revisit it. For the weights, 1.5 or 2 for either side were no better
   on the bundled set and worse on NFCorpus.
 - Candidate depth: 20 passages a side, or twice the limit when that is more. Against 50, 20 is better on the bundled set
   (nDCG at 10 0.679 → 0.699 [+0.011, +0.029]) and no different on the held-out sets: deep lexical candidates share only some
@@ -859,8 +861,9 @@ Decided under the delegation (2026-12-31), from a sweep over the shipped passage
   warning that names the remedy when it has vectors that cannot be used. The other modes run as named or fail.
 - Result shaping, in every mode: a passage whose three-word sequences are 90 % those of a better one (Jaccard) is
   collapsed into it and cited in `duplicates`; neighbouring passages of a document are merged, three at most, under the
-  headings they share; a document fills at most three results, unless the others do not fill the list.
-- What merging changes, nDCG at 10 and recall at 10 of hybrid search without → with it: bundled 0.688 → 0.740 and
+  headings they share; a document fills at most three results, unless the others do not fill the list. A copy
+  elsewhere of a passage that the cap keeps out takes its place.
+- What merging changes, nDCG at 10 and recall at 10 of hybrid search without → with it: in the sweep, bundled 0.688 → 0.740 and
   0.786 → 0.818, SciFact 0.739 → 0.743 and 0.882 → 0.887, NFCorpus 0.357 → 0.371 and 0.175 → 0.180. Part of the gain in nDCG
   is that a merged passage finds several answers at one rank; the gain in recall is not. A cap of two results a document costs
   recall on the bundled set [−0.032, −0.006], five is no different from three.
@@ -879,13 +882,13 @@ Decided under the delegation (2026-12-31), from a sweep over the shipped passage
 
   | Set | Hybrid against | nDCG at 10 | Recall at 10 |
   |---|---|---|---|
-  | Bundled | lexical | 0.673 → 0.740 [+0.042, +0.093] | 0.711 → 0.818 [+0.072, +0.144] |
-  | Bundled | vector | 0.703 → 0.740 [+0.006, +0.067] | 0.788 → 0.818 [−0.003, +0.065] |
+  | Bundled | lexical | 0.673 → 0.741 [+0.043, +0.094] | 0.711 → 0.819 [+0.073, +0.145] |
+  | Bundled | vector | 0.703 → 0.741 [+0.007, +0.068] | 0.788 → 0.819 [−0.003, +0.066] |
   | SciFact | lexical | 0.689 → 0.743 [+0.031, +0.076] | 0.822 → 0.887 [+0.035, +0.097] |
   | SciFact | vector | 0.747 → 0.743 [−0.026, +0.018] | 0.874 → 0.887 [−0.012, +0.040] |
   | NFCorpus | lexical | 0.323 → 0.371 [+0.034, +0.062] | 0.152 → 0.180 [+0.016, +0.040] |
   | NFCorpus | vector | 0.360 → 0.371 [+0.000, +0.023] | 0.175 → 0.180 [−0.001, +0.011] |
-  | Bundled | Phase 8's default | 0.635 → 0.740 [+0.078, +0.133] | 0.702 → 0.818 [+0.081, +0.155] |
+  | Bundled | Phase 8's default | 0.635 → 0.741 [+0.079, +0.134] | 0.702 → 0.819 [+0.082, +0.156] |
   | SciFact | Phase 8's default | 0.687 → 0.743 [+0.033, +0.079] | 0.818 → 0.887 [+0.038, +0.101] |
   | NFCorpus | Phase 8's default | 0.313 → 0.371 [+0.044, +0.073] | 0.148 → 0.180 [+0.021, +0.044] |
 

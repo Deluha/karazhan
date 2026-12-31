@@ -1394,7 +1394,8 @@ def test_the_filters_combine_with_and_between_them_and_or_within_one(two_sources
 
 
 def test_the_limit_applies_after_the_filters(tower: Tower, tmp_path: Path) -> None:
-    library(tower, tmp_path, {f"better{i}": "zebra zebra zebra" for i in range(5)})
+    # More better ones than a search ranks, so that filtering after the cut would find nothing.
+    library(tower, tmp_path, {f"better{i}": "zebra zebra zebra" for i in range(25)})
     other = tmp_path / "other"
     other.mkdir()
     write_files(other, {"worse.md": "# Note\n\nzebra filler filler filler filler\n"})

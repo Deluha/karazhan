@@ -38,14 +38,18 @@ def printable(text: str, *, keep: str = "") -> str:
 
 
 @contextmanager
-def running(doing: str) -> Iterator[None]:
-    """Whatever a model raises in the block, as an error of one line: ``cannot {doing}: ...``."""
+def running(doing: str, remedy: str = "") -> Iterator[None]:
+    """Whatever a model raises in the block, as an error of one line: ``cannot {doing}: ...``,
+    followed by ``remedy``. A ``KarazhanError`` passes: it names its own.
+    """
     try:
         yield
     except KarazhanError:
         raise
     except Exception as error:  # onnxruntime's errors share no narrower base
         said = printable(" ".join(str(error).split()))
+        if remedy:
+            said = f"{said}; {remedy}"
         raise KarazhanError(f"cannot {doing}: {said}") from error
 
 
