@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from karazhan import KarazhanError, evaluate_set, pull_benchmark
+from karazhan import KarazhanError, _benchmarks, evaluate_set, pull_benchmark
 from karazhan._benchmarks import BENCHMARKS, benchmark_directory, set_digest
 from tests._git import write_files
 from tests._sets import (
@@ -67,6 +67,11 @@ def test_the_digest_covers_the_set_and_nothing_beside_it(tmp_path: Path) -> None
     write_files(directory, {"baseline.json": "{}"})
     assert set_digest(directory) == expected
 
+    # What a file manager leaves behind, and what no parser reads, is not part of the set.
+    stray = ["corpus/.DS_Store", "corpus/b/.DS_Store", "corpus/Thumbs.db", "corpus/LICENSE"]
+    write_files(directory, dict.fromkeys(stray, "not a document\n"))
+    assert set_digest(directory) == expected
+
     write_files(directory, {"corpus/a.md": "changed\n"})
     assert set_digest(directory) != expected
 
@@ -117,6 +122,33 @@ def test_a_file_the_sync_skips_stops_the_evaluation(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    "left_out", [{".gitignore": "c.md\n", "c.md": "c\n"}, {"__pycache__/c.md": "c\n"}]
+)
+def test_a_file_the_ignore_rules_leave_out_stops_the_evaluation(
+    tmp_path: Path, left_out: dict[str, str]
+) -> None:
+    directory = write_set(tmp_path / "set")
+    write_files(directory / "corpus", left_out)
+
+    with pytest.raises(KarazhanError, match="the ignore rules leave out 1 of the files"):
+        evaluate_set(directory)
+
+
+def test_a_corpus_that_is_a_git_work_tree_is_scored(tmp_path: Path) -> None:
+    directory = write_set(tmp_path / "set")
+    write_files(directory / "corpus", {".git/HEAD": "ref: refs/heads/main\n"})
+
+    assert evaluate_set(directory).overall.recall_at_5 == 1.0
+
+
+def test_a_file_of_an_unsupported_type_is_not_scored(tmp_path: Path) -> None:
+    directory = write_set(tmp_path / "set")
+    write_files(directory / "corpus", {"LICENSE": "a licence\n"})
+
+    assert evaluate_set(directory).overall.recall_at_5 == 1.0
+
+
+@pytest.mark.parametrize(
     ("where", "message"),
     [
         ("nothing", "no evaluation set 'nothing': give a folder"),
@@ -159,13 +191,13 @@ def test_a_pull_makes_a_set_once_and_the_name_scores_it(
         {
             "id": "q1",
             "question": "otter river",
-            "stratum": "all",
+            "stratum": "default",
             "answers": [{"path": "d1.md", "grade": 2}],
         },
         {
             "id": "q2",
             "question": "oak acorns",
-            "stratum": "all",
+            "stratum": "default",
             "answers": [{"path": "MED-2.md", "grade": 1}],
         },
     ]
@@ -176,10 +208,28 @@ def test_a_pull_makes_a_set_once_and_the_name_scores_it(
     assert report.overall.recall_at_5 == 1.0
 
 
+def broken_member(how: str) -> bytes:
+    """``beir_zip`` with its first member, the corpus, made unreadable in one way."""
+    held = bytearray(beir_zip())
+    listed = held.index(b"PK\x01\x02")  # its entry in the central directory
+    if how == "encrypted":
+        held[6] |= 1
+        held[listed + 8] |= 1
+    elif how == "unknown method":
+        held[8] = held[listed + 10] = 99
+    else:  # a deflate stream that starts with a block type there is none of
+        name, extra = (int.from_bytes(held[at : at + 2], "little") for at in (26, 28))
+        held[30 + name + extra] = 0x07
+    return bytes(held)
+
+
 @pytest.mark.parametrize(
     ("content", "message"),
     [
         (b"not a zip", "not the BEIR dataset expected"),
+        (broken_member("encrypted"), "not the BEIR dataset expected: .*encrypted"),
+        (broken_member("unknown method"), "not the BEIR dataset expected: .*compression method"),
+        (broken_member("corrupted"), "not the BEIR dataset expected: .*invalid block type"),
         (beir_zip(name="other"), "not the BEIR dataset expected"),
         (beir_zip(documents=[{"_id": "../out", "text": "x"}], qrels=[]), "cannot be a file name"),
         (beir_zip(documents=[{"_id": "a"}]), "no '_id' or 'text'"),
@@ -240,6 +290,23 @@ def test_a_half_made_folder_in_the_way_is_named_not_overwritten(cache: Path) -> 
         pull_benchmark("scifact")
 
     assert (target / "set.json").exists()
+
+
+def test_a_set_another_pull_finished_meanwhile_is_taken(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = benchmark_directory(BENCHMARKS["scifact"])
+    write_set(target)
+    whole = _benchmarks.is_pulled
+    calls: list[Path] = []
+
+    def late(directory: Path) -> bool:  # not there at the first look, there ever after
+        calls.append(directory)
+        return len(calls) > 1 and whole(directory)
+
+    monkeypatch.setattr(_benchmarks, "is_pulled", late)
+
+    assert pull_benchmark("scifact") == target
 
 
 def test_a_cache_that_cannot_be_written_is_a_karazhan_error(cache: Path) -> None:

@@ -324,7 +324,8 @@ it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only wor
 - **Stop words.** For that second step, English stop words (`the`, `of`, `how`, `what`, `is` and the
   like; the list is `STOP_WORDS` in `_attumen.py`) are left out, so that a passage is not found for sharing
   only those, unless the query holds nothing else. A stop word inside a phrase of several words, and a prefix
-  (`the*`), are kept. The list is English only.
+  (`the*`), are kept. The list is English only, and contractions such as `what's` are not on it: they count
+  as words.
 - **The common-word rule.** Also for that second step, a word found in more than half of all the passages
   of the tower is left out, since it tells passages apart too little to rank by and makes the search slow,
   unless every word left is that common. The first step still needs every word, stop words included.
@@ -423,24 +424,28 @@ karazhan eval pull NAME [--json]                                        # downlo
 ```
 
 A question has `id` (not empty, unique), `question`, `answers` (empty when the corpus holds no answer) and
-optionally `stratum`, a group whose scores are reported apart (default `all`). An answer has `path` (the
+optionally `stratum`, a group whose scores are reported apart (default `default`; `overall` is reserved, as it
+labels all the questions together). An answer has `path` (the
 document's path in its source, with `/` between folders) and optionally `source` (the source's name),
 `lines` (`[first, last]`, 1-based and inclusive; without it the whole document answers) and `grade` (a whole
-number of at least 1, default 1: how well it answers). Any other key or type is an error that names the file
+number from 1 to 1000, default 1: how well it answers). Any other key or type is an error that names the file
 and the line, and so is an answer that names a document the tower does not have: a mistyped path must not
 read as a bad score.
 
 **A set** is a folder of `set.json` (`name`, `version` and `license`, all strings), `questions.jsonl` (a
 golden file) and `corpus/` (the documents). `--set` indexes `corpus/` as the source `corpus` into a tower in
-a temporary folder, which is removed afterwards; a file that the sync skips stops the evaluation, as a corpus
-read in part would score wrong. A checkout of this repository has one in `tests/evaluation/`.
+a temporary folder, which is removed afterwards. A file that the sync skips, or one that the ignore rules
+leave out, stops the evaluation, as a corpus read in part would score wrong (a `.git` folder at the top of
+`corpus/` does not count); a file of an unsupported type is not scored. A checkout of this repository has a set in `tests/evaluation/`.
 
 `karazhan eval pull NAME` makes a set of a public benchmark in its BEIR packaging, `scifact` or `nfcorpus`,
 and `--set NAME` then scores it (a folder of that name that holds `set.json` wins). It is the only part of an
 evaluation that uses the network: the download is checked against a pinned size and SHA-256, its licence
-and home page are printed first, and a benchmark already there is not downloaded again. The data is not
-part of Karazhan and its licence is its own. It is kept in `KARAZHAN_CACHE`, or else in `karazhan/` under
-`~/.cache` (`XDG_CACHE_HOME`), `~/Library/Caches` on macOS or `%LOCALAPPDATA%` on Windows.
+and home page are printed first (for `nfcorpus` no licence is named, only the home page that has its terms),
+and a benchmark already there is not downloaded again. The data is not part of Karazhan and its licence is
+its own. It is kept in `KARAZHAN_CACHE`, or else in `karazhan/` under `~/.cache` (`XDG_CACHE_HOME`),
+`~/Library/Caches` on macOS or `%LOCALAPPDATA%` on Windows. A pull that is killed can leave a hidden
+`.scifact-...` or `.nfcorpus-...` folder in `benchmarks/` there, which is safe to delete.
 
 **The metrics** are computed per question from the first ten passages of the search. A passage finds an
 answer when it is of that document (and source, if the answer names one) and its lines overlap the answer's;
@@ -449,7 +454,9 @@ an answer counts once, at the first passage that finds it.
 - `recall@5`, `recall@10`: the share of the answers found in the first five and the first ten passages.
 - `mrr@10`: one over the rank of the first passage that finds an answer, 0 when none does.
 - `ndcg@10`: each rank gains the grades of the answers it newly finds, discounted by log2(rank + 1), over
-  what the best order would gain (the grades from high to low, one a rank); at most 1.
+  what the best order would gain (the grades from high to low, one a rank); at most 1. One passage can find
+  several answers, so `ndcg@10` can reach 1.0 while an answer is still missing: read recall beside it, above
+  all when chunk sizes change.
 
 A score is the mean over the questions of a stratum, or of all, that have an answer; the `questions` column
 counts every question. A question without an answer only counts towards the line that says how many of them
@@ -458,11 +465,17 @@ of one set compare with each other, not with those of another set. Benchmark sco
 (ten passages can come from fewer than ten documents), so they are **not comparable** with published
 leaderboards, which rank documents.
 
-**Comparing.** `--baseline REPORT` takes an earlier `--json` document of the same questions (the same golden
-file or set, byte for byte) and pairs the two question by question. For every metric overall, and `ndcg@10`
-per stratum, it prints both means, the mean difference and its 95 % bootstrap interval (10,000 resamples with
-a fixed seed): `worse` when the whole interval is below zero, `better` when it is above, else `no significant
-change`. The exit code is 0 whatever the scores are.
+The table names, under the set, a short `fingerprint` of what the tower was built with; `--json` has it
+whole.
+
+**Comparing.** `--baseline REPORT` takes an earlier `--json` document of the same questions and pairs the two
+question by question. The questions must be the same byte for byte: the golden file, or the set's `set.json`,
+`questions.jsonl` and the documents of `corpus/` (a file no parser reads, such as `.DS_Store`, does not
+count). For every metric overall, and `ndcg@10` per stratum, it prints both means, the mean difference and
+its 95 % bootstrap interval (10,000 resamples with a fixed seed): `worse` when the whole interval is below
+zero, `better` when it is above, else `no significant change`. A verdict means little for a handful of
+questions: with one, any change counts. When the two fingerprints differ, a note names the parts that do. The
+exit code is 0 whatever the scores are.
 
 `--json` prints `schema_version`, `mode` (`lexical`), `set` (`name`, `version`, `digest`; for a golden file
 the name is the file's and the version null), `fingerprint` (what the tower was built with, as in `status`),
@@ -611,6 +624,7 @@ release may break a public item, with a release-notes entry. Machine-readable ou
 | [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md) | What is planned, phase by phase, with the owner's decisions |
 | [`RELEASE_NOTES.md`](https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md) | What changed in each release |
 | [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | The threat model, how to report a vulnerability, and the supported versions |
+| [`THIRD_PARTY_NOTICES.md`](https://github.com/Deluha/karazhan/blob/main/THIRD_PARTY_NOTICES.md) | What the repository holds that others wrote, and its licences |
 | [`CODE_OF_CONDUCT.md`](https://github.com/Deluha/karazhan/blob/main/CODE_OF_CONDUCT.md) | How we treat each other |
 
 ## License

@@ -7,19 +7,20 @@ weights, chunking, what is embedded, fusion, result shaping. A parser change tha
 the rule that decides what is significant.
 
 1. **Score before.** On the unchanged code, for the bundled set and each held-out set:
-   `karazhan eval --set tests/evaluation --json > <scratch>/before.json`, then the same with
-   `--set scifact` and `--set nfcorpus` (`karazhan eval pull NAME` fetches each once; it needs the network).
+   `karazhan eval --set tests/evaluation --json > <scratch>/before-<set>.json`, then the same with
+   `--set scifact` and `--set nfcorpus`, one file per set (`karazhan eval pull NAME` fetches each once; it
+   needs the network).
 2. **State the hypothesis.** Which stratum should move, and why. Try variants outside the repository; keep one.
-3. **Score after.** The same commands with `--baseline <scratch>/before.json`. A difference counts only when
-   its interval leaves out zero.
+3. **Score after.** The same commands with `--baseline <scratch>/before-<set>.json`. A difference counts
+   only when its interval leaves out zero. One passage can satisfy several answers, so nDCG can reach 1.0
+   while an answer is missing: read recall beside it, above all when chunk sizes change.
 4. **Decide on held-out evidence.** A default changes only when the bundled set gets better and no held-out
    set gets significantly worse. A gain on the bundled set alone is tuning to it. No measurable difference
    means no change: keep the simpler form.
 5. **Never fit the questions to the code.** Correct a golden question only when it is wrong whatever the
    retriever does, in a commit of its own, with the scores before and after.
-6. **Move the baseline.** `python tools/check_retrieval.py --update`, in the commit that changes the scores.
-   The `retrieval` step of the verify fails on a significant drop; the owner signs one off before the
-   baseline follows it down.
+6. **Mind the baseline.** [CONTRIBUTING.md](../../../../CONTRIBUTING.md#qa-gates) says when it moves and
+   when it stays; a move goes in the commit that changes the scores.
 7. **Mind what goes stale.** A tokenizer change is a migration ([schema-changes.md](schema-changes.md)); a
    chunker or parser change raises its version ([adding-a-parser.md](adding-a-parser.md)).
 8. **Check the latency.** `KARAZHAN_LATENCY=1 uv run pytest tests/test_latency.py -s --no-cov`.

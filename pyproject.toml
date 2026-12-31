@@ -55,6 +55,7 @@ include = [
     "LICENSE",
     "README.md",
     "RELEASE_NOTES.md",
+    "THIRD_PARTY_NOTICES.md",
     "pyproject.toml",
 ]
 # The evaluation set is for a checkout only: its documents are other projects' (THIRD_PARTY_NOTICES.md).

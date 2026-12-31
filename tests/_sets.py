@@ -98,12 +98,26 @@ def beir_zip(
 
 
 @contextmanager
-def serving(files: Mapping[str, bytes], monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    """Serve ``files`` by name over HTTP on the loopback; yield the base URL, ending in ``/``."""
+def serving(
+    files: Mapping[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    answers: Mapping[str, tuple[int, str, Mapping[str, str]]] | None = None,
+) -> Iterator[str]:
+    """Serve ``files`` by name over HTTP on the loopback; yield the base URL, ending in ``/``.
+
+    ``answers`` gives a name a status, its reason phrase and headers instead, such as a redirect.
+    """
     monkeypatch.setenv("no_proxy", "*")  # a proxy of the environment must not see the loopback
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if found := (answers or {}).get(self.path.lstrip("/")):
+                status, phrase, headers = found
+                self.send_response(status, phrase)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                return
             body = files.get(self.path.lstrip("/"))
             if body is None:
                 self.send_error(404)

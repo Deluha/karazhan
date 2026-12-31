@@ -281,8 +281,12 @@ def snapshot(connection: sqlite3.Connection) -> Iterator[None]:
     """One deferred read transaction: every read of the block sees the tower as of one moment.
 
     Without it each read is a transaction of its own, and a write committed in between (write-ahead
-    logging lets one) shows a rewritten passage in its old and its new version at once.
+    logging lets one) shows a rewritten passage in its old and its new version at once. Inside a
+    transaction that is already open, that one is the snapshot, and it is left open.
     """
+    if connection.in_transaction:
+        yield
+        return
     with _transaction(connection, "BEGIN"):
         yield
 

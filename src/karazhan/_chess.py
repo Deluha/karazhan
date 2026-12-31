@@ -15,7 +15,9 @@ from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, reas
 
 DEPTH = 10  # how many results of a question are scored
 METRICS = ("recall_at_5", "recall_at_10", "mrr_at_10", "ndcg_at_10")
-DEFAULT_STRATUM = "all"
+DEFAULT_STRATUM = "default"
+OVERALL = "overall"  # the label of all the questions together, so no stratum may take it
+MAX_GRADE = 1000  # far above any judgement scale, and far below where the gain overflows a float
 DECIMALS = 6  # of a metric in a document, and so of what a comparison can tell apart
 RESAMPLES = 10_000  # of the bootstrap
 _SCALE: int = 10**DECIMALS
@@ -101,10 +103,11 @@ def as_string(value: object, what: str) -> str:
     return value
 
 
-def _as_count(value: object, what: str, least: int) -> int:
+def _as_count(value: object, what: str, least: int, most: int | None = None) -> int:
     # Not isinstance: a JSON true is a Python int.
-    if type(value) is not int or value < least:
-        raise ValueError(f"{what} must be a whole number of at least {least}")
+    if type(value) is not int or value < least or (most is not None and value > most):
+        wanted = f"of at least {least}" if most is None else f"from {least} to {most}"
+        raise ValueError(f"{what} must be a whole number {wanted}")
     return value
 
 
@@ -121,7 +124,7 @@ def _answer(value: object) -> Answer:
         path=as_string(row["path"], "'path'"),
         source=as_string(row["source"], "'source'") if "source" in row else None,
         lines=lines,
-        grade=_as_count(row.get("grade", 1), "'grade'", 1),
+        grade=_as_count(row.get("grade", 1), "'grade'", 1, MAX_GRADE),
     )
 
 
@@ -130,10 +133,13 @@ def _question(value: object) -> Question:
     answers = row["answers"]
     if not isinstance(answers, list):
         raise ValueError("'answers' must be a list")
+    stratum = as_string(row.get("stratum", DEFAULT_STRATUM), "'stratum'")
+    if stratum == OVERALL:
+        raise ValueError(f"the stratum {OVERALL!r} is reserved for all the questions together")
     return Question(
         id=as_string(row["id"], "'id'"),
         text=as_string(row["question"], "'question'"),
-        stratum=as_string(row.get("stratum", DEFAULT_STRATUM), "'stratum'"),
+        stratum=stratum,
         answers=tuple(map(_answer, answers)),
     )
 
@@ -172,8 +178,13 @@ def load_golden(path: Path) -> Golden:
     return Golden(tuple(questions.values()), hashlib.sha256(data).hexdigest())
 
 
-def require_documents(questions: Sequence[Question], documents: Set[tuple[str, str]]) -> None:
-    """Raise unless every answer names a document of ``documents``, pairs of source and path."""
+def require_documents(
+    questions: Sequence[Question], documents: Set[tuple[str, str]], absent: str
+) -> None:
+    """Raise unless every answer names a document of ``documents``, pairs of source and path.
+
+    ``absent`` ends the message: what a missing document means to the caller, and the remedy.
+    """
     paths = {path for _source, path in documents}
     missing: dict[tuple[str | None, str], None] = {}  # in order, each once
     for question in questions:
@@ -189,10 +200,7 @@ def require_documents(questions: Sequence[Question], documents: Set[tuple[str, s
     source, path = next(iter(missing))
     name = printable(path if source is None else f"{source}/{path}")
     more = f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""
-    raise KarazhanError(
-        f"a golden answer names {name}{more}, which the tower does not have; check the path,"
-        ' or run "karazhan sync"'
-    )
+    raise KarazhanError(f"a golden answer names {name}{more}, {absent}")
 
 
 def _rounded(value: float | None) -> float | None:

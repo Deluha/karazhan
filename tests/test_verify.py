@@ -30,6 +30,24 @@ def test_a_failing_step_fails_the_run_and_shows_its_output(
     assert "broken" in captured.err
 
 
+@pytest.mark.parametrize(("notices", "shown"), [(True, True), (False, False)])
+def test_a_passing_step_is_quiet_unless_its_notices_are_asked_for(
+    notices: bool, shown: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    says = "import sys; print('a table'); print('keep the gain', file=sys.stderr)"
+    step = verify.Step("says", ("-c", says), notices=notices)
+
+    assert verify.main([step]) == 0
+
+    captured = capsys.readouterr()
+    assert ("keep the gain" in captured.err) == shown
+    assert "a table" not in captured.out + captured.err
+
+
+def test_the_retrieval_step_is_heard_when_it_passes() -> None:
+    assert [step.name for step in verify.STEPS if step.notices] == ["retrieval"]
+
+
 def test_the_standard_gates_are_lint_format_checkers_types_retrieval_and_tests() -> None:
     assert [step.name for step in verify.STEPS] == [
         "lint",

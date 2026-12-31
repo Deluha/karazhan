@@ -14,6 +14,8 @@ from karazhan import (
     QuestionScore,
     SearchResult,
     Tower,
+    _attumen,
+    _moroes,
     compare,
 )
 from karazhan._chess import Answer, Question, load_golden, load_report, score
@@ -136,7 +138,7 @@ def test_a_golden_file_reads_its_defaults_and_skips_blank_lines(tmp_path: Path) 
     loaded = load_golden(path)
 
     [found] = loaded.questions
-    assert found == Question("q", "a\u2028b", "all", (wanted("a.md"),))
+    assert found == Question("q", "a\u2028b", "default", (wanted("a.md"),))
     assert len(loaded.digest) == 64
 
 
@@ -165,7 +167,13 @@ def with_answer(**extra: object) -> str:
         (with_answer(lines=[1]), "'lines' must be a list"),
         (with_answer(lines=[0, 2]), "the first line must be a whole number of at least 1"),
         (with_answer(lines=[3, 2]), "the last line must be a whole number of at least 3"),
-        (with_answer(grade=0), "'grade' must be a whole number of at least 1"),
+        (with_answer(grade=0), "'grade' must be a whole number from 1 to 1000"),
+        (with_answer(grade=1001), "'grade' must be a whole number from 1 to 1000"),
+        (with_answer(grade=10**400), "'grade' must be a whole number from 1 to 1000"),
+        (
+            '{"id": "a", "question": "b", "answers": [], "stratum": "overall"}',
+            "the stratum 'overall' is reserved",
+        ),
         (with_answer(grade=True), "'grade' must be a whole number"),
         (with_answer(grade=1.5), "'grade' must be a whole number"),
         (GOOD, "the id 'one' is used twice"),
@@ -242,8 +250,38 @@ def test_an_answer_that_names_no_document_is_an_error_not_a_bad_score(
         ],
     )
 
-    with tower, pytest.raises(KarazhanError, match=r"names notes/animals\.md \(and 1 more\)"):
+    with (
+        tower,
+        pytest.raises(KarazhanError, match=r"names notes/animals\.md \(and 1 more\)") as caught,
+    ):
         tower.evaluate(path)
+    assert str(caught.value).endswith('check the path, or run "karazhan sync"')
+
+
+def test_a_sync_during_an_evaluation_does_not_show_in_its_report(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write_golden(tmp_path / "golden.jsonl", QUESTIONS)
+    search = _attumen.search
+    removed: list[int] = []
+
+    def search_then_sync(
+        connection: _moroes.Connection, query: str, limit: int
+    ) -> list[SearchResult]:
+        found = search(connection, query, limit)
+        if not removed:  # after the first question, another writer takes a later one's answer away
+            (tmp_path / "docs" / "tools.txt").unlink()
+            with Tower.open(tmp_path) as other:
+                removed.append(other.sync().removed)
+        return found
+
+    monkeypatch.setattr(_attumen, "search", search_then_sync)
+
+    with tower:
+        report = tower.evaluate(path)
+
+    assert removed == [1]
+    assert report.overall.recall_at_5 == 1.0
 
 
 def report_of(*values: float | None, stratum: str = "all", digest: str = "d") -> EvalReport:

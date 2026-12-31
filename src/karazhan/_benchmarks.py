@@ -3,11 +3,13 @@
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import tempfile
 import textwrap
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,12 +18,18 @@ from karazhan import _chess
 from karazhan._chess import EvalReport
 from karazhan._download import cache_directory, download
 from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, reason
+from karazhan._ignore import IgnoreRules
+from karazhan._parsers import parser_for
 from karazhan._sources import DirectorySource
 from karazhan._tower import PathLike, SyncReport, Tower
+
+logger = logging.getLogger(__name__)
 
 SET_FILE = "set.json"
 QUESTIONS_FILE = "questions.jsonl"
 CORPUS_NAME = "corpus"  # the folder of a set's documents, and the name of the source it becomes
+# How an answer's document that a set's corpus lacks is reported: no sync can bring it.
+_NOT_IN_CORPUS = f"which {CORPUS_NAME}/ does not hold as an indexed document; check the path"
 # A benchmark's document id becomes a file name, so nothing that could name another folder.
 DOCUMENT_ID = re.compile(r"[A-Za-z0-9_-]+")
 WRAP_COLUMNS = 100
@@ -123,7 +131,8 @@ def _convert_beir(archive: Path, benchmark: Benchmark, destination: Path) -> Non
             ]
         if not questions or len(questions) != len(judged):
             raise ValueError("the test judgements and the queries do not match")
-    except (KeyError, ValueError, zipfile.BadZipFile) as error:
+    # RuntimeError: an encrypted member, or a compression method zipfile does not have.
+    except (KeyError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error) as error:
         raise KarazhanError(f"the {name} archive is not the BEIR dataset expected: {error}") from (
             error
         )
@@ -191,12 +200,18 @@ def pull_benchmark(name: str) -> Path:
         return target
     try:
         if os.path.lexists(target):
+            if is_pulled(target):  # another pull finished since the check above
+                return target
             raise KarazhanError(f"{target} is not a whole benchmark; remove it and pull again")
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
             prefix=f".{name}-", dir=target.parent, ignore_cleanup_errors=True
         ) as scratch:
             archive, built = Path(scratch, "archive.zip"), Path(scratch, "set")
+            # Warnings, so that a caller sees them without setting up logging: what is about to
+            # be fetched is others' data, under its own terms.
+            logger.warning("%s licence: %s (%s)", name, benchmark.license, benchmark.homepage)
+            logger.warning("downloading %s", benchmark.url)
             download(benchmark.url, benchmark.sha256, benchmark.size, archive)
             benchmark.convert(archive, benchmark, built)
             try:
@@ -260,21 +275,19 @@ def _read_manifest(path: Path) -> tuple[str, str]:
 
 
 def set_digest(directory: Path) -> str:
-    """The SHA-256 of a set: ``set.json``, the questions and every file below ``corpus/``."""
+    """The SHA-256 of a set: ``set.json``, the questions and the documents below ``corpus/``.
 
-    def refuse(error: OSError) -> None:
-        raise error
-
+    The documents are the files the corpus source offers and a parser reads, so a stray
+    ``.DS_Store`` or ``Thumbs.db`` does not change it.
+    """
     digest = hashlib.sha256()
     try:
+        scan = DirectorySource(directory / CORPUS_NAME, {}).scan(IgnoreRules())
         names = [SET_FILE, QUESTIONS_FILE]
-        for folder, _folders, files in os.walk(directory / CORPUS_NAME, onerror=refuse):
-            paths = (Path(folder, file) for file in files)
-            names += [p.relative_to(directory).as_posix() for p in paths if p.is_file()]
+        names += [f"{CORPUS_NAME}/{file.path}" for file in scan.files if parser_for(file.path)]
         for name in sorted(names):
             content = hashlib.sha256((directory / name).read_bytes()).hexdigest()
-            line = f"{name}\0{content}\n"
-            digest.update(line.encode("utf-8", "surrogatepass"))  # any file name the system gives
+            digest.update(f"{name}\0{content}\n".encode())
     except OSError as error:
         raise KarazhanError(
             f"cannot read the set {printable(str(directory))}: {reason(error)}"
@@ -282,8 +295,18 @@ def set_digest(directory: Path) -> str:
     return digest.hexdigest()
 
 
-def _require_complete(report: SyncReport) -> None:
-    """A corpus that was read in part would score wrong."""
+def _require_complete(report: SyncReport, corpus: Path) -> None:
+    """A corpus that was read in part would score wrong.
+
+    A file no parser reads is no part of it, but one that the ignore rules leave out is.
+    """
+    # The corpus may be the top of a git work tree: its .git folder is no document of the set.
+    ignored = sum(source.ignored for source in report.sources) - int(os.path.isdir(corpus / ".git"))
+    if ignored:
+        raise KarazhanError(
+            f"cannot score the set: the ignore rules leave out {ignored} of the files and folders"
+            f" of {CORPUS_NAME}/; move them out of it, or remove the rule that names them"
+        )
     skipped = [file for source in report.sources for file in source.skipped]
     if not skipped:
         return
@@ -314,5 +337,7 @@ def evaluate_set(where: PathLike) -> EvalReport:
     ):
         # Not auto: a corpus that is the top of a git work tree is still read as a folder.
         tower.add_source(directory / CORPUS_NAME, name=CORPUS_NAME, kind=DirectorySource.kind)
-        _require_complete(tower.sync())
-        return tower._evaluate(golden.questions, name=name, version=version, digest=digest)
+        _require_complete(tower.sync(), directory / CORPUS_NAME)
+        return tower._evaluate(
+            golden.questions, name=name, version=version, digest=digest, absent=_NOT_IN_CORPUS
+        )

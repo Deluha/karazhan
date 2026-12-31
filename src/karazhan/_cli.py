@@ -3,6 +3,7 @@
 A command parses its arguments, calls the engine and renders the result; it holds no other logic.
 """
 
+import hashlib
 import io
 import json
 import logging
@@ -40,7 +41,7 @@ from karazhan import (
     pull_benchmark,
 )
 from karazhan._benchmarks import BENCHMARKS, benchmark_directory, is_pulled, pulled_to_dict
-from karazhan._chess import METRICS, load_report
+from karazhan._chess import METRICS, OVERALL, load_report
 from karazhan._curator import progress
 from karazhan._errors import printable, size_text
 from karazhan._parsers import PARSERS
@@ -717,22 +718,43 @@ def _comparison_row(stratum: str, metric: str, found: Difference) -> tuple[str, 
 
 def _comparison_text(comparison: EvalComparison) -> str:
     """Every metric overall, and before that the nDCG of each stratum when there are several."""
+    if not comparison.overall:
+        return "nothing to compare: no question has an answer"
     several = comparison.strata if len(comparison.strata) > 1 else {}
     rows = [
         _comparison_row(name, "ndcg_at_10", found["ndcg_at_10"]) for name, found in several.items()
     ]
-    rows += [_comparison_row("all", metric, found) for metric, found in comparison.overall.items()]
+    rows += [
+        _comparison_row(OVERALL, metric, found) for metric, found in comparison.overall.items()
+    ]
     header = ("stratum", "metric", "before", "after", "difference", "95% interval", "verdict")
     return _table(header, rows, right=frozenset(range(2, 5)))
 
 
-def _eval_text(report: EvalReport, comparison: EvalComparison | None) -> str:
+def _short_fingerprint(fingerprint: dict[str, object]) -> str:
+    """Twelve characters that stand for what a tower was built with; ``--json`` has it whole."""
+    return hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _fingerprint_note(before: dict[str, object], after: dict[str, object]) -> str | None:
+    """What to say when a baseline was scored against a tower built another way, else None."""
+    differ = [
+        printable(key) for key in sorted({*before, *after}) if before.get(key) != after.get(key)
+    ]
+    if not differ:
+        return None
+    return f"note: the baseline's fingerprint differs from this one in {', '.join(differ)}"
+
+
+def _eval_text(
+    report: EvalReport, earlier: EvalReport | None, comparison: EvalComparison | None
+) -> str:
     name = report.set_name
     if report.set_version is not None:
         name = f"{name} {report.set_version}"
     strata = report.strata
     groups = [*strata.items()] if len(strata) > 1 else []
-    groups.append(("all", report.overall))
+    groups.append((OVERALL, report.overall))
     header = ("stratum", "questions", *map(_label, METRICS))
     rows = [
         (
@@ -744,6 +766,7 @@ def _eval_text(report: EvalReport, comparison: EvalComparison | None) -> str:
     ]
     lines = [
         f"{printable(name)}, {printable(report.mode)} search",
+        f"fingerprint {_short_fingerprint(report.fingerprint)}",
         _table(header, rows, right=frozenset(range(1, len(header)))),
     ]
     missing = report.no_answer
@@ -752,8 +775,9 @@ def _eval_text(report: EvalReport, comparison: EvalComparison | None) -> str:
             f"no answer: {_count(missing['questions'], 'question')},"
             f" {missing['empty']} returned nothing"
         )
-    if comparison is not None:
-        lines += ["", _comparison_text(comparison)]
+    if earlier is not None and comparison is not None:
+        note = _fingerprint_note(earlier.fingerprint, report.fingerprint)
+        lines += ["", *([note] if note else []), _comparison_text(comparison)]
     return "\n".join(lines)
 
 
@@ -811,7 +835,7 @@ def evaluation(
     if earlier is not None:
         comparison = compare(earlier, report)
         document["comparison"] = comparison._fields()
-    _show(document, as_json, _eval_text(report, comparison))
+    _show(document, as_json, _eval_text(report, earlier, comparison))
 
 
 @evaluation.command("pull", cls=_TowerlessCommand)
@@ -824,12 +848,7 @@ def eval_pull(as_json: bool, name: str) -> None:
     """
     benchmark = BENCHMARKS[name]
     downloading = not is_pulled(benchmark_directory(benchmark))
-    if downloading:
-        click.echo(
-            f"karazhan: {name} licence: {benchmark.license} ({benchmark.homepage})", err=True
-        )
-        click.echo(f"karazhan: downloading {benchmark.url}", err=True)
-    path = pull_benchmark(name)
+    path = pull_benchmark(name)  # which says what it downloads, once it is about to
     _show(pulled_to_dict(benchmark, path, downloading), as_json, str(path))
     if not (as_json or downloading):
         click.echo(f"karazhan: {name} is already there; nothing was downloaded", err=True)

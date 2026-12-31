@@ -19,7 +19,7 @@ part in Karazhan.
 | Folder | What | Licence | Where |
 |---|---|---|---|
 | `attrs/` | documentation of attrs 26.1.0 | MIT | `tests/evaluation/corpus/attrs/` holds its licence |
-| `click/` | documentation and module docstrings of click 8.5.1 | BSD-3-Clause | `tests/evaluation/corpus/click/` holds its licence |
+| `click/` | documentation and nine source modules (`src/*.py`) of click 8.5.1 | BSD-3-Clause | `tests/evaluation/corpus/click/` holds its licence |
 | `flask/` | documentation of flask 3.1.3 | BSD-3-Clause | `tests/evaluation/corpus/flask/` holds its licence |
 | `jinja2/` | documentation of jinja2 3.1.6 | BSD-3-Clause | `tests/evaluation/corpus/jinja2/` holds its licence |
 | `pytest/` | documentation of pytest 9.2.0 | MIT | `tests/evaluation/corpus/pytest/` holds its licence |

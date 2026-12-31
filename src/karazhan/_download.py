@@ -7,13 +7,18 @@ import hashlib
 import os
 import sys
 import tempfile
-from http.client import HTTPException  # noqa: TID251 - this module is the one that downloads
+from http.client import HTTPException, HTTPMessage  # noqa: TID251 - this module downloads
 from pathlib import Path
+from typing import IO
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import urlopen  # noqa: TID251 - this module is the one that downloads
+from urllib.request import (  # noqa: TID251 - this module is the one that downloads
+    HTTPRedirectHandler,
+    Request,
+    build_opener,
+)
 
-from karazhan._errors import KarazhanError
+from karazhan._errors import KarazhanError, printable
 
 CACHE_ENV = "KARAZHAN_CACHE"
 CHUNK_BYTES = 1 << 16
@@ -24,7 +29,11 @@ def cache_directory() -> Path:
     """Where pulled files are kept: ``KARAZHAN_CACHE``, else the platform's cache folder."""
     named = os.environ.get(CACHE_ENV)
     if named:
-        return Path(named).resolve()
+        try:
+            return Path(named).resolve()
+        except (OSError, RuntimeError) as error:  # no current directory left, or a link loop
+            why = printable(str(error))
+            raise KarazhanError(f"cannot use {CACHE_ENV}: {why}") from error
     # A variable, not sys.platform itself: mypy would call the other branches unreachable.
     platform = sys.platform
     try:
@@ -42,6 +51,27 @@ def cache_directory() -> Path:
     return base / "karazhan"
 
 
+class _Redirects(HTTPRedirectHandler):
+    """Redirects to the web only, and to https only from an https address."""
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> Request | None:
+        secure = urlsplit(req.full_url).scheme == "https"
+        allowed = ("https",) if secure else ("https", "http")
+        if urlsplit(newurl).scheme not in allowed:
+            fp.close()
+            wanted = " or ".join(allowed)
+            raise URLError(f"redirected to {newurl}, which is not an {wanted} address")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def download(url: str, sha256: str, size: int, destination: Path) -> None:
     """Fetch ``url`` into ``destination``: ``size`` bytes with that SHA-256, or no file at all.
 
@@ -57,7 +87,7 @@ def download(url: str, sha256: str, size: int, destination: Path) -> None:
         digest, received = hashlib.sha256(), 0
         with (
             open(handle, "wb") as output,
-            urlopen(url, timeout=TIMEOUT_SECONDS) as response,  # noqa: S310 - scheme checked
+            build_opener(_Redirects).open(url, timeout=TIMEOUT_SECONDS) as response,
         ):
             while chunk := response.read(CHUNK_BYTES):
                 received += len(chunk)
@@ -74,12 +104,14 @@ def download(url: str, sha256: str, size: int, destination: Path) -> None:
         if digest.hexdigest() != sha256:
             raise KarazhanError(f"{url} does not match its checksum; nothing was kept")
         os.replace(partial, destination)
-    except (OSError, HTTPException) as error:
+    except (OSError, HTTPException, ValueError) as error:  # ValueError: a malformed proxy or host
         # A URLError wraps the cause in its reason; an HTTPError says more as a whole.
         why: object = error
         if isinstance(error, URLError) and not isinstance(error, HTTPError):
             why = error.reason
-        raise KarazhanError(f"cannot download {url}: {why}") from error
+        # The server, or a proxy, chose some of these words: one line, nothing for the terminal.
+        said = printable(" ".join(str(why).split()))
+        raise KarazhanError(f"cannot download {url}: {said}") from error
     finally:
         if partial is not None:
             partial.unlink(missing_ok=True)

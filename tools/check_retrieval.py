@@ -1,11 +1,13 @@
-"""Chess Event's regression gate: ``python tools/check_retrieval.py [--update]``.
+"""Chess Event's regression gate: ``python tools/check_retrieval.py [--update [--accept-drop]]``.
 
 Scores the bundled set (``tests/evaluation``) and compares each mode of search with its committed
 baseline. A mode fails when its overall nDCG at 10 or recall at 10 is significantly worse
 (``ROADMAP.md``, *Measured retrieval*), or when its baseline is missing or was made from another
-set. A stratum's scores are shown, not gated. ``--update`` writes the current scores as the
-baselines.
-Prints a table and one line per problem for each mode, and exits 1 when there is a problem.
+set or mode. A stratum's scores are shown, not gated. ``--update`` writes the current scores as the
+baselines, but not over a higher score of the same set unless ``--accept-drop`` is given
+(``CONTRIBUTING.md`` says when a baseline moves).
+Prints a table and one line per problem for each mode, and exits 1 when there is a problem. The
+advice of a mode that passes goes to standard error, which ``tools/verify.py`` shows.
 """
 
 import argparse
@@ -15,7 +17,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from karazhan import EvalComparison, EvalReport, KarazhanError, compare, evaluate_set
-from karazhan._chess import load_report
+from karazhan._chess import OVERALL, load_report
 
 ROOT = Path(__file__).resolve().parent.parent
 EVALUATION = Path("tests", "evaluation")
@@ -23,6 +25,7 @@ EVALUATION = Path("tests", "evaluation")
 MODES: dict[str, Callable[[Path], EvalReport]] = {"lexical": evaluate_set}
 GATED = ("ndcg_at_10", "recall_at_10")
 UPDATE = "python tools/check_retrieval.py --update"
+ACCEPT_DROP = f"{UPDATE} --accept-drop"
 
 
 def baseline_path(root: Path, mode: str) -> Path:
@@ -36,7 +39,7 @@ def render_table(mode: str, report: EvalReport, comparison: EvalComparison | Non
         for name, scores in report.strata.items()
     ]
     rows += [
-        ("overall", metric, getattr(report.overall, metric), comparison and comparison.overall)
+        (OVERALL, metric, getattr(report.overall, metric), comparison and comparison.overall)
         for metric in GATED
     ]
     width = max(len(group) for group, *_ in rows)
@@ -61,7 +64,7 @@ def verdict(mode: str, comparison: EvalComparison) -> tuple[bool, str]:
         f"retrieval: {mode} {metric} is significantly worse than its baseline:"
         f" {found.before:.4f} to {found.after:.4f} (difference {found.difference:+.4f},"
         f" 95 % interval {found.low:+.4f} to {found.high:+.4f}); a significant drop needs the"
-        f' owner\'s sign-off (ROADMAP.md, "Measured retrieval"), and with it run "{UPDATE}"\n'
+        f' owner\'s sign-off (ROADMAP.md, "Measured retrieval"), and with it run "{ACCEPT_DROP}"\n'
         for metric, found in comparison.overall.items()
         if metric in GATED and found.worse
     ]
@@ -81,7 +84,7 @@ def write_baseline(path: Path, report: EvalReport) -> None:
     path.write_bytes(f"{json.dumps(report.to_dict(), indent=1)}\n".encode())
 
 
-def check_mode(mode: str, root: Path, update: bool) -> bool:
+def check_mode(mode: str, root: Path, update: bool, accept_drop: bool) -> bool:
     """Score one mode, print how it compares and, with ``update``, write its baseline."""
     path = baseline_path(root, mode)
     try:
@@ -91,27 +94,48 @@ def check_mode(mode: str, root: Path, update: bool) -> bool:
         return False
     comparison, problem = None, ""
     try:
-        comparison = compare(load_report(path), report)
+        baseline = load_report(path)
+        if baseline.mode != mode:
+            raise KarazhanError(f"the baseline is of the mode {baseline.mode!r}, not {mode!r}")
+        comparison = compare(baseline, report)
     except KarazhanError as error:
         problem = f'retrieval: {mode}: {error}; take a new baseline with "{UPDATE}"\n'
     sys.stdout.write(render_table(mode, report, comparison))
-    if update:
-        write_baseline(path, report)
-        sys.stdout.write(f"retrieval: {mode}: baseline written to {path}\n")
-        return True
-    if comparison is None:
+    passed = False
+    if comparison is not None:
+        passed, message = verdict(mode, comparison)
+        (sys.stderr if passed else sys.stdout).write(message)
+    elif not update:
         sys.stdout.write(problem)
-        return False
-    passed, message = verdict(mode, comparison)
-    sys.stdout.write(message)
-    return passed
+    if not update:
+        return passed
+    if comparison is not None and not accept_drop:
+        overall = comparison.overall  # empty when no question has an answer
+        lower = [metric for metric in GATED if overall and overall[metric].difference < 0]
+        if lower:
+            sys.stdout.write(
+                f"retrieval: {mode}: baseline not written, as {' and '.join(lower)} would go down;"
+                " it stays, so that small losses add up (CONTRIBUTING.md); with the maintainer's"
+                f' sign-off run "{ACCEPT_DROP}"\n'
+            )
+            return False
+    write_baseline(path, report)
+    sys.stdout.write(f"retrieval: {mode}: baseline written to {path}\n")
+    return True
 
 
 def main(arguments: Sequence[str] = (), root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--update", action="store_true", help="write the scores as the baselines")
+    parser.add_argument(
+        "--accept-drop",
+        action="store_true",
+        help="with --update, write them even when a score went down: a drop that is signed off",
+    )
     options = parser.parse_args(arguments)
-    passed = [check_mode(mode, root, options.update) for mode in MODES]
+    if options.accept_drop and not options.update:
+        parser.error("--accept-drop goes with --update")
+    passed = [check_mode(mode, root, options.update, options.accept_drop) for mode in MODES]
     return 0 if all(passed) else 1
 
 

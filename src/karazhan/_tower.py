@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 PathLike = str | os.PathLike[str]
 
+# How an answer's document that is not in the user's tower is reported, and the remedy.
+_NOT_IN_TOWER = 'which the tower does not have; check the path, or run "karazhan sync"'
+
 DIRECTORY_NAME = ".karazhan"
 BACKUPS_NAME = "backups"
 TOWER_ENV = "KARAZHAN_TOWER"
@@ -1017,11 +1020,18 @@ class Tower:
 
         The file is JSON Lines (see ``README.md``); its name and checksum go into the report. An
         answer that names a document the tower does not have is a ``KarazhanError``, as a mistyped
-        path must not read as a bad score. It reads the tower and writes nothing.
+        path must not read as a bad score. It reads the tower as of one moment, so a sync that
+        runs meanwhile does not show in the report, and writes nothing.
         """
         path = Path(golden)
         loaded = _chess.load_golden(path)
-        return self._evaluate(loaded.questions, name=path.name, version=None, digest=loaded.digest)
+        return self._evaluate(
+            loaded.questions,
+            name=path.name,
+            version=None,
+            digest=loaded.digest,
+            absent=_NOT_IN_TOWER,
+        )
 
     def _evaluate(
         self,
@@ -1030,10 +1040,15 @@ class Tower:
         name: str,
         version: str | None,
         digest: str,
+        absent: str,
     ) -> EvalReport:
-        """Score the questions of a set of that name, version and digest against this tower."""
-        with self._working("evaluate") as connection:
-            _chess.require_documents(questions, _moroes.document_paths(connection))
+        """Score the questions of a set of that name, version and digest against this tower.
+
+        ``absent`` is for an answer whose document is missing (``_chess.require_documents``).
+        """
+        # One snapshot: the documents checked and the fingerprint are those the questions see.
+        with self._working("evaluate") as connection, _moroes.snapshot(connection):
+            _chess.require_documents(questions, _moroes.document_paths(connection), absent)
             retriever = _chess.LexicalRetriever(connection)
             return EvalReport(
                 mode=retriever.mode,

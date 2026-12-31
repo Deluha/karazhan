@@ -704,13 +704,16 @@ golden-file format.
 
 Decided under the delegation (2026-12-31):
 
-- Corpus: 254 documents (3,170 passages) of the documentation of pytest, Flask, Jinja, Click, attrs, Trio,
-  Starlette, structlog (MIT or BSD-3-Clause) and SQLite (public domain), in Markdown, reStructuredText, HTML
-  and Python, unchanged, under `tests/evaluation/corpus/`, each with its licence; in neither the wheel nor the
-  sdist. The secret scan, the hooks, lint and types leave that folder alone.
+- Corpus: 253 documents (3,156 passages) of the documentation of pytest, Flask, Jinja, Click, attrs, Trio,
+  Starlette, structlog (MIT or BSD-3-Clause) and SQLite (public domain), and nine source modules of Click, in
+  Markdown, reStructuredText, HTML and Python, unchanged, under `tests/evaluation/corpus/`, each project with
+  its licence (SQLite needs none); in neither the wheel nor the sdist. The secret scan, the hooks, lint and
+  types leave that folder alone.
 - Golden set: 300 questions, 60 in each of five strata (`exact`, `question`, `paraphrase`, `spread`, `none`),
   drafted by a language model, each verified by a second agent that looked for the answer on its own; a
-  paraphrase shares no stemmed content word with the passages that answer it, checked by a script.
+  paraphrase shares no stemmed content word with the passages that answer it, checked by a script that is not
+  in the repository, against its own list of function words. With the shipped `STOP_WORDS` instead, 20 of the
+  60 share a stem, mostly of function words.
 - Golden file: JSON Lines with `id`, `question`, `stratum` and `answers` (`path`, and optionally `source`,
   `lines` and `grade`). An answer is a line range, not a passage, so it outlives a change of the chunker. A
   set is a folder of `set.json`, `questions.jsonl` and `corpus/`, scored in a throwaway tower.
@@ -727,7 +730,9 @@ Decided under the delegation (2026-12-31):
   `pull_benchmark`, `compare` and their result classes. Downloads go to the user's cache folder,
   `KARAZHAN_CACHE` when set.
 - No new dependency.
-- The lexical sweep (2026-12-31), nDCG at 10 as before → after and the interval of the difference:
+- The lexical sweep (2026-12-31), nDCG at 10 as before → after and the interval of the difference. Every row
+  is compared with the Phase 6 default (0.619 / 0.686 / 0.306), before the stop words were adopted and before
+  Click's `parser.py` left the corpus:
 
   | Change | Bundled | SciFact | NFCorpus | Decision |
   |---|---|---|---|---|
