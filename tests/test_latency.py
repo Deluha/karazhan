@@ -1,8 +1,13 @@
-"""The latency check of the design envelope: lexical search over 100,000 passages, warm process.
+"""The latency check of the design envelope: search over 100,000 passages in a warm process, lexical
+and vector.
 
 It builds a tower of generated text, so it runs only on request (``KARAZHAN_LATENCY=1``) and in the
 ``ci-latency`` job. The envelope says the 95th percentile stays under 100 ms; the check allows twice
 that, so that a busy shared runner does not fail a change that kept the promise.
+
+The vector search runs on random unit vectors of the default model's 384 dimensions, and the query's
+vector is random too: what is timed is the tower's share, the load of the vectors and the ranking,
+not a model. The envelope gives a hybrid search 500 ms, so the vector side is allowed half of it.
 """
 
 import itertools
@@ -14,13 +19,19 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
-from karazhan import Tower, _moroes
+from karazhan import Tower, _aran, _moroes
 from karazhan._chunker import Passage
+from karazhan._embedders import EMBEDDERS, HashingEmbedder
 from karazhan._moroes import DocumentRecord
+from karazhan._tower import EMBEDDING_MODEL_ENV, Layout
 from tests._towers import fresh_tower, writing
+
+if TYPE_CHECKING:
+    import numpy as np
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KARAZHAN_LATENCY") != "1",
@@ -36,6 +47,9 @@ TIMED = 200
 LIMIT = 10
 ENVELOPE_MS = 100.0
 MARGIN = 2.0  # the confirmed loose margin: CI runners are shared and slower than a laptop
+DIMENSIONS = 384  # of the default model's vectors
+VECTOR_SHARE_MS = 250.0  # of the 500 ms of a hybrid search
+VECTOR_BATCH = 10_000
 
 # The most frequent words of English prose and of questions, in rank order: they are in nearly every
 # passage, so a query made of them is the worst case for the index.
@@ -215,7 +229,8 @@ def test_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) ->
         values = []
         for _ in range(runs):
             started = time.perf_counter()
-            tower.search(query, limit=LIMIT, **filters)
+            sources, paths = filters.get("sources"), filters.get("paths")
+            tower.search(query, limit=LIMIT, sources=sources, paths=paths)
             values.append((time.perf_counter() - started) * 1000)
         _report(
             f"{label:12} n={len(values):3} p50={statistics.median(values):6.1f} ms"
@@ -227,3 +242,79 @@ def test_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) ->
         f" check {ENVELOPE_MS * MARGIN:.0f} ms)"
     )
     assert p95 < ENVELOPE_MS * MARGIN
+
+
+class RandomQueries(HashingEmbedder):
+    """An embedder of the default model's size whose vector of a query is a random one."""
+
+    dimensions = DIMENSIONS
+
+    def __init__(self) -> None:
+        import numpy as np
+
+        self._generator = np.random.default_rng(SEED + 1)
+
+    def embed_query(self, text: str) -> bytes:
+        return _unit_vectors(self._generator, 1)[0]
+
+
+def _unit_vectors(generator: "np.random.Generator", count: int) -> list[bytes]:
+    import numpy as np
+
+    values = generator.standard_normal((count, DIMENSIONS)).astype("<f4")
+    values /= np.linalg.norm(values, axis=1, keepdims=True)
+    return [row.tobytes() for row in values]
+
+
+def _embed_at_random(layout: Layout, fingerprint: dict[str, object]) -> None:
+    """Give every passage a random unit vector, through the store's own write path."""
+    import numpy as np
+
+    generator = np.random.default_rng(SEED)
+    with writing(layout, "wal") as connection:
+        current = {**_moroes.read_fingerprint(connection, layout), "embedding": fingerprint}
+        after = 0
+        while pending := _moroes.unembedded_passages(connection, after, VECTOR_BATCH):
+            vectors = _unit_vectors(generator, len(pending))
+            rows = [(p.id, False, vector) for p, vector in zip(pending, vectors, strict=True)]
+            _moroes.add_vectors(connection, rows, None if after else current)
+            after = pending[-1].id
+
+
+def test_vector_search_over_100000_passages_keeps_its_share_of_the_envelope(
+    tower: Tower, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tower.path.parent.parent
+    embedder = RandomQueries()
+    monkeypatch.setitem(EMBEDDERS, HashingEmbedder.name, lambda: embedder)
+    monkeypatch.setenv(EMBEDDING_MODEL_ENV, HashingEmbedder.name)
+    _embed_at_random(Layout(root), _aran._fingerprint(embedder))
+    with Tower.open(root) as vectored:
+        started = time.perf_counter()
+        assert len(vectored.search("cold", limit=LIMIT, mode="vector")) == LIMIT
+        cold = (time.perf_counter() - started) * 1000
+        for _ in range(WARM_UP):
+            vectored.search("warm", limit=LIMIT, mode="vector")
+        values = []
+        for _ in range(TIMED):
+            started = time.perf_counter()
+            vectored.search("timed", limit=LIMIT, mode="vector")
+            values.append((time.perf_counter() - started) * 1000)
+        filtered = []
+        for _ in range(TIMED // 4):
+            started = time.perf_counter()
+            vectored.search("timed", limit=LIMIT, mode="vector", paths=["area7/*"])
+            filtered.append((time.perf_counter() - started) * 1000)
+
+    p95 = _percentile(values, 0.95)
+    _report(f"vector cold  {cold:6.1f} ms (loads the vectors; not asserted)")
+    _report(
+        f"vector paths n={len(filtered):3} p50={statistics.median(filtered):6.1f} ms"
+        f" p95={_percentile(filtered, 0.95):6.1f} ms max={max(filtered):6.1f} ms (not asserted)"
+    )
+    _report(
+        f"vector       n={len(values):3} p50={statistics.median(values):6.1f} ms"
+        f" p95={p95:6.1f} ms max={max(values):6.1f} ms (envelope of hybrid 500 ms,"
+        f" check {VECTOR_SHARE_MS:.0f} ms)"
+    )
+    assert p95 < VECTOR_SHARE_MS

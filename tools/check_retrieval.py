@@ -3,7 +3,9 @@
 Scores the bundled set (``tests/evaluation``) and compares each mode of search with its committed
 baseline. A mode fails when its overall nDCG at 10 or recall at 10 is significantly worse
 (``ROADMAP.md``, *Measured retrieval*), or when its baseline is missing or was made from another
-set or mode. A stratum's scores are shown, not gated. ``--update`` writes the current scores as the
+set or mode. A stratum's scores are shown, not gated. The vector mode is scored with the hashing
+embedder, which needs no download: it guards the plumbing, the chunker and what is embedded, not
+the real model. ``--update`` writes the current scores as the
 baselines, but not over a higher score of the same set unless ``--accept-drop`` is given
 (``CONTRIBUTING.md`` says when a baseline moves).
 Prints a table and one line per problem for each mode, and exits 1 when there is a problem. The
@@ -11,18 +13,25 @@ advice of a mode that passes goes to standard error, which ``tools/verify.py`` s
 """
 
 import argparse
+import functools
 import json
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from karazhan import EvalComparison, EvalReport, KarazhanError, compare, evaluate_set
+from karazhan._benchmarks import score_set
 from karazhan._chess import OVERALL, load_report
+from karazhan._embedders import HashingEmbedder
 
 ROOT = Path(__file__).resolve().parent.parent
 EVALUATION = Path("tests", "evaluation")
-# Each mode of search and how the bundled set is scored with it. A later phase adds its own.
-MODES: dict[str, Callable[[Path], EvalReport]] = {"lexical": evaluate_set}
+# Each mode of search and how the bundled set is scored with it. A later phase adds its own. The
+# embedder is named here, whatever the environment says of an embedding model.
+MODES: dict[str, Callable[[Path], EvalReport]] = {
+    "lexical": evaluate_set,
+    "vector": functools.partial(score_set, mode="vector", model=HashingEmbedder.name),
+}
 GATED = ("ndcg_at_10", "recall_at_10")
 UPDATE = "python tools/check_retrieval.py --update"
 ACCEPT_DROP = f"{UPDATE} --accept-drop"

@@ -21,7 +21,7 @@ from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, reas
 from karazhan._ignore import IgnoreRules
 from karazhan._parsers import parser_for
 from karazhan._sources import DirectorySource
-from karazhan._tower import PathLike, SyncReport, Tower
+from karazhan._tower import PathLike, SyncReport, Tower, require_mode
 
 logger = logging.getLogger(__name__)
 
@@ -306,13 +306,26 @@ def _require_complete(report: SyncReport, corpus: Path) -> None:
     )
 
 
-def evaluate_set(where: PathLike) -> EvalReport:
-    """Score lexical search on a self-contained evaluation set.
+def evaluate_set(where: PathLike, mode: str = _chess.LexicalRetriever.mode) -> EvalReport:
+    """Score search on a self-contained evaluation set.
+
+    ``mode`` is the way of searching, as for ``Tower.search``. A lexical evaluation embeds nothing.
+    A vector one embeds the corpus and the questions with the configured embedding model (``auto``
+    meaning the default), which takes minutes for a public benchmark.
 
     ``where`` is a folder that holds ``set.json``, ``questions.jsonl`` and ``corpus/``, or the name
     of a pulled benchmark. The corpus is indexed into a tower of its own in a temporary folder,
     which is removed afterwards; the set is only read.
     """
+    return score_set(where, mode)
+
+
+def score_set(where: PathLike, mode: str, model: str | None = None) -> EvalReport:
+    """``evaluate_set``, with ``model`` instead of the configured embedding model when given.
+
+    For the offline retrieval gate, which scores vector search with the hashing embedder.
+    """
+    require_mode(mode)
     directory = _find_set(os.fspath(where))
     name, version = _read_manifest(directory / SET_FILE)
     golden = _chess.load_golden(directory / QUESTIONS_FILE)
@@ -323,11 +336,20 @@ def evaluate_set(where: PathLike) -> EvalReport:
         tempfile.TemporaryDirectory(prefix="karazhan-eval-", ignore_cleanup_errors=True) as scratch,
         Tower.create(scratch) as tower,
     ):
-        # Lexical search uses no vector, whatever the environment says of an embedding model.
-        tower._config = replace(tower._config, embedding_model=_aran.NONE)
+        if mode == _chess.VectorRetriever.mode:
+            model = model or tower._config.embedding_model
+            _aran.require_embedder(model)  # before the corpus is indexed for nothing
+        else:  # lexical search uses no vector, whatever the environment says of a model
+            model = _aran.NONE
+        tower._config = replace(tower._config, embedding_model=model)
         # Not auto: a corpus that is the top of a git work tree is still read as a folder.
         tower.add_source(directory / CORPUS_NAME, name=CORPUS_NAME, kind=DirectorySource.kind)
         _require_complete(tower.sync(), directory / CORPUS_NAME)
         return tower._evaluate(
-            golden.questions, name=name, version=version, digest=digest, absent=_NOT_IN_CORPUS
+            golden.questions,
+            name=name,
+            version=version,
+            digest=digest,
+            absent=_NOT_IN_CORPUS,
+            mode=mode,
         )

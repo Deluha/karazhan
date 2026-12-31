@@ -2,15 +2,17 @@
 
 import json
 import re
+import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from karazhan import Difference, EvalComparison, SearchResult, _attumen, _moroes
+from karazhan import Difference, EvalComparison, SearchResult, _aran, _attumen, _moroes
 from karazhan._benchmarks import set_digest
 from karazhan._chess import Question, load_golden, load_report
+from karazhan._embedders import NEEDS_EXTRA, HashingEmbedder
 from tests._sets import question as golden_question
 from tests._sets import write_set
 from tools import check_retrieval
@@ -52,6 +54,37 @@ def test_scores_equal_to_the_baseline_pass(root: Path, capsys: pytest.CaptureFix
     assert "overall  recall_at_10  1.0000  1.0000     +0.0000" in out
     assert "significantly" not in out
     assert err == ""
+
+
+@pytest.mark.parametrize("model", ["none", "auto"])
+def test_the_vector_mode_is_scored_with_the_hashing_embedder_whatever_the_environment_says(
+    model: str, root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("KARAZHAN_EMBEDDING_MODEL", model)
+
+    assert run(root, "--update") == 0
+    assert run(root) == 0
+
+    baseline = load_report(check_retrieval.baseline_path(root, "vector"))
+    assert baseline.mode == "vector"
+    assert baseline.fingerprint["embedding"] == {
+        **HashingEmbedder().fingerprint(),
+        "template": _aran.TEMPLATE_VERSION,
+    }
+    assert "retrieval, vector: small 2" in capsys.readouterr().out
+
+
+def test_without_numpy_the_vector_mode_fails_with_the_remedy(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(root, "--update")
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    capsys.readouterr()
+
+    assert run(root) == 1
+    out = capsys.readouterr().out
+    assert f"retrieval: vector: {NEEDS_EXTRA}" in out
+    assert "overall  recall_at_10  1.0000  1.0000     +0.0000" in out  # the lexical mode ran
 
 
 def test_a_significant_drop_fails_and_names_the_remedy(
@@ -98,7 +131,7 @@ def test_update_keeps_the_higher_baseline_until_the_drop_is_accepted(
     out = capsys.readouterr().out
     assert baseline.read_bytes() != higher
     assert ("needs the owner's sign-off" in out) == significant
-    assert out.endswith(f"baseline written to {baseline}\n")
+    assert f"baseline written to {baseline}\n" in out
 
 
 def test_accepting_a_drop_goes_with_update_only(

@@ -52,6 +52,7 @@ from karazhan._tower import (
     BACKUPS_NAME,
     DIRECTORY_NAME,
     MAX_LIMIT,
+    SEARCH_MODES,
     CreateResult,
     results_to_dict,
     sources_to_dict,
@@ -580,6 +581,13 @@ def _search_text(results: list[SearchResult]) -> str:
     type=click.Choice(sorted(PARSERS)),
     help="Only passages of documents of this file type; repeat for several.",
 )
+@click.option(
+    "--mode",
+    type=click.Choice(SEARCH_MODES),
+    default=SEARCH_MODES[0],
+    show_default=True,
+    help="lexical searches by the words of QUERY; vector by its meaning, with the embedding model.",
+)
 def search(
     tower_path: Path | None,
     as_json: bool,
@@ -588,17 +596,23 @@ def search(
     sources: tuple[str, ...],
     paths: tuple[str, ...],
     types: tuple[str, ...],
+    mode: str,
 ) -> None:
     """Find the passages that best answer QUERY, each with its citation.
 
-    A passage must hold every word of QUERY; when there are fewer than --limit, passages with some
-    of the words fill the rest. "Words in quotes" are a phrase and a word ending in * is a prefix.
+    In a lexical search a passage must hold every word of QUERY; when there are fewer than
+    --limit, passages with some of the words fill the rest. "Words in quotes" are a phrase and a
+    word ending in * is a prefix. With --mode vector the passages nearest QUERY in meaning are
+    found instead, among those that have a vector.
+
     The filters combine: a passage must match one value of each filter given. A QUERY that starts
     with - needs -- before it: karazhan search -- "-the".
     """
     with Tower.open(tower_path) as tower:
         started = time.perf_counter()
-        results = tower.search(query, limit=limit, sources=sources, paths=paths, types=types)
+        results = tower.search(
+            query, limit=limit, sources=sources, paths=paths, types=types, mode=mode
+        )
         milliseconds = int((time.perf_counter() - started) * 1000)
     if as_json:
         _show(results_to_dict(query, results), True, "")
@@ -608,8 +622,9 @@ def search(
         return
     click.echo(_search_text(results))
     if _is_terminal():
+        system = "Shade of Aran" if mode == "vector" else "Attumen"
         click.echo(
-            f"Attumen found {_count(len(results), 'passage')} in {milliseconds} ms", err=True
+            f"{system} found {_count(len(results), 'passage')} in {milliseconds} ms", err=True
         )
 
 
@@ -807,8 +822,15 @@ def _eval_text(
             f" {missing['empty']} returned nothing"
         )
     if earlier is not None and comparison is not None:
-        note = _fingerprint_note(earlier.fingerprint, report.fingerprint)
-        lines += ["", *([note] if note else []), _comparison_text(comparison)]
+        notes = []
+        if earlier.mode != report.mode:
+            notes.append(
+                f"note: the baseline is of {printable(earlier.mode)} search, this run of"
+                f" {printable(report.mode)} search"
+            )
+        if note := _fingerprint_note(earlier.fingerprint, report.fingerprint):
+            notes.append(note)
+        lines += ["", *notes, _comparison_text(comparison)]
     return "\n".join(lines)
 
 
@@ -831,6 +853,11 @@ def _eval_text(
     metavar="REPORT",
     help="Compare with an earlier --json report of the same questions.",
 )
+@click.option(
+    "--mode",
+    type=click.Choice(SEARCH_MODES),
+    help=f"The way of searching to score, as for search. Default: {SEARCH_MODES[0]}.",
+)
 @click.pass_context
 def evaluation(
     ctx: click.Context,
@@ -839,6 +866,7 @@ def evaluation(
     golden: Path | None,
     set_where: str | None,
     baseline: Path | None,
+    mode: str | None,
 ) -> None:
     """Score search against golden questions: --golden FILE or --set SET.
 
@@ -855,12 +883,13 @@ def evaluation(
     if set_where is not None and tower_path is not None:
         raise click.UsageError("--tower does not go with --set, which builds a tower of its own")
     earlier = None if baseline is None else load_report(baseline)
+    mode = mode or SEARCH_MODES[0]  # not the option's default: "eval pull" must see no option
     if golden is not None:
         with Tower.open(tower_path) as tower:
-            report = tower.evaluate(golden)
+            report = tower.evaluate(golden, mode=mode)
     else:
         with _progress_line(not as_json):
-            report = evaluate_set(str(set_where))
+            report = evaluate_set(str(set_where), mode)
     document = report.to_dict()
     comparison = None
     if earlier is not None:

@@ -46,6 +46,8 @@ MAX_FILE_SIZE_ENV = "KARAZHAN_MAX_FILE_SIZE"
 DEFAULT_MAX_FILE_SIZE = 1024**2
 EMBEDDING_MODEL_ENV = "KARAZHAN_EMBEDDING_MODEL"
 MAX_LIMIT = 2**63 - 1  # the largest integer SQLite binds, so the largest limit a search can take
+# The ways to search, the default first; each has its retriever in Chess Event.
+SEARCH_MODES = (_chess.LexicalRetriever.mode, _chess.VectorRetriever.mode)
 
 GITIGNORE = """\
 # A tower holds the text of the files it indexes, which can be private: never commit it.
@@ -590,6 +592,11 @@ def _values(chosen: str | Sequence[str] | None) -> tuple[str, ...]:
     return (chosen,) if isinstance(chosen, str) else tuple(chosen)
 
 
+def require_mode(mode: str) -> None:
+    if mode not in SEARCH_MODES:
+        raise ValueError(f"mode must be one of {', '.join(SEARCH_MODES)}, not {mode!r}")
+
+
 def _source_info(row: _moroes.SourceRow) -> SourceInfo:
     return SourceInfo(
         name=row.name,
@@ -734,6 +741,7 @@ class Tower:
         self._layout = layout
         self._config = config
         self._connection: _moroes.Connection | None = connection
+        self._vectors: _aran.VectorSearch | None = None
 
     @classmethod
     def create(cls, path: PathLike | None = None) -> Self:
@@ -761,6 +769,7 @@ class Tower:
         if self._connection is not None:
             self._connection.close()
             self._connection = None
+            self._vectors = None  # the model and the vectors held in memory
 
     def __enter__(self) -> Self:
         return self
@@ -782,6 +791,12 @@ class Tower:
             if not migrating:
                 _moroes.require_current(self._connection, self._layout)
             yield self._connection
+
+    def _vector_search(self) -> _aran.VectorSearch:
+        """The vector search of this tower, made when first asked for and then kept."""
+        if self._vectors is None:
+            self._vectors = _aran.VectorSearch(self._layout, self._config.embedding_model)
+        return self._vectors
 
     def status(self) -> Status:
         with self._working("read") as connection:
@@ -1054,23 +1069,36 @@ class Tower:
         sources: str | Sequence[str] | None = None,
         paths: str | Sequence[str] | None = None,
         types: str | Sequence[str] | None = None,
+        mode: str = _chess.LexicalRetriever.mode,
     ) -> list[SearchResult]:
         """The passages that best answer ``query``, best first, at most ``limit`` (at least 1).
 
-        Passages that hold every word come first; when there are fewer than ``limit`` and the
-        query has two words or more, passages that hold some of them fill the rest. That second
-        step leaves out English stop words (``the``, ``how``), unless the query holds nothing
-        else, and then a word found in more than half of all the passages, unless every word left
-        is. Text between a pair of ``"`` is a phrase, and a word that ends in ``*`` is a prefix;
-        neither a phrase of several words nor a prefix is a stop word. Nothing else in the query
-        is syntax, and a query with no letter or digit finds nothing. Each filter is a string or a
-        sequence of them: ``sources`` are source names, ``paths`` are globs (``fnmatch``,
-        case-sensitive) on the document's path in its source, ``types`` are parser names such as
-        ``markdown``. A passage must match one value of each filter given; the limit applies after
-        the filters. An unknown source raises ``SourceNotFoundError`` and an unknown type
-        ``KarazhanError``; a ``limit`` below 1 or above 9223372036854775807 (2**63 - 1) raises
-        ``ValueError``, and one that is not an ``int`` (a ``bool`` included) ``TypeError``. A
-        ``SearchResult``'s score compares only within one query. Nothing is written.
+        ``mode`` is ``"lexical"``, search by the words, or ``"vector"``, search by meaning; any
+        other is a ``ValueError``.
+
+        In a lexical search, passages that hold every word come first; when there are fewer than
+        ``limit`` and the query has two words or more, passages that hold some of them fill the
+        rest. That second step leaves out English stop words (``the``, ``how``), unless the query
+        holds nothing else, and then a word found in more than half of all the passages, unless
+        every word left is. Text between a pair of ``"`` is a phrase, and a word that ends in
+        ``*`` is a prefix; neither a phrase of several words nor a prefix is a stop word. Nothing
+        else in the query is syntax, and a query with no letter or digit finds nothing.
+
+        Each filter is a string or a sequence of them: ``sources`` are source names, ``paths`` are
+        globs (``fnmatch``, case-sensitive) on the document's path in its source, ``types`` are
+        parser names such as ``markdown``. A passage must match one value of each filter given; the
+        limit applies after the filters. An unknown source raises ``SourceNotFoundError`` and an
+        unknown type ``KarazhanError``; a ``limit`` below 1 or above 9223372036854775807
+        (2**63 - 1) raises ``ValueError``, and one that is not an ``int`` (a ``bool`` included)
+        ``TypeError``. A ``SearchResult``'s score compares only within one query. Nothing is
+        written.
+
+        A vector search embeds the query with the configured model and ranks every passage that
+        has a vector by exact cosine, the same filters first; a blank query finds nothing. It is a
+        ``KarazhanError`` when nothing can embed the query (``auto`` with no model pulled
+        included), when the tower has no vectors and when another model or setting made them.
+        Passages without a vector cannot be found, and are warned of. The tower keeps the model and
+        the vectors in memory until it is closed, and loads the vectors again after a change.
         """
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise TypeError("limit must be an int")
@@ -1078,7 +1106,17 @@ class Tower:
             raise ValueError("limit must be at least 1")
         if limit > MAX_LIMIT:
             raise ValueError(f"limit must be at most {MAX_LIMIT}")
+        require_mode(mode)
         with self._working("read") as connection:
+            if mode == _chess.VectorRetriever.mode:
+                return self._vector_search().search(
+                    connection,
+                    query,
+                    limit,
+                    sources=_values(sources),
+                    paths=_values(paths),
+                    types=_values(types),
+                )
             return _attumen.search(
                 connection,
                 query,
@@ -1088,8 +1126,10 @@ class Tower:
                 types=_values(types),
             )
 
-    def evaluate(self, golden: PathLike) -> EvalReport:
-        """Score this tower's lexical search against the questions of the golden file ``golden``.
+    def evaluate(self, golden: PathLike, *, mode: str = _chess.LexicalRetriever.mode) -> EvalReport:
+        """Score this tower's search against the questions of the golden file ``golden``.
+
+        ``mode`` is the way of searching, as for ``search``, with the errors of that search.
 
         The file is JSON Lines (see ``README.md``); its name and checksum go into the report. An
         answer that names a document the tower does not have is a ``KarazhanError``, as a mistyped
@@ -1098,6 +1138,7 @@ class Tower:
         (``journal_mode = "delete"``) it holds off writers until it ends, so a sync meanwhile can
         fail as busy.
         """
+        require_mode(mode)
         path = Path(golden)
         loaded = _chess.load_golden(path)
         return self._evaluate(
@@ -1106,6 +1147,7 @@ class Tower:
             version=None,
             digest=loaded.digest,
             absent=_NOT_IN_TOWER,
+            mode=mode,
         )
 
     def _evaluate(
@@ -1116,6 +1158,7 @@ class Tower:
         version: str | None,
         digest: str,
         absent: str,
+        mode: str,
     ) -> EvalReport:
         """Score the questions of a set of that name, version and digest against this tower.
 
@@ -1124,7 +1167,13 @@ class Tower:
         # One snapshot: the documents checked and the fingerprint are those the questions see.
         with self._working("evaluate") as connection, _moroes.snapshot(connection):
             _chess.require_documents(questions, _moroes.document_paths(connection), absent)
-            retriever = _chess.LexicalRetriever(connection)
+            retriever: _chess.Retriever
+            if mode == _chess.VectorRetriever.mode:
+                # Loaded once, so passages without a vector are warned of once, not per question.
+                vectors = self._vector_search().load(connection)
+                retriever = _chess.VectorRetriever(connection, vectors)
+            else:
+                retriever = _chess.LexicalRetriever(connection)
             return EvalReport(
                 mode=retriever.mode,
                 set_name=name,
@@ -1154,7 +1203,8 @@ class Tower:
         by the configured model (``[embedding] model``, ``KARAZHAN_EMBEDDING_MODEL``); with
         ``auto`` and no model pulled, or with ``none``, nothing is and vectors there are stay.
         Vectors that another model or setting made are left, with a warning; ``reembed`` deletes
-        every vector and embeds all passages again. A named model that cannot run here, or
+        every vector, once the model has embedded a first text, and embeds all passages again. A
+        named model that cannot run here, or
         ``reembed`` with nothing to embed with, is a ``KarazhanError`` before anything is written;
         a failure while embedding keeps what was written until then, and the next sync resumes.
         ``reembed`` with ``dry_run`` is a ``ValueError``.

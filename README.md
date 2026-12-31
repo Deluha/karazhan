@@ -9,7 +9,7 @@ arrives phase by phase as planned in
 [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can create a tower, look
 at it, check it, copy it, migrate it, register the folders it will index, sync them into passages, search
 them by keyword and score that search against golden questions. A sync can also embed the passages with a
-local model; search by meaning is not there yet.
+local model, and they can then be searched by meaning, apart from the keyword search.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -60,6 +60,7 @@ karazhan sync docs --dry-run  # what a sync would do, without writing anything
 karazhan sync --reembed    # embed every passage again, after a change of model
 karazhan search "reset a password"  # the best passages, each with its citation
 karazhan search "reset password" --source docs --type markdown -n 5  # narrowed, at most five
+karazhan search "I cannot get into my account" --mode vector  # by meaning; after "model pull" and "sync"
 karazhan eval --golden questions.jsonl  # score search on your own questions
 karazhan eval --set my-set --baseline before.json  # score a set, compare with an earlier --json report
 karazhan eval pull scifact  # download a public benchmark, for "karazhan eval --set scifact"
@@ -315,15 +316,18 @@ is written.
 
 ### Searching
 
-`karazhan search QUERY [-n N] [--source NAME]... [--path GLOB]... [--type TYPE]...` finds the passages that
-best answer QUERY and prints them best first, each with its citation. It reads the tower and writes
-nothing. `-n` or `--limit` is how many to show (1 to 2**63 - 1, default 10). `--source`, `--path` and `--type`
+`karazhan search QUERY [-n N] [--source NAME]... [--path GLOB]... [--type TYPE]... [--mode MODE]` finds
+the passages that best answer QUERY and prints them best first, each with its citation. It reads the tower
+and writes nothing. `-n` or `--limit` is how many to show (1 to 2**63 - 1, default 10). `--source`, `--path` and `--type`
 narrow the search and may each be repeated: a passage must match one value of each filter given. `--source`
 is a source name (an unknown one is an error, exit 1); `--path` is a glob on the document's path in its
 source, with `/` between folders, by `fnmatch`, case-sensitively and with `*` also matching `/`; `--type`
 is a file type, one of `html`, `markdown`, `python`, `rst` and `text`. The limit applies after the
 filters, so `-n 3 --source docs` shows the three best passages of `docs`. A query that starts with `-` is
 taken as an option; put `--` before it: `karazhan search -- "-the"`.
+
+`--mode` is how to search: `lexical`, the default, by the words of the query, or `vector`, by its meaning
+(see *Searching by meaning* below). The citation, the filters and the output are the same for both.
 
 **What the words of the query do.** Karazhan never reads a query as search syntax, so a question typed as
 it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only words.
@@ -388,7 +392,28 @@ result has, in this order, `citation`, `source`, `path`, `title`, `heading_path`
 document's), and `revision` and `revision_dirty` (the source's as of its last sync, null for a folder), so
 that a surface can say "the source changed since this was indexed". `score` is the negated BM25 rank:
 higher is better, and it compares only between the results of one query. The order of the results is what
-counts.
+counts. (In a vector search the score is another number; see below.)
+
+**Searching by meaning.** `karazhan search QUERY --mode vector` turns the query into a vector with the
+embedding model (see *The embedding model*) and finds the passages whose vectors are nearest to it, so a
+question can find a passage that shares no word with it. The model reads English. None of the rules about
+words above applies: a quote or a `*` is only text, and a query of nothing but white space finds nothing.
+
+- Every passage that has a vector is compared (exact cosine, no approximate index), after the filters. So
+  a vector search finds something whenever a passage passes them, however far it is from the question.
+- `score` is the cosine of the two vectors, at most 1 (give or take rounding); passages that score the same
+  come in the same order every time. The snippet is the first 24 words of the passage, with `...` when it
+  is cut.
+- It needs the `embeddings` extra, the model and the vectors, and says what is missing in one line, exit 1:
+  `vector search needs the embeddings extra; run "pip install 'karazhan[embeddings]'"`, `the model NAME is
+  not here yet; run "karazhan model pull"`, `the tower has no vectors; run "karazhan model pull", then
+  "karazhan sync"`, `the vectors were made by another model or setting; run "karazhan sync --reembed"`, or
+  that `[embedding] model` is `"none"`. A vector of a wrong length names `sync --reembed` too.
+- A passage without a vector cannot be found this way; standard error then says `N passages have no vector
+  yet; run "karazhan sync"`.
+- At a terminal the last line names `Shade of Aran` in place of `Attumen`.
+
+Keyword search needs none of this and works without the extra.
 
 **How fast it is.** The design envelope is a lexical search with a 95th percentile under 100 ms in a warm
 process on a tower of 100,000 passages (roughly 10,000 documents). The index ranks and cuts first, so the
@@ -396,16 +421,20 @@ cost follows the passages a query matches rather than the size of the tower, wit
 prefix such as `b*` is expanded over every word of the index that starts with it, and takes a second or
 more on a tower of that size. `ci-latency` checks it in CI on a
 generated tower of that size, with questions, keyword queries, an identifier, a prefix and a phrase, and
-fails at twice the envelope, 200 ms, to leave room for a shared runner. `CONTRIBUTING.md` says how to run
-it locally.
+fails at twice the envelope, 200 ms, to leave room for a shared runner. It times a vector search of a warm
+process on that tower too, with random vectors of the model's size and without the model, and fails above
+250 ms. The first vector search of a process also loads the model and every vector, which a warm process,
+such as a program that keeps a `Tower` open, pays once; it loads the vectors again after the tower changed.
+`CONTRIBUTING.md` says how to run it locally.
 
-From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None)` returns a list of
-`SearchResult`, each filter being a string (one value) or a sequence of strings. A `SearchResult` is a
+From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None, mode="lexical")`
+returns a list of `SearchResult`, each filter being a string (one value) or a sequence of strings. A `SearchResult` is a
 frozen dataclass with the fields `source`, `path`, `title`, `heading_path` (a tuple), `start_line`,
 `end_line`, `text`, `snippet`, `score`, `content_hash`, `synced_at`, `revision` and `revision_dirty` (in that
 order, which is not the JSON's) and the property `citation`; a `limit` below 1 or above 2**63 - 1 raises
-`ValueError`, one that is not an `int` `TypeError`, an unknown source `SourceNotFoundError` and an unknown
-type `KarazhanError`.
+`ValueError`, one that is not an `int` `TypeError`, an unknown `mode` `ValueError`, an unknown source
+`SourceNotFoundError`, an unknown type and a vector search that cannot run `KarazhanError`. A `Tower` keeps
+the model and the vectors of its vector searches in memory until it is closed.
 
 ```python
 from karazhan import Tower
@@ -418,9 +447,9 @@ with Tower.open() as tower:
 ### The embedding model
 
 A sync uses the model to turn each passage into a vector, a list of numbers that stands for its meaning,
-and keeps the vectors in the tower. Search by meaning, which will use them, is not there yet: today
-`karazhan search` is keyword search only, and needs no model. The model is optional, and it needs the
-`embeddings` extra to run (see *Install*).
+and keeps the vectors in the tower; `karazhan search --mode vector` searches them (see *Searching*). The
+default search is by keyword and needs no model. The model is optional, and it needs the `embeddings` extra
+to run (see *Install*).
 
 ```bash
 karazhan model pull [NAME] [--json]  # NAME: by default the model below, the one there is to pull
@@ -474,8 +503,9 @@ message; what was written until then stays, and the next sync carries on.
 **Another model.** The tower records which model made its vectors, and how, in its fingerprint
 (`embedding`), and holds the vectors of one only. When the configured model is another (or a newer Karazhan
 embeds another text), a plain `sync` leaves the vectors, embeds nothing and warns `the vectors were made by
-another model or setting; run "karazhan sync --reembed"`. `karazhan sync --reembed` deletes every vector
-and embeds all passages; if it is interrupted, a plain `sync` finishes it. With `--dry-run` it is a usage
+another model or setting; run "karazhan sync --reembed"`. `karazhan sync --reembed` deletes every vector,
+once the model has shown that it runs, and embeds all passages; if it is
+interrupted, a plain `sync` finishes it. With `--dry-run` it is a usage
 error, and with no model to embed with an error.
 
 **What you see.** After its table `sync` prints `embedded N passages with MODEL (M vectors)`: those this
@@ -496,8 +526,8 @@ passages add about 200 MB to the tower.
 tower, to see how well it finds what you know is there, or on a self-contained set.
 
 ```bash
-karazhan eval --golden FILE [--tower DIR] [--baseline REPORT] [--json]  # this tower, your questions
-karazhan eval --set SET [--baseline REPORT] [--json]                    # a set, in a tower of its own
+karazhan eval --golden FILE [--mode MODE] [--tower DIR] [--baseline REPORT] [--json]  # your questions
+karazhan eval --set SET [--mode MODE] [--baseline REPORT] [--json]                    # a set, on its own
 karazhan eval pull NAME [--json]                                        # download a public benchmark
 ```
 
@@ -523,6 +553,20 @@ temporary folder, which is removed afterwards. A file that the sync skips, or on
 out, stops the evaluation, as a corpus read in part would score wrong (a `.git` folder at the top of `corpus/`
 does not count); a file of an unsupported type is not scored. A checkout of this repository has a set in
 `tests/evaluation/`.
+
+**The mode.** `--mode lexical`, the default, scores keyword search; `--mode vector` scores search by meaning.
+In lexical mode a set is indexed without any embedding, whatever is configured. In vector mode its corpus is
+embedded with the configured model (`auto` meaning the default one, which must be pulled), which takes
+minutes for a public benchmark. With `--golden`, vector mode searches your tower as `search --mode vector`
+does, and warns once of passages without a vector. To see what the model changes, score one mode and
+compare the other with it:
+
+```bash
+karazhan eval --set scifact --json > lexical.json
+karazhan eval --set scifact --mode vector --baseline lexical.json
+```
+
+The scores of the default model on the bundled set and two public ones are in `ROADMAP.md` (*Phase 8*).
 
 `karazhan eval pull NAME` makes a set of a public benchmark in its BEIR packaging, `scifact` or `nfcorpus`,
 and `--set NAME` then scores it (a folder of that name that holds `set.json` wins). It is the only part of an
@@ -555,16 +599,17 @@ The table names, under the set, a short `fingerprint` of what the tower was buil
 whole.
 
 **Comparing.** `--baseline REPORT` takes an earlier `--json` document of the same questions and pairs the two
-question by question. The questions must be the same byte for byte: the golden file, or the set's `set.json`,
-`questions.jsonl` and the documents of `corpus/` (a file no parser reads, such as `.DS_Store`, does not
-count). For every metric overall, and `ndcg@10` per stratum, it prints both means, the mean difference and
-its 95 % bootstrap interval (10,000 resamples with a fixed seed): `worse` when the whole interval is below
-zero, `better` when it is above, else `no significant change`. A verdict means little for a handful of
-questions: with one, any change counts. When the two fingerprints differ, a note names the parts that do. The
-exit code is 0 whatever the scores are.
+question by question. The two may be of different modes, and a note then names both. The questions must be
+the same byte for byte: the golden file, or the set's `set.json`, `questions.jsonl` and the documents of
+`corpus/` (a file no parser reads, such as `.DS_Store`, does not count). For every metric overall, and
+`ndcg@10` per stratum, it prints both means, the mean difference and its 95 % bootstrap interval (10,000
+resamples with a fixed seed): `worse` when the whole interval is below zero, `better` when it is above, else
+`no significant change`. A verdict means little for a handful of questions: with one, any change counts.
+When the two fingerprints differ, a note names the parts that do. The exit code is 0 whatever the scores
+are.
 
-`--json` prints `schema_version`, `mode` (`lexical`), `set` (`name`, `version`, `digest`; for a golden file
-the name is the file's and the version null), `fingerprint` (what the tower was built with, as in `status`),
+`--json` prints `schema_version`, `mode` (`lexical` or `vector`), `set` (`name`, `version`, `digest`; for a
+golden file the name is the file's and the version null), `fingerprint` (what the tower was built with, as in `status`),
 `overall` (`questions`, `recall_at_5`, `recall_at_10`, `mrr_at_10`, `ndcg_at_10`), `strata` (the same for
 each), `no_answer` (`questions`, `empty`) and `questions` (`id`, `stratum`, `answered`, whether it has an
 answer, `returned`, the number of passages, and the four metrics). Metrics have six decimals and are null
@@ -572,7 +617,8 @@ where no answer exists. With `--baseline` there is also `comparison`: `overall`,
 metric's `before`, `after`, `difference`, `low` and `high`. `eval pull --json` prints `schema_version`,
 `name`, `version`, `license`, `homepage`, `path` and `downloaded`.
 
-From Python, `Tower.evaluate(golden)` and `evaluate_set(folder_or_name)` return an `EvalReport` (with
+From Python, `Tower.evaluate(golden, mode="lexical")` and `evaluate_set(folder_or_name, mode="lexical")`
+return an `EvalReport` (with
 `overall` and `strata` of `Scores`, `questions` of `QuestionScore`, `no_answer`, `to_dict()` and
 `EvalReport.from_dict`), `compare(before, after)` returns an `EvalComparison` of `Difference`s, each with
 `worse` and `better`, and `pull_benchmark(name)` returns the folder of the set.
@@ -674,7 +720,7 @@ redaction misses and what a purge does not reach.
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
 | 1 | Failure: no tower found, a tower already there, an embedding model that cannot run or fails, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
-| 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `search --type`, a `--limit` outside 1 to 2**63 - 1, or `eval` without exactly one of `--golden` and `--set`) |
+| 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `--mode` or `search --type`, a `--limit` outside 1 to 2**63 - 1, or `eval` without exactly one of `--golden` and `--set`) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command that opens it but `migrate` stops with this) |
 
 ## Codenames

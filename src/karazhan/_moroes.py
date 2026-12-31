@@ -1194,6 +1194,21 @@ def vector_counts(connection: sqlite3.Connection) -> tuple[int, int]:
     return int(vectors), int(truncated)
 
 
+def change_marker(connection: sqlite3.Connection) -> tuple[int, int]:
+    """A mark that is another one after the tower was written to: what another connection
+    committed shows in ``PRAGMA data_version``, what this one wrote in its count of changed rows.
+
+    Read within a snapshot, it is the mark of what the snapshot shows.
+    """
+    version = connection.execute("PRAGMA data_version").fetchone()[0]
+    return int(version), connection.total_changes
+
+
+def vector_rows(connection: sqlite3.Connection) -> sqlite3.Cursor:
+    """Every passage's id with the bytes of its vector, in id order, as they are asked for."""
+    return connection.execute("SELECT passage_id, vector FROM vectors ORDER BY passage_id")
+
+
 def misshapen_vectors(connection: sqlite3.Connection, size: int) -> int:
     """How many vectors are not ``size`` bytes long."""
     row = connection.execute(
@@ -1518,11 +1533,11 @@ def compile_options(connection: sqlite3.Connection) -> list[str]:
 
 @dataclass(frozen=True)
 class Hit:
-    """A passage the index found, as stored with its document and source.
+    """A passage a search found, as stored with its document and source.
 
     ``heading_path`` is the JSON text the passage is stored with, and ``score`` the negated BM25
-    (higher is better). ``synced_at`` and ``content_hash`` are the document's, ``revision`` and
-    ``revision_dirty`` the source's.
+    or the cosine of a vector search (higher is better). ``synced_at`` and ``content_hash`` are
+    the document's, ``revision`` and ``revision_dirty`` the source's.
     """
 
     id: int
@@ -1571,6 +1586,11 @@ HIT_SELECT = (
     " FROM ({top}) top JOIN passages p ON p.id = top.id JOIN documents d ON d.id = p.document_id"
     " JOIN sources s ON s.id = d.source_id ORDER BY top.rank, top.id"
 )
+
+
+# The passages a vector search ranked, as the ``top`` of ``HIT_SELECT``; it has no excerpt.
+RANKED_SELECT = "SELECT column1 AS id, column2 AS rank, '' AS excerpt FROM (VALUES {rows})"
+HITS_PER_QUERY = 400  # two bound values each, below the 999 an SQLite may allow a statement
 
 
 def require_sources(connection: sqlite3.Connection, names: Sequence[str]) -> None:
@@ -1630,10 +1650,34 @@ def search(
     return [_hit(row) for row in rows]
 
 
+def filtered_passages(connection: sqlite3.Connection, filters: Filters) -> Iterator[int]:
+    """The ids of the passages within ``filters``, by the clauses a lexical search uses."""
+    where, values = _filter_clauses(filters)
+    select = (
+        "SELECT p.id FROM passages p JOIN documents d ON d.id = p.document_id"
+        " JOIN sources s ON s.id = d.source_id WHERE 1{where}"
+    )
+    return (row[0] for row in connection.execute(select.format(where=where), values))
+
+
+def passages_by_id(
+    connection: sqlite3.Connection, ranked: Sequence[tuple[int, float]]
+) -> list[Hit]:
+    """The hits of passages already ranked, each an id and a score, best first and ties by id."""
+    hits: list[Hit] = []
+    for start in range(0, len(ranked), HITS_PER_QUERY):
+        batch = ranked[start : start + HITS_PER_QUERY]
+        top = RANKED_SELECT.format(rows=", ".join(["(?, ?)"] * len(batch)))
+        # A rank is lower for a better passage, so a score goes in negated.
+        values = [value for passage, score in batch for value in (passage, -score)]
+        hits += map(_hit, connection.execute(HIT_SELECT.format(top=top), values))
+    return hits
+
+
 def _hit(row: Sequence[Any]) -> Hit:
     """A ``Hit`` of a row of ``HIT_SELECT``: its fields in order, with the rank as the score."""
     fields = list(row)
-    fields[9] = -fields[9]
+    fields[9] = 0.0 - fields[9]  # not -x, which makes a cosine of zero "-0.0"
     fields[13] = None if fields[13] is None else bool(fields[13])
     return Hit(*fields)
 

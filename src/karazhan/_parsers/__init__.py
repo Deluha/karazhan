@@ -1,8 +1,10 @@
 """The Curator's parsers: the registry that maps a file to its parser, and the decoding of bytes."""
 
 import codecs
+from collections.abc import Sequence
 from pathlib import PurePosixPath
 
+from karazhan._errors import KarazhanError
 from karazhan._parsers._model import Block, ParsedDocument, Parser, stem
 from karazhan._parsers.html import HtmlParser
 from karazhan._parsers.markdown import MarkdownParser
@@ -19,6 +21,7 @@ __all__ = [
     "decode",
     "looks_binary",
     "parser_for",
+    "require_types",
     "stem",
 ]
 
@@ -38,6 +41,13 @@ def parser_for(path: str) -> type[Parser] | None:
     """The parser registered for the suffix of ``path`` (case ignored), or None."""
     suffix = PurePosixPath(path).suffix.lower()
     return next((parser for parser in PARSERS.values() if suffix in parser.suffixes), None)
+
+
+def require_types(names: Sequence[str]) -> None:
+    """Raise unless every one of ``names`` is a parser's name, the file type of a search filter."""
+    for name in names:
+        if name not in PARSERS:
+            raise KarazhanError(f"no file type named {name!r}; the types are {', '.join(PARSERS)}")
 
 
 def looks_binary(data: bytes) -> bool:

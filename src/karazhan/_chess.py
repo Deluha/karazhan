@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, Self
 
-from karazhan import _attumen, _moroes
+from karazhan import _aran, _attumen, _moroes
 from karazhan._attumen import SearchResult
 from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, reason
 
@@ -71,6 +71,19 @@ class LexicalRetriever:
 
     def retrieve(self, question: str, limit: int) -> list[SearchResult]:
         return _attumen.search(self._connection, question, limit)
+
+
+class VectorRetriever:
+    """Shade of Aran's search over an open tower, with its vectors loaded."""
+
+    mode = "vector"
+
+    def __init__(self, connection: _moroes.Connection, vectors: _aran.Vectors) -> None:
+        self._connection = connection
+        self._vectors = vectors
+
+    def retrieve(self, question: str, limit: int) -> list[SearchResult]:
+        return self._vectors.nearest(self._connection, question, limit)
 
 
 def read_bytes(path: Path) -> bytes:

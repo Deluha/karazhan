@@ -1,19 +1,35 @@
-"""Shade of Aran: what is embedded, the vectors a sync stores, and when it embeds again."""
+"""Shade of Aran: what is embedded, the vectors a sync stores, when it embeds again, and search."""
 
 import json
 import logging
+import math
+import os
+import re
 import shutil
 import sqlite3  # noqa: TID251 - reads the vectors the API does not return, and plants a damaged one
+import struct
+import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner, Result
 
 import karazhan
-from karazhan import EmbeddingReport, KarazhanError, Tower, _aran, _curator, evaluate_set
+from karazhan import (
+    EmbeddingReport,
+    KarazhanError,
+    SearchResult,
+    SourceNotFoundError,
+    Tower,
+    _aran,
+    _curator,
+    _moroes,
+    evaluate_set,
+)
 from karazhan._cli import main
 from karazhan._embedders import (
     DEFAULT_MODEL,
@@ -21,13 +37,14 @@ from karazhan._embedders import (
     GRAPH_FILE,
     NEEDS_EXTRA,
     Embedded,
+    Embedder,
     HashingEmbedder,
 )
 from karazhan._parsers.markdown import MarkdownParser
 from karazhan._tower import EMBEDDING_MODEL_ENV
 from tests._git import write_files
 from tests._models import WIDTH, fake_model, model_files, put_model
-from tests._sets import write_set
+from tests._sets import CORPUS, answer, question, write_golden, write_set
 from tests._towers import old_tower
 
 HASHING = HashingEmbedder.name
@@ -833,3 +850,560 @@ def test_sync_that_cannot_embed_is_one_line_and_exit_1(tower: Tower, docs: Path,
 
 def test_the_report_of_an_embedding_is_public() -> None:
     assert "EmbeddingReport" in karazhan.__all__
+
+
+# A sync loads the model before it deletes anything.
+
+
+def test_reembed_with_a_model_that_cannot_load_keeps_the_old_vectors(
+    tower: Tower, docs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_files(docs, {"a.txt": "text\n"})
+    files = model_files()
+    directory = put_model(fake_model(monkeypatch, files), files)
+    tower.sync()
+    before = vectors(tower)
+    (directory / GRAPH_FILE).write_bytes(b"not a graph")
+
+    with reopened(tower) as damaged:
+        with pytest.raises(KarazhanError, match=f"cannot load the model {DEFAULT_MODEL}: "):
+            damaged.sync(reembed=True)
+
+        assert damaged.status().vectors == 1
+    assert vectors(tower) == before
+
+
+def test_reembed_with_a_model_that_cannot_run_keeps_the_old_vectors(
+    tower: Tower, docs: Path, spy: Spy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_files(docs, {"a.txt": "text\n"})
+    tower.sync()
+    before = vectors(tower)
+    spy.version = 2
+
+    def broken(text: str) -> bytes:
+        raise RuntimeError("no memory")
+
+    monkeypatch.setattr(spy, "embed_query", broken)
+
+    with pytest.raises(KarazhanError, match=f"cannot embed with {HASHING}: no memory"):
+        tower.sync(reembed=True)
+
+    assert vectors(tower) == before
+    assert tower.status().fingerprint["embedding"] == {
+        **HashingEmbedder().fingerprint(),
+        "template": 1,
+    }
+
+
+# Vector search.
+
+
+NOTES = {
+    "guides/otter.md": "# Otters\n\nThe otter swims in the river and eats fish.\n",
+    "guides/oak.md": "# Oaks\n\nThe oak drops its acorns in autumn.\n",
+    "hammer.txt": "A hammer drives nails into wood.\n",
+}
+
+
+def paths(results: Sequence[SearchResult]) -> list[str]:
+    return [result.path for result in results]
+
+
+def cosine(query: str, text: str) -> float:
+    embedder = HashingEmbedder()
+    left, right = embedder.embed_query(query), vector_of(text)
+    dimensions = embedder.dimensions
+    unpacked = (struct.unpack(f"<{dimensions}f", vector) for vector in (left, right))
+    return math.fsum(one * other for one, other in zip(*unpacked, strict=True))
+
+
+@pytest.fixture
+def notes(tower: Tower, docs: Path, spy: Spy) -> Tower:
+    """A tower with the three notes synced and embedded."""
+    write_files(docs, dict(NOTES))
+    tower.sync()
+    return tower
+
+
+def test_a_vector_search_ranks_by_cosine_and_cites_as_lexical_search_does(notes: Tower) -> None:
+    query = "where does the otter swim"
+
+    found = notes.search(query, mode="vector")
+
+    embedded = {
+        "guides/otter.md": "Otters\n# Otters\n\nThe otter swims in the river and eats fish.",
+        "guides/oak.md": "Oaks\n# Oaks\n\nThe oak drops its acorns in autumn.",
+        "hammer.txt": "A hammer drives nails into wood.",
+    }
+    assert paths(found)[0] == "guides/otter.md"
+    assert [result.score for result in found] == sorted((r.score for r in found), reverse=True)
+    for result in found:
+        stored = rows(
+            notes,
+            "SELECT v.vector FROM vectors v JOIN passages p ON p.id = v.passage_id"
+            " WHERE p.text = ?",
+            result.text,
+        )
+        assert stored == [
+            (
+                vector_of(
+                    _aran.passage_text(result.title, result.path, result.heading_path, result.text)
+                ),
+            )
+        ]
+    assert len(found) == len(embedded)
+    best = found[0]
+    text = _aran.passage_text(best.title, best.path, best.heading_path, best.text)
+    assert best.score == pytest.approx(cosine(query, text), abs=1e-6)
+    lexical = notes.search("otter")[0]
+    assert best.citation == lexical.citation
+    assert (best.content_hash, best.synced_at, best.heading_path, best.revision) == (
+        lexical.content_hash,
+        lexical.synced_at,
+        lexical.heading_path,
+        lexical.revision,
+    )
+
+
+@pytest.mark.parametrize(
+    ("words", "snippet"),
+    [
+        (24, " ".join(f"w{n}" for n in range(24))),
+        (25, " ".join(f"w{n}" for n in range(24)) + "..."),
+    ],
+    ids=["whole", "cut"],
+)
+def test_the_snippet_of_a_vector_search_is_the_first_24_words(
+    tower: Tower, docs: Path, spy: Spy, words: int, snippet: str
+) -> None:
+    write_files(docs, {"a.txt": "\n".join(f"w{n}" for n in range(words)) + "\n"})
+    tower.sync()
+
+    [found] = tower.search("w1", mode="vector")
+
+    assert found.snippet == snippet
+
+
+def test_equal_passages_come_in_the_order_of_their_ids_also_at_the_limit(
+    tower: Tower, docs: Path, spy: Spy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_files(docs, {f"doc{number:02d}.txt": "the same words\n" for number in range(11)})
+    write_files(docs, {"doc11.txt": "quite another matter\n"})
+    tower.sync()
+    monkeypatch.setattr(_moroes, "HITS_PER_QUERY", 3)  # the hits are fetched in several queries
+
+    everything = tower.search("same words", limit=2**63 - 1, mode="vector")
+    some = tower.search("same words", limit=5, mode="vector")
+
+    assert paths(everything) == [f"doc{number:02d}.txt" for number in range(12)]
+    assert len({result.score for result in everything[:11]}) == 1
+    assert some == everything[:5]
+
+
+def test_a_blank_query_finds_nothing_and_embeds_nothing(
+    notes: Tower, spy: Spy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(spy, "embed_query", None)  # a call would fail
+
+    assert notes.search("  \n\t ", mode="vector") == []
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ({"paths": "guides/*"}, ["guides/oak.md", "guides/otter.md"]),
+        ({"types": "text"}, ["hammer.txt"]),
+        ({"sources": "docs", "paths": ["hammer*", "*oak*"]}, ["guides/oak.md", "hammer.txt"]),
+        ({"sources": "other"}, []),
+        ({"paths": "nothing/*"}, []),
+    ],
+)
+def test_a_vector_search_takes_the_filters_before_the_limit(
+    notes: Tower, tmp_path: Path, filters: dict[str, str | list[str]], expected: list[str]
+) -> None:
+    (tmp_path / "other").mkdir()
+    notes.add_source(tmp_path / "other", name="other")
+
+    found = notes.search("otter", limit=2, mode="vector", **filters)
+
+    assert sorted(paths(found)) == expected
+
+
+@pytest.mark.parametrize("model", [_aran.NONE, _aran.AUTO], ids=["none", "nothing-pulled"])
+def test_an_unknown_filter_value_is_named_before_anything_else(
+    notes: Tower, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    monkeypatch.setenv(EMBEDDING_MODEL_ENV, model)
+
+    with reopened(notes) as tower:
+        with pytest.raises(KarazhanError, match="no file type named 'doc'"):
+            tower.search("otter", types="doc", mode="vector")
+        with pytest.raises(SourceNotFoundError, match="nowhere"):
+            tower.search("otter", sources="nowhere", mode="vector")
+
+
+@pytest.mark.parametrize(
+    ("model", "blocked", "message"),
+    [
+        (_aran.NONE, None, _aran.NOTHING_EMBEDS),
+        (_aran.AUTO, None, NOT_PULLED),
+        (DEFAULT_MODEL, None, NOT_PULLED),
+        (_aran.AUTO, "onnxruntime", NEEDS_EXTRA),
+        (DEFAULT_MODEL, "numpy", NEEDS_EXTRA),
+        (HASHING, "numpy", NEEDS_EXTRA),  # the search needs it, whatever the embedder does
+    ],
+)
+def test_a_vector_search_with_nothing_to_embed_the_query_says_what_to_do(
+    notes: Tower,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    blocked: str | None,
+    message: str,
+) -> None:
+    monkeypatch.setenv(EMBEDDING_MODEL_ENV, model)
+    if blocked:
+        monkeypatch.setitem(sys.modules, blocked, None)
+
+    with reopened(notes) as tower:
+        with pytest.raises(KarazhanError) as error:
+            tower.search("otter", mode="vector")
+
+        assert str(error.value) == message
+
+
+def test_a_tower_without_vectors_says_how_to_make_them(
+    tower: Tower, docs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_files(docs, dict(NOTES))
+    tower.sync()  # nothing pulled: nothing is embedded
+    monkeypatch.setenv(EMBEDDING_MODEL_ENV, HASHING)
+
+    with reopened(tower) as hashing, pytest.raises(KarazhanError) as error:
+        hashing.search("otter", mode="vector")
+
+    assert str(error.value) == _aran.NO_VECTORS
+
+
+def test_a_vector_search_refuses_the_vectors_of_another_model(notes: Tower, spy: Spy) -> None:
+    spy.version = 2
+
+    with pytest.raises(KarazhanError) as error:
+        notes.search("otter", mode="vector")
+
+    assert str(error.value) == _aran.STALE_VECTORS
+
+
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [
+        (1, '1 passage has no vector yet; run "karazhan sync"'),
+        (2, '2 passages have no vector yet; run "karazhan sync"'),
+    ],
+)
+def test_passages_without_a_vector_are_warned_of_once_a_call(
+    notes: Tower, caplog: pytest.LogCaptureFixture, missing: int, message: str
+) -> None:
+    change(notes, "DELETE FROM vectors WHERE passage_id <= ?", missing)
+
+    for _ in range(2):
+        assert len(notes.search("otter", mode="vector")) == len(NOTES) - missing
+
+    assert caplog.messages == [message, message]
+
+
+@pytest.mark.parametrize("size", [0, 3, 4 * HashingEmbedder.dimensions + 4])
+def test_a_vector_of_a_wrong_length_is_an_error_that_names_the_remedy(
+    notes: Tower, size: int
+) -> None:
+    change(notes, "UPDATE vectors SET vector = zeroblob(?) WHERE passage_id = 2", size)
+
+    with pytest.raises(KarazhanError) as error:
+        notes.search("otter", mode="vector")
+
+    assert str(error.value) == (
+        'a vector in the tower does not have 256 dimensions; run "karazhan sync --reembed"'
+    )
+    change(notes, "DELETE FROM vectors")  # the search holds no lock on the tower any more
+
+
+@pytest.mark.parametrize("journal_mode", ["wal", "delete"])
+def test_the_vectors_are_loaded_again_only_after_the_tower_changed(
+    tmp_path: Path, docs: Path, spy: Spy, monkeypatch: pytest.MonkeyPatch, journal_mode: str
+) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", journal_mode)
+    write_files(docs, {"a.txt": "alpha words\n"})
+    with Tower.create(tmp_path / "cached") as tower:
+        tower.add_source(docs, name="docs")
+        tower.sync()
+        loads: list[int] = []
+        read = _aran._read_vectors
+
+        def counted(*arguments: Any) -> _aran.Vectors:
+            loads.append(1)
+            return read(*arguments)
+
+        monkeypatch.setattr(_aran, "_read_vectors", counted)
+
+        def found() -> list[str]:
+            return sorted(paths(tower.search("words", mode="vector")))
+
+        assert found() == found() == ["a.txt"]
+        assert len(loads) == 1
+
+        write_files(docs, {"b.txt": "beta words\n"})
+        with reopened(tower) as other:  # another process writes
+            other.sync()
+        assert found() == found() == ["a.txt", "b.txt"]
+
+        write_files(docs, {"c.txt": "gamma words\n"})
+        tower.sync()  # this connection writes
+        assert found() == ["a.txt", "b.txt", "c.txt"]
+
+        tower.purge(path="a.txt")
+        assert found() == ["b.txt", "c.txt"]
+        assert len(loads) == 4
+
+        spy.version = 2
+        with reopened(tower) as other:  # another process embeds with another model
+            other.sync(reembed=True)
+        spy.version = 1
+        with pytest.raises(KarazhanError, match="sync --reembed"):
+            found()
+
+
+def test_one_tower_loads_its_embedder_once(notes: Tower, monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[str] = []
+    require = _aran.require_embedder
+
+    def counted(model: str) -> Embedder:
+        made.append(model)
+        return require(model)
+
+    monkeypatch.setattr(_aran, "require_embedder", counted)
+
+    notes.search("otter", mode="vector")
+    notes.search("oak", mode="vector")
+
+    assert made == [HASHING]
+
+
+def test_a_vector_search_runs_on_the_pinned_model_once_pulled(
+    tower: Tower, docs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_files(docs, {"a.txt": "one\n", "b.txt": "another\n"})
+    files = model_files()
+    put_model(fake_model(monkeypatch, files), files)
+    tower.sync()
+
+    found = tower.search("one", mode="vector")
+
+    assert len(found) == 2
+    assert all(-1.0001 <= result.score <= 1.0001 for result in found)
+
+
+def test_a_query_the_model_cannot_embed_is_one_error(
+    notes: Tower, spy: Spy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(text: str) -> bytes:
+        raise RuntimeError("no memory")
+
+    monkeypatch.setattr(spy, "embed_query", broken)
+
+    with pytest.raises(KarazhanError, match=f"cannot embed with {HASHING}: no memory"):
+        notes.search("otter", mode="vector")
+
+
+def test_an_unknown_mode_of_search_is_a_value_error(tower: Tower, tmp_path: Path) -> None:
+    message = "mode must be one of lexical, vector, not 'hybrid'"
+    with pytest.raises(ValueError, match=message):
+        tower.search("otter", mode="hybrid")
+    with pytest.raises(ValueError, match=message):
+        tower.evaluate(tmp_path / "golden.jsonl", mode="hybrid")
+    with pytest.raises(ValueError, match=message):
+        evaluate_set(tmp_path, mode="hybrid")
+
+
+# The core install has no numpy.
+
+
+def test_without_numpy_everything_but_vector_search_works(
+    notes: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "numpy", None)  # an import of it now fails
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    monkeypatch.delenv(EMBEDDING_MODEL_ENV)
+
+    with reopened(notes) as core:
+        assert paths(core.search("otter")) == ["guides/otter.md"]
+        assert core.sync().embedding is None
+        assert core.status().vectors == len(NOTES)
+        assert core.doctor().ok
+        golden = [question("otter", "otter river", answer("guides/otter.md"))]
+        assert core.evaluate(write_golden(tmp_path / "golden.jsonl", golden)).overall.questions == 1
+        with pytest.raises(KarazhanError) as error:
+            core.search("otter", mode="vector")
+    assert str(error.value) == NEEDS_EXTRA
+
+
+def test_a_lexical_search_never_imports_numpy(notes: Tower) -> None:
+    code = (
+        "import sys; from karazhan import Tower\n"
+        "with Tower.open(sys.argv[1]) as tower:\n"
+        "    tower.sync(); tower.status(); tower.doctor()\n"
+        "    print(len(tower.search('otter')), 'numpy' in sys.modules)\n"
+    )
+    done = subprocess.run(  # noqa: S603 - this interpreter, running the lines above
+        [sys.executable, "-c", code, str(notes.path.parent.parent)],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, EMBEDDING_MODEL_ENV: _aran.NONE},
+    )
+
+    assert done.stdout == "1 False\n"
+
+
+# Vector search on the command line.
+
+
+def test_search_mode_vector_prints_the_results_and_names_its_system(
+    notes: Tower, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("karazhan._cli._is_terminal", lambda: True)
+
+    result = run(notes, "search", "hammer nails", "--mode", "vector", "-n", "1")
+
+    assert result.exit_code == 0
+    assert result.stdout == "docs/hammer.txt:1\n  A hammer drives nails into wood.\n"
+    assert re.fullmatch("Shade of Aran found 1 passage in \\d+ ms\n", result.stderr)
+
+
+def test_search_mode_vector_json_is_the_document_of_search(notes: Tower) -> None:
+    result = run(notes, "search", "hammer nails", "--mode", "vector", "--json")
+
+    document = json.loads(result.stdout)
+    assert list(document) == ["schema_version", "query", "results"]
+    assert document["results"][0]["path"] == "hammer.txt"
+    assert 0 < document["results"][0]["score"] <= 1.0001
+
+
+@pytest.mark.parametrize(
+    ("arguments", "code", "message"),
+    [
+        (["--mode", "vector"], 1, f"karazhan: {_aran.STALE_VECTORS}\n"),
+        (["--mode", "hybrid"], 2, "'hybrid' is not one of 'lexical', 'vector'"),
+    ],
+)
+def test_search_that_cannot_run_exits_with_a_message(
+    notes: Tower, spy: Spy, arguments: list[str], code: int, message: str
+) -> None:
+    spy.version = 2
+
+    result = run(notes, "search", "otter", *arguments)
+
+    assert (result.exit_code, result.stdout) == (code, "")
+    assert message in result.stderr
+
+
+# Evaluating vector search.
+
+
+def test_a_set_is_scored_with_vector_search(tmp_path: Path, spy: Spy) -> None:
+    report = evaluate_set(write_set(tmp_path / "set"), mode="vector")
+
+    assert report.mode == "vector"
+    assert report.fingerprint["embedding"] == {**spy.fingerprint(), "template": 1}
+    assert report.overall.recall_at_10 == 1.0
+    assert report.no_answer == {"questions": 1, "empty": 0}  # every passage has some cosine
+    assert sum(len(batch) for batch in spy.batches) == len(CORPUS)
+
+
+@pytest.mark.parametrize(
+    ("model", "message"),
+    [(_aran.AUTO, NOT_PULLED), (_aran.NONE, _aran.NOTHING_EMBEDS)],
+)
+def test_a_set_that_cannot_be_embedded_fails_before_it_is_indexed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str, message: str
+) -> None:
+    where = write_set(tmp_path / "set")
+    monkeypatch.setenv(EMBEDDING_MODEL_ENV, model)
+    monkeypatch.setattr(_curator, "sync", None)  # a sync would fail
+
+    with pytest.raises(KarazhanError) as error:
+        evaluate_set(where, mode="vector")
+
+    assert str(error.value) == message
+
+
+def test_a_set_is_scored_with_the_default_model_under_auto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = model_files()
+    put_model(fake_model(monkeypatch, files), files)
+
+    report = evaluate_set(write_set(tmp_path / "set"), mode="vector")
+
+    recorded = report.fingerprint["embedding"]
+    assert isinstance(recorded, dict)
+    assert recorded["name"] == DEFAULT_MODEL
+
+
+def test_the_tower_is_scored_with_vector_search_and_warned_of_once(
+    notes: Tower, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    golden = write_golden(
+        tmp_path / "golden.jsonl",
+        [
+            question("otter", "otter river", answer("guides/otter.md")),
+            question("nail", "hammer nails", answer("hammer.txt")),
+        ],
+    )
+    change(notes, "DELETE FROM vectors WHERE passage_id = (SELECT min(passage_id) FROM vectors)")
+
+    report = notes.evaluate(golden, mode="vector")
+
+    assert report.mode == "vector"
+    assert [score.returned for score in report.questions] == [2, 2]
+    assert caplog.messages == ['1 passage has no vector yet; run "karazhan sync"']
+
+
+def test_eval_compares_vector_search_with_a_lexical_baseline_and_says_so(
+    notes: Tower, tmp_path: Path
+) -> None:
+    golden = str(
+        write_golden(
+            tmp_path / "golden.jsonl",
+            [question("otter", "otter river", answer("guides/otter.md"))],
+        )
+    )
+    lexical = run(notes, "eval", "--golden", golden, "--json").stdout
+    write_files(tmp_path, {"lexical.json": lexical})
+
+    against = str(tmp_path / "lexical.json")
+
+    result = run(notes, "eval", "--golden", golden, "--mode", "vector", "--baseline", against)
+
+    assert result.exit_code == 0
+    assert result.stdout.startswith("golden.jsonl, vector search\n")
+    assert "note: the baseline is of lexical search, this run of vector search\n" in result.stdout
+    document = json.loads(
+        run(notes, "eval", "--golden", golden, "--mode", "vector", "--json").stdout
+    )
+    assert (json.loads(lexical)["mode"], document["mode"]) == ("lexical", "vector")
+
+
+def test_eval_of_a_set_takes_the_mode(tmp_path: Path, spy: Spy) -> None:
+    where = str(write_set(tmp_path / "set"))
+
+    result = CliRunner().invoke(main, ["eval", "--set", where, "--mode", "vector"])
+
+    assert result.exit_code == 0
+    assert result.stdout.startswith("small 2, vector search\n")
+
+
+def test_eval_pull_takes_no_mode(tower: Tower) -> None:
+    result = CliRunner().invoke(main, ["eval", "--mode", "lexical", "pull", "scifact"])
+
+    assert result.exit_code == 2
+    assert 'do not go before "pull"' in result.stderr
