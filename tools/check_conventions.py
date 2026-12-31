@@ -6,7 +6,7 @@ hook passes the file it just saw edited). Rules, each named in its message:
 - public-module (hard rule 8): a module under ``src/karazhan/`` is private (``_*.py``);
 - test-location (hard rule 4): a test file lives under ``tests/``;
 - markdown (hard rule 4): markdown is a permanent doc at the root, or guidance under ``.claude/`` or
-  ``.github/``;
+  ``.github/``; the evaluation corpus holds other projects' files, which no rule reads;
 - path-separator (a lesson of Phase 3): a test does not build expected text with ``{value}/`` in an
   f-string, as a path renders with the platform's separator; it builds the text from ``Path``;
 - registry (hard rule 1): a module under ``src/karazhan/`` never compares a ``kind``, ``parser`` or
@@ -42,9 +42,11 @@ PERMANENT_DOCS = frozenset(
         "RELEASE_NOTES.md",
         "ROADMAP.md",
         "SECURITY.md",
+        "THIRD_PARTY_NOTICES.md",
     }
 )
 GUIDANCE_DIRS = (".claude", ".github")
+EVALUATION_CORPUS = PurePosixPath("tests/evaluation/corpus")
 OPERA = PACKAGE / "_cli.py"
 STANDARD_STREAMS = frozenset({"stdout", "stderr", "__stdout__", "__stderr__"})
 REGISTERED_NAMES = frozenset({"kind", "parser", "embedder"})  # each has a registry (hard rule 1)
@@ -143,6 +145,8 @@ def problems_of(path: PurePosixPath, source: str = "") -> list[str]:
 
     ``source`` is the file's text, which the rules that read code need; without it they pass.
     """
+    if path.is_relative_to(EVALUATION_CORPUS):
+        return []
     problems = []
     inside = path.relative_to(PACKAGE).parts if path.is_relative_to(PACKAGE) else ()
     # The first part below the package decides: karazhan._store.x is private, karazhan.store is not.

@@ -17,12 +17,13 @@ repos:
       - id: check-toml
       - id: check-yaml
       - id: end-of-file-fixer
-        # The vendored gitleaks ruleset stays byte-for-byte upstream; a test pins its hash.
-        exclude: ^src/karazhan/_redaction/
+        # The vendored gitleaks ruleset stays byte-for-byte upstream (a test pins its hash), and so
+        # do the documents of the evaluation corpus.
+        exclude: ^(src/karazhan/_redaction|tests/evaluation/corpus)/
       - id: mixed-line-ending
         args: [--fix=lf]
       - id: trailing-whitespace
-        exclude: \.md$
+        exclude: \.md$|^tests/evaluation/corpus/
 
   - repo: local
     hooks:

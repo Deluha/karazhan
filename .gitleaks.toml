@@ -8,3 +8,7 @@ useDefault = true
 [[allowlists]]
 description = "Lockfile hashes are package checksums, not secrets"
 paths = ['''(^|/)uv\.lock$''']
+
+[[allowlists]]
+description = "Example keys in the published documentation of other projects, scored by the evaluation"
+paths = ['''^tests/evaluation/corpus/''']
