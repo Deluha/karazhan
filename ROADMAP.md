@@ -139,7 +139,7 @@ Phase 6 on, not first at release.
 | 6 — Attumen: lexical search | Merged | [#8](https://github.com/Deluha/karazhan/pull/8) |
 | 6.1 — Corrections after the review | Merged | [#9](https://github.com/Deluha/karazhan/pull/9) |
 | 7 — Chess Event: evaluation | Merged | [#12](https://github.com/Deluha/karazhan/pull/12) |
-| 8 — Shade of Aran: embeddings and vector search | In progress | |
+| 8 — Shade of Aran: embeddings and vector search | In review | [#13](https://github.com/Deluha/karazhan/pull/13) |
 | 9 — Medivh: the query engine | Not started | |
 | 10 — Netherspite: the MCP server | Not started | |
 | 11 — Release v0.1.0 | Not started | |
