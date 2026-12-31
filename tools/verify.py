@@ -41,6 +41,7 @@ STEPS: tuple[Step, ...] = (
     # Each platform's stubs differ (Windows sockets have no sendmsg): check them all from any host.
     Step("types-windows", ("-m", "mypy", "--platform", "win32")),
     Step("types-macos", ("-m", "mypy", "--platform", "darwin")),
+    Step("retrieval", ("tools/check_retrieval.py",)),
     Step("tests", ("-m", "pytest", "-q", "--cov", "--cov-report=term-missing:skip-covered")),
 )
 
