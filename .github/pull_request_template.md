@@ -33,8 +33,8 @@
 
 ## Retrieval scores
 
-<!-- Chess Event scores before and after, per mode and set, for any retrieval change (binding from
-Phase 7), or "Not a retrieval change". -->
+<!-- Required for any retrieval change: nDCG@10 and recall@10 before and after with the interval, per mode,
+on the bundled and the held-out sets (workflows/retrieval-changes.md). Else "Not a retrieval change". -->
 
 ## Ask-first items touched
 

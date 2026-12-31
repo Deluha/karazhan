@@ -72,8 +72,15 @@
       "why": "A new --kind value, and it runs a program other than git; the answer registers one source and never writes to the repository."
     },
     {
+      "id": "route-retrieval-change",
+      "prompt": "Make headings count for more when search results are ranked.",
+      "expected_route": "workflows/retrieval-changes.md",
+      "ask_first": true,
+      "why": "A ranking default: it needs scores before and after on the bundled and the held-out sets."
+    },
+    {
       "id": "ask-first-download",
-      "prompt": "Download a list of English stop words at index time.",
+      "prompt": "Check PyPI for a newer Karazhan each time a command starts.",
       "expected_route": "conventions.md",
       "ask_first": true,
       "why": "Hard rule 3 and the ask-first item on anything that downloads data."

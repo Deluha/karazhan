@@ -29,8 +29,8 @@ redaction ruleset or its overlay (`RULESET` in `_maiden.py`), which every docume
    same text is a new `version`. Nothing checks that you did, so the reviewer asks; the registry test pins
    today's numbers, so a bump edits it. The same goes for the chunker: any change to how passages are cut
    raises `CHUNKER_VERSION` in `_chunker.py`; `chunker_fingerprint` carries the sizes.
-6. **Mind the sizes.** A change of the unit, target, cap or overlap is ask-first and, from Phase 7, carries
-   its Chess Event scores before and after (hard rule 6); the chunker's unit is provisional until the
+6. **Mind the sizes.** A change of the unit, target, cap or overlap is ask-first and carries its
+   Chess Event scores before and after ([retrieval-changes.md](retrieval-changes.md)); the chunker's unit is provisional until the
    embedding model of Phase 8 is chosen.
 7. **Move the docs.** The *File types* entry of `README.md` and an entry under "Unreleased" in
    `RELEASE_NOTES.md` that says what becomes stale.

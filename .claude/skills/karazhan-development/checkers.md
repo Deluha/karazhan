@@ -9,7 +9,7 @@ permission, then one guidance line.
 | Guard | Parses | Rejects |
 |---|---|---|
 | ruff `T20` | Python source | `print` (hard rule 2); `tools/` is exempt, as scripts write their report |
-| ruff `TID251` | imports | `socket`, `http.client`, `urllib.request`, `requests`, `httpx` (hard rule 3) |
+| ruff `TID251` | imports | `socket`, `http.client`, `urllib.request`, `requests`, `httpx` (hard rule 3); `src/karazhan/_download.py` and the tests that need them opt out per line |
 | ruff `TID251` (`sqlite3`) | imports | `import sqlite3` or `_sqlite3` anywhere that does not opt out on the import line with `# noqa: TID251 - <why>`: `src/karazhan/_moroes.py`, `tools/sqlite_info.py` and the tests that need it (hard rule 5); no file is exempt as a whole, which would also lift the network ban |
 | ruff `TID252` | imports | relative imports |
 | ruff `S` | Python source | the bandit security checks |
@@ -27,9 +27,10 @@ line per problem, naming the rule, and exits 1 when there is any.
 
 | Checker (verify step) | Parses | Rejects |
 |---|---|---|
-| `check_conventions.py` (`conventions`) | the paths git tracks or would track, or the paths given | a public module under `src/karazhan/` (hard rule 8); a test file outside `tests/`, markdown beyond the permanent docs and `.claude/` or `.github/` (hard rule 4); a use of `sys.stdout`, `sys.stderr` or their `__…__` forms in `src/karazhan/` outside `_cli.py`, also through `import sys as x` or `from sys import stdout` (hard rule 2); a direct `os.write(1, …)` is not caught; in `tests/`, an f-string that puts `/` straight after an interpolated value (a path renders with a backslash on Windows; build the text from `Path`); in `src/karazhan/`, a comparison of a name called `kind`, `parser` or `embedder` with a literal a registry holds (`kind == "git"`; hard rule 1), the literals taken from `SOURCES` and `PARSERS` |
+| `check_conventions.py` (`conventions`) | the paths git tracks or would track, or the paths given | a public module under `src/karazhan/` (hard rule 8); a test file outside `tests/`, markdown beyond the permanent docs and `.claude/` or `.github/` (hard rule 4), the evaluation corpus being left alone by every rule; a use of `sys.stdout`, `sys.stderr` or their `__…__` forms in `src/karazhan/` outside `_cli.py`, also through `import sys as x` or `from sys import stdout` (hard rule 2); a direct `os.write(1, …)` is not caught; in `tests/`, an f-string that puts `/` straight after an interpolated value (a path renders with a backslash on Windows; build the text from `Path`); in `src/karazhan/`, a comparison of a name called `kind`, `parser` or `embedder` with a literal a registry holds (`kind == "git"`; hard rule 1), the literals taken from `SOURCES` and `PARSERS` |
 | `check_guidance_integrity.py` (`guidance`) | `AGENTS.md`, `CLAUDE.md`, every `.md` under `.claude/`, `evals/evals.json`, agent frontmatter | a link, anchor or `@` import that does not resolve; a contract file over 80 lines or 8 KiB; a skill reference with no routing row or several; an eval routed to no row; a path rule or command skill over 6 lines, naming no skill file or no ask-first gate; an agent model that is not a tier alias or differs from the roles table of `recipes.md` |
 | `check_docs_sync.py` (`docs-sync`, and the `ci-docs-sync` job against the pull request's base) | the branch's commits since it left `origin/main` (or `main`, or `--base`) | a commit changing a documented area (`DOCUMENTED_AREAS`: `src/karazhan/` → `README.md`) when the doc did not move in the range; `[skip-docs]` on its own line in a commit body exempts that commit |
+| `check_retrieval.py` (`retrieval`) | the bundled evaluation set `tests/evaluation/`, scored afresh, and the committed `baseline-<mode>.json` beside it | overall nDCG at 10 or recall at 10 significantly below the baseline (hard rule 6; the strata are shown, not gated); a baseline that is missing or was made from another set |
 
 `check_conventions.py` starts with the rules no lint rule covers and grows with the lessons loop.
 `check_guidance_integrity.py` also checks that every hook command in `.claude/settings.json` and the

@@ -20,14 +20,15 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
    by the ruff ban on network modules (`TID251`) and the offline fixture in `tests/conftest.py`.
 4. **No files the user did not ask for.** Tests live in `tests/` only. Markdown is limited to the permanent
    docs at the root (`README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
-   `RELEASE_NOTES.md`, `ROADMAP.md`, `AGENTS.md`, `CLAUDE.md`) and the guidance machinery under `.claude/`
-   and `.github/`. Notes, plans and scratch files stay outside the repository (the `scribe` agent). Guarded
+   `RELEASE_NOTES.md`, `ROADMAP.md`, `THIRD_PARTY_NOTICES.md`, `AGENTS.md`, `CLAUDE.md`) and the guidance
+   machinery under `.claude/` and `.github/`; the evaluation corpus holds other projects' files as they are. Notes, plans and scratch files stay outside the repository (the `scribe` agent). Guarded
    by `tools/check_conventions.py`.
 5. **Moroes is the only writer.** Every SQLite statement lives in the store module; a schema change is a
    new numbered, forward-only migration, never an edit of a merged one. Guarded by the ruff ban on `sqlite3`
    (`TID251`); `_moroes.py`, `tools/sqlite_info.py` and a test that needs it opt out per line, with a reason.
-6. **A retrieval change carries its Chess Event scores**, before and after, in the pull request. Binding
-   from Phase 7, with its workflow file.
+6. **A retrieval change carries its Chess Event scores**, before and after, on the bundled and the held-out
+   sets, in the pull request; [workflows/retrieval-changes.md](workflows/retrieval-changes.md) says how.
+   Guarded by `tools/check_retrieval.py`, which fails on a significant drop on the bundled set.
 7. **Docs move with the code.** A change to what a user sees updates `README.md` and adds an entry under
    "Unreleased" in `RELEASE_NOTES.md`. `tools/check_docs_sync.py` guards the documented areas of its
    `DOCUMENTED_AREAS`; the release-notes entry is checked in review.

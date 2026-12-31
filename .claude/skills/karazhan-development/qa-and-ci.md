@@ -12,6 +12,7 @@ the steps.
 | `lint`, `format` | `ruff check` and `ruff format --check` on the whole tree |
 | `conventions`, `guidance`, `docs-sync` | The repository's checkers, described in [checkers.md](checkers.md) |
 | `types`, `types-windows`, `types-macos` | `mypy --strict` for each platform's stubs |
+| `retrieval` | `tools/check_retrieval.py`: search scored on the bundled set against the committed baseline |
 | `tests` | `pytest` with branch coverage of `src/karazhan`, floor 90 % |
 
 `/verify` runs it. A single test file: `uv run pytest tests/test_cli.py -q`.
