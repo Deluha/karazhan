@@ -1054,7 +1054,13 @@ class Tower:
         types: str | Sequence[str] | None = None,
         mode: str = _medivh.AUTO,
     ) -> SearchResults:
-        """The passages that best answer ``query``, best first, at most ``limit`` (at least 1).
+        """The passages that best answer ``query``, best first, as at most ``limit`` (at least 1)
+        results.
+
+        A result can be several neighbouring passages of one document, three at most. A passage
+        with nine tenths of the three-word sequences of a better one (Jaccard) is left out and
+        cited in that one's result's ``duplicates``. A document gets at most three results unless
+        the other passages do not fill the list; those past the three come last.
 
         ``mode`` is ``"auto"``, ``"hybrid"``, ``"lexical"`` (search by the words) or ``"vector"``
         (search by meaning); any other is a ``ValueError``. ``"hybrid"`` runs both searches and
@@ -1063,17 +1069,18 @@ class Tower:
         with a warning that says why when there are vectors that cannot be used. The result's
         ``mode`` says which one ran.
 
-        In a lexical search, passages that hold every word come first; when there are fewer than
-        ``limit`` and the query has two words or more, passages that hold some of them fill the
-        rest. That second step leaves out English stop words (``the``, ``how``), unless the query
+        Each search takes its best ``max(20, 2 * limit)`` passages to make the results from. In a
+        lexical search, passages that hold every word come first; when there are fewer than that
+        and the query has two words or more, passages that hold some of them fill the rest. That
+        second step leaves out English stop words (``the``, ``how``), unless the query
         holds nothing else, and then a word found in more than half of all the passages, unless
         every word left is. Text between a pair of ``"`` is a phrase, and a word that ends in
         ``*`` is a prefix; neither a phrase of several words nor a prefix is a stop word. Nothing
         else in the query is syntax.
 
         A vector search embeds the query with the configured model and ranks every passage that
-        has a vector by exact cosine. A hybrid search takes the best ``max(20, 2 * limit)`` of
-        each of the two and scores a passage by the sum of 1 / (60 + rank) over its ranks.
+        has a vector by exact cosine. A hybrid search takes that many of each of the two and
+        scores a passage by the sum of 1 / (60 + rank) over its ranks.
         ``"hybrid"`` and ``"vector"`` are a ``KarazhanError`` when nothing can embed the query
         (``auto`` as a model with none pulled included), when the tower has no vectors and when
         another model or setting made them. Passages without a vector cannot be found by meaning,

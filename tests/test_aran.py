@@ -1040,12 +1040,15 @@ def test_equal_passages_come_in_the_order_of_their_ids_also_at_the_limit(
     tower.sync()
     monkeypatch.setattr(_moroes, "HITS_PER_QUERY", 3)  # the hits are fetched in several queries
 
-    everything = tower.search("same words", limit=2**63 - 1, mode="vector")
-    some = tower.search("same words", limit=5, mode="vector")
+    # The vectors themselves: a search would show equal passages once.
+    with tower._working("read") as connection:
+        vectors = tower._vector_search().load(connection)
+        everything = vectors.nearest(connection, "same words", 2**63 - 1)
+        some = vectors.nearest(connection, "same words", 5)
 
-    assert paths(everything) == [f"doc{number:02d}.txt" for number in range(12)]
-    assert len({result.score for result in everything[:11]}) == 1
-    assert some[:] == everything[:5]
+    assert [hit.path for hit in everything] == [f"doc{number:02d}.txt" for number in range(12)]
+    assert len({hit.score for hit in everything[:11]}) == 1
+    assert some == everything[:5]
 
 
 def test_a_blank_query_finds_nothing_and_embeds_nothing(

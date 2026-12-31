@@ -109,6 +109,14 @@ def document_of(elements: st.SearchStrategy[str], max_elements: int = 8) -> st.S
     )
 
 
+LONG_PARAGRAPH = st.lists(SENTENCE, min_size=30, max_size=80).map("\n".join)
+
+
+def big(elements: st.SearchStrategy[str]) -> st.SearchStrategy[str]:
+    """Documents long enough to be cut into several passages."""
+    return document_of(st.one_of(elements, LONG_PARAGRAPH), 30)
+
+
 # Front matter, when it is the document's first element; further down it is a rule and some text.
 FRONT_MATTER = st.tuples(
     st.lists(

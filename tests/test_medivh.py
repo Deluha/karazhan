@@ -6,13 +6,17 @@ import logging
 import os
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import closing
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
 from click.testing import CliRunner
+from hypothesis import given
+from hypothesis import strategies as st
 
 from karazhan import (
     KarazhanError,
@@ -26,6 +30,7 @@ from karazhan import (
     _moroes,
     evaluate_set,
 )
+from karazhan._chunker import chunk
 from karazhan._cli import main
 from karazhan._embedders import (
     DEFAULT_MODEL,
@@ -34,7 +39,17 @@ from karazhan._embedders import (
     Embedded,
     HashingEmbedder,
 )
+from karazhan._parsers import PARSERS
 from karazhan._tower import EMBEDDING_MODEL_ENV
+from tests._documents import (
+    HTML_ELEMENTS,
+    MARKDOWN_ELEMENTS,
+    MINIFIED_HTML_ELEMENTS,
+    PYTHON_ELEMENTS,
+    RST_ELEMENTS,
+    TEXT_ELEMENTS,
+    big,
+)
 from tests._git import write_files
 from tests._sets import answer, question, write_golden, write_set
 
@@ -120,7 +135,7 @@ def paths(results: Sequence[SearchResult]) -> list[str]:
 
 def hit(passage: int, snippet: str = "") -> _moroes.Hit:
     return _moroes.Hit(
-        passage, "docs", "a.md", "", "[]", 1, 1, "", snippet, 9.0, "", "", None, None
+        passage, "docs", "a.md", "", "[]", 1, 1, "", snippet, 9.0, "", "", None, None, 0
     )
 
 
@@ -154,12 +169,13 @@ def test_with_one_side_empty_the_fusion_is_the_ranking_of_the_other(empty: str) 
     assert [h.id for h in _medivh._fused(lexical, vector)] == [4, 1, 3]
 
 
+@pytest.mark.parametrize(("mode", "sides"), [("hybrid", 2), ("lexical", 1), ("vector", 1)])
 @pytest.mark.parametrize(
     ("limit", "depth"),
     [(1, 20), (10, 20), (11, 22), (25, 50), (_medivh.MAX_LIMIT, _medivh.MAX_LIMIT)],
 )
-def test_each_side_of_a_hybrid_search_gives_twice_the_limit_and_twenty_at_least(
-    notes: Tower, monkeypatch: pytest.MonkeyPatch, limit: int, depth: int
+def test_each_ranking_of_a_search_gives_twice_the_limit_and_twenty_at_least(
+    notes: Tower, monkeypatch: pytest.MonkeyPatch, limit: int, depth: int, mode: str, sides: int
 ) -> None:
     asked: list[int] = []
     words, meaning = _attumen.search, _aran.Vectors.nearest
@@ -175,10 +191,10 @@ def test_each_side_of_a_hybrid_search_gives_twice_the_limit_and_twenty_at_least(
     monkeypatch.setattr(_attumen, "search", by_words)
     monkeypatch.setattr(_aran.Vectors, "nearest", by_meaning)
 
-    notes.search("otter", limit=limit)
+    notes.search("otter", limit=limit, mode=mode)
 
     assert _medivh.CANDIDATES == 20
-    assert asked == [depth, depth]
+    assert asked == [depth] * sides
 
 
 def test_a_limit_past_the_candidates_is_filled(tmp_path: Path, model: Model) -> None:
@@ -440,6 +456,379 @@ def test_search_on_the_command_line_is_hybrid_and_names_the_mode_at_a_terminal(
     assert text.stderr.startswith("Medivh found 3 passages in ")
     assert text.stderr.endswith(" ms (hybrid)\n")
     assert document["mode"] == "hybrid"
+
+
+# Shaping: what the candidates become.
+
+
+def candidate(
+    ordinal: int = 0,
+    path: str = "a.md",
+    text: str | None = None,
+    *,
+    source: str = "docs",
+    lines: tuple[int, int] | None = None,
+    headings: Sequence[str] = (),
+) -> _moroes.Hit:
+    """A candidate that shares no three words with another, unless ``text`` says so; its lines
+    are ten a passage.
+    """
+    start, end = lines or (10 * ordinal + 1, 10 * ordinal + 9)
+    name = f"{source}{path}{ordinal}".replace(".", "").replace("/", "")
+    return dataclasses.replace(
+        hit(0, f"around {name}"),
+        source=source,
+        path=path,
+        heading_path=json.dumps(list(headings)),
+        start_line=start,
+        end_line=end,
+        text=f"{name} {name} {name}" if text is None else text,
+        ordinal=ordinal,
+    )
+
+
+def shaped(candidates: Sequence[_moroes.Hit], limit: int = 10) -> list[SearchResult]:
+    """The results of the candidates, which are best first: each gets a lower score."""
+    ranked = [
+        dataclasses.replace(one, id=rank, score=100.0 - rank) for rank, one in enumerate(candidates)
+    ]
+    return list(_medivh._results(ranked, limit))
+
+
+def cited(results: Sequence[SearchResult]) -> list[str]:
+    return [result.citation.removeprefix("docs/") for result in results]
+
+
+def numbered(*numbers: int) -> str:
+    return " ".join(f"w{number}" for number in numbers)
+
+
+@pytest.mark.parametrize(
+    ("better", "worse", "repeats"),
+    [
+        # Twelve words are ten sequences of three, eleven of them nine: nine tenths.
+        (numbered(*range(12)), numbered(*range(11)), True),
+        (numbered(*range(11)), numbered(*range(12)), True),
+        # Seventeen of nineteen is under nine tenths.
+        (numbered(*range(21)), numbered(*range(19)), False),
+        ("One, two: THREE four.", "one two three four", True),
+        ("One two", "one, TWO!", True),  # a short text is one sequence of its words
+        ("one two", "one two three", False),
+        ("--- !", "--- !", True),  # no word at all: only the same text
+        ("--- !", "*** !", False),
+    ],
+)
+def test_a_passage_with_nine_tenths_of_the_three_word_sequences_of_a_better_one_is_left_out(
+    better: str, worse: str, repeats: bool
+) -> None:
+    results = shaped([candidate(path="a.md", text=better), candidate(path="b.md", text=worse)])
+
+    assert _medivh.DUPLICATE_SIMILARITY * 10 == 9
+    assert cited(results) == (["a.md:1-9"] if repeats else ["a.md:1-9", "b.md:1-9"])
+    assert results[0].duplicates == (("docs/b.md:1-9",) if repeats else ())
+
+
+def test_the_duplicates_of_a_result_are_cited_best_first_whichever_passage_they_repeat() -> None:
+    first, second = numbered(*range(20)), numbered(*range(30, 50))
+
+    results = shaped(
+        [
+            candidate(0, "a.md", first),
+            candidate(1, "a.md", second),  # merged with the passage before it
+            candidate(0, "c.md", second),
+            candidate(0, "b.md", first),
+            candidate(0, "d.md", first, source="other"),
+        ]
+    )
+
+    [one] = results
+    assert one.duplicates == ("docs/c.md:1-9", "docs/b.md:1-9", "other/d.md:1-9")
+
+
+def test_a_citation_is_named_once_and_never_the_result_s_own() -> None:
+    # Extracted text: several passages can cite the same lines.
+    text = numbered(*range(20))
+
+    [one] = shaped(
+        [
+            candidate(0, "a.html", text, lines=(1, 1)),
+            candidate(5, "a.html", text, lines=(1, 1)),
+            candidate(0, "b.html", text, lines=(1, 1)),
+            candidate(1, "b.html", text, lines=(1, 1)),
+        ]
+    )
+
+    assert one.citation == "docs/a.html:1"
+    assert one.duplicates == ("docs/b.html:1",)
+
+
+def test_neighbours_of_a_document_become_one_result_at_the_place_of_the_best() -> None:
+    results = shaped(
+        [
+            candidate(0, "x.md"),
+            candidate(5, "a.md", lines=(51, 60), headings=["G", "S", "Deep"], text="second"),
+            candidate(1, "x.md", source="other"),  # the same path, another document
+            candidate(4, "a.md", lines=(41, 50), headings=["G", "S"], text="first"),
+            candidate(7, "a.md"),  # not a neighbour
+            candidate(6, "a.md", lines=(63, 70), headings=["G", "T"], text="third"),
+        ]
+    )
+
+    assert cited(results) == ["x.md:1-9", "a.md:41-70", "other/x.md:11-19", "a.md:71-79"]
+    merged = results[1]
+    assert (merged.score, merged.snippet) == (99.0, "around docsamd5")
+    assert merged.heading_path == ("G",)
+    assert merged.text == "first\nsecond\n\nthird"
+    assert merged.duplicates == ()
+
+
+@pytest.mark.parametrize(
+    ("ordinals", "expected"),
+    [
+        ([0, 1, 2, 3], [(1, 29), (31, 39)]),  # a result holds three at most
+        ([0, 2, 1], [(1, 29)]),  # the one between makes them one
+        ([0, 4, 1, 3, 2], [(1, 29), (31, 49)]),  # two and two and one: it joins the better
+        ([4, 0, 3, 1, 2], [(21, 49), (1, 19)]),
+        ([0, 1, 2, 4, 3], [(1, 29), (31, 49)]),  # the better one is full: it joins the other
+        ([0, 1, 4, 2, 3], [(1, 29), (31, 49)]),
+    ],
+)
+def test_a_result_holds_three_neighbours_at_most(
+    ordinals: list[int], expected: list[tuple[int, int]]
+) -> None:
+    results = shaped([candidate(ordinal) for ordinal in ordinals])
+
+    assert _medivh.MERGED_PASSAGES == 3
+    assert [(r.start_line, r.end_line) for r in results] == expected
+
+
+def test_a_document_fills_three_results_unless_the_others_do_not_fill_the_list() -> None:
+    many = [candidate(ordinal) for ordinal in (0, 2, 4, 6, 8, 10)]
+    others = [candidate(path=f"{name}.md") for name in "bc"]
+    candidates = [*many, *others]
+
+    assert _medivh.RESULTS_PER_DOCUMENT == 3
+    assert cited(shaped(candidates, 5)) == [
+        "a.md:1-9",
+        "a.md:21-29",
+        "a.md:41-49",
+        "b.md:1-9",
+        "c.md:1-9",
+    ]
+    # Those put aside fill what is left, in their order, after the others.
+    assert cited(shaped(candidates, 7))[3:] == ["b.md:1-9", "c.md:1-9", "a.md:61-69", "a.md:81-89"]
+    assert len(shaped(candidates, 20)) == 8
+    assert len(shaped(many)) == 6  # a search narrowed to one document still fills its list
+
+
+def test_the_passages_put_aside_may_merge_too_and_their_duplicates_are_cited() -> None:
+    text = numbered(*range(20))
+    candidates = [
+        *(candidate(ordinal) for ordinal in (0, 2, 4)),
+        candidate(8, text=text),  # put aside
+        candidate(9),  # put aside, then merged with it
+        candidate(path="b.md", text=text),
+    ]
+
+    results = shaped(candidates)
+
+    assert cited(results) == ["a.md:1-9", "a.md:21-29", "a.md:41-49", "a.md:81-99"]
+    assert results[-1].duplicates == ("docs/b.md:1-9",)
+    # Cut off before it is placed, the passage it repeats leaves nothing to cite it at.
+    assert [r.duplicates for r in shaped([*candidates, candidate(path="c.md")], 4)] == [()] * 4
+
+
+def test_the_walk_stops_when_the_list_is_full() -> None:
+    candidates = [candidate(path="a.md"), candidate(path="b.md"), candidate(1, "a.md")]
+
+    assert cited(shaped(candidates, 2)) == ["a.md:1-9", "b.md:1-9"]
+    assert cited(shaped(candidates, 3)) == ["a.md:1-19", "b.md:1-9"]
+    repeat = [candidate(path="a.md", text="same"), candidate(path="b.md", text="same")]
+    assert shaped(repeat, 1)[0].duplicates == ()
+
+
+def test_a_merge_makes_room_for_the_next_candidate() -> None:
+    candidates = [candidate(0), candidate(2), candidate(1), candidate(path="b.md")]
+
+    assert cited(shaped(candidates, 2)) == ["a.md:1-9", "a.md:21-29"]  # full before the merge
+    assert cited(shaped(candidates, 3)) == ["a.md:1-29", "b.md:1-9"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "joined"),
+    [
+        (((1, 3), "a\nb\nc"), ((2, 4), "b\nc\nd"), "a\nb\nc\nd"),  # the shared lines once
+        (((1, 3), "a\nb\nc"), ((3, 3), "x"), "a\nb\nc\nx"),  # the same lines, other text
+        (((1, 2), "a\nb"), ((3, 3), "c"), "a\nb\nc"),
+        (((1, 2), "a\nb"), ((4, 4), "c"), "a\nb\n\nc"),
+        (((1, 1), "a\nb"), ((1, 1), "b"), "a\nb"),
+    ],
+)
+def test_a_merged_text_holds_the_lines_two_passages_share_once(
+    before: tuple[tuple[int, int], str], after: tuple[tuple[int, int], str], joined: str
+) -> None:
+    [one] = shaped(
+        [candidate(1, lines=after[0], text=after[1]), candidate(0, lines=before[0], text=before[1])]
+    )
+
+    assert one.text == joined
+
+
+@pytest.mark.parametrize(
+    ("name", "elements"),
+    [
+        ("markdown", MARKDOWN_ELEMENTS),
+        ("text", TEXT_ELEMENTS),
+        ("rst", RST_ELEMENTS),
+        ("html", HTML_ELEMENTS),
+        ("html", MINIFIED_HTML_ELEMENTS),
+        ("python", PYTHON_ELEMENTS),
+    ],
+    ids=["markdown", "text", "rst", "html", "minified html", "python"],
+)
+def test_the_text_of_merged_neighbours_loses_no_word_and_is_the_source_where_it_can_be(
+    name: str, elements: st.SearchStrategy[str]
+) -> None:
+    def rows_of(text: str) -> list[str]:
+        return [row if row.strip() else "" for row in text.split("\n")]
+
+    @given(big(elements))
+    def check(text: str) -> None:
+        parser = PARSERS[name]()
+        lines = text.split("\n")
+        passages = chunk(parser.parse(text, "doc.py"), lines, verbatim=parser.verbatim)
+        for before, after in pairwise(passages):
+            joined = _medivh._joined(
+                [
+                    candidate(p.ordinal, lines=(p.start_line, p.end_line), text=p.text)
+                    for p in (before, after)
+                ]
+            )
+            words = Counter(joined.split())
+            assert not (Counter(before.text.split()) | Counter(after.text.split())) - words
+            # Between the two there may be lines of no passage: a rule, or a run of blank ones.
+            between = rows_of("\n".join(lines[before.end_line : after.start_line - 1]))
+            if parser.verbatim and (after.start_line <= before.end_line + 1 or between == [""]):
+                source = "\n".join(lines[before.start_line - 1 : after.end_line])
+                assert rows_of(joined) == rows_of(source)
+
+    check()
+
+
+# Texts of one to thirty words and their near copies: cut at either end, or a word or two longer.
+SENTENCES = [numbered(*range(start, start + size)) for start, size in ((0, 30), (2, 30), (50, 12))]
+VARIANTS = st.tuples(
+    st.sampled_from([*SENTENCES, "w1 w2 w3 w4 w5", "w1", "-"]),
+    st.integers(0, 3),
+    st.integers(0, 3),
+    st.sampled_from(["", " more", " and more"]),
+).map(lambda t: " ".join(t[0].split()[t[1] : len(t[0].split()) - t[2]]) + t[3])
+
+
+@given(st.lists(VARIANTS, max_size=16))
+def test_the_duplicates_found_are_those_of_comparing_every_pair(texts: list[str]) -> None:
+    hits = [candidate(path=f"{number}.md", text=text) for number, text in enumerate(texts)]
+    taken, kept = _medivh._Taken(hits), list[tuple[int, set[tuple[str, ...]]]]()
+
+    for rank, text in enumerate(texts):
+        mine = _medivh._shingles(text)
+        expected = next(
+            (
+                other
+                for other, theirs in kept
+                if len(mine & theirs) >= _medivh.DUPLICATE_SIMILARITY * len(mine | theirs)
+            ),
+            None,
+        )
+        assert taken.repeated(rank) == expected
+        if expected is None:
+            kept.append((rank, mine))
+
+
+def test_passages_that_share_a_phrase_are_not_compared(monkeypatch: pytest.MonkeyPatch) -> None:
+    # What keeps the work near the number of passages: each is read once. Five words are three
+    # sequences, and fewer than four shared ones bring no two passages together.
+    candidates = [
+        candidate(
+            path=f"{n}.md", text=f"one of the things that {numbered(*range(n * 9, n * 9 + 9))}"
+        )
+        for n in range(200)
+    ]
+    real, read = _medivh._shingles, list[str]()
+
+    def counted(text: str) -> set[tuple[str, ...]]:
+        read.append(text)
+        return real(text)
+
+    monkeypatch.setattr(_medivh, "_shingles", counted)
+
+    assert _medivh.PREFIX_SHARED == 4
+    assert len(shaped(candidates, 1000)) == 200
+    assert len(read) == 200
+
+
+# What shaping looks like from a tower.
+
+
+def long_note(*tags: str) -> str:
+    """A document whose sections are a passage each: too long to share one."""
+    return "".join(
+        f"## {tag}\n\n{' '.join(f'zebra {tag}{i}' for i in range(60))}\n\n" for tag in tags
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_every_mode_shapes_what_it_found(tmp_path: Path, model: Model, mode: str) -> None:
+    files = {"long.md": long_note("alpha", "beta"), "copy.txt": "zebra crossing\n"}
+    files["same.txt"] = files["copy.txt"]
+
+    with synced(tmp_path, files) as tower:
+        results = {result.path: result for result in tower.search("zebra", mode=mode)}
+
+    assert sorted(results) == ["copy.txt", "long.md"]
+    assert results["copy.txt"].duplicates == ("docs/same.txt:1",)
+    merged = results["long.md"]
+    assert merged.citation == "docs/long.md:1-7"
+    assert merged.text == files["long.md"].rstrip("\n")
+    assert merged.heading_path == ()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_search_narrowed_to_one_document_fills_its_list(
+    tmp_path: Path, model: Model, mode: str
+) -> None:
+    # Seventeen passages, five results of three at most even where all of them merge.
+    files = {"long.md": long_note(*(f"s{i}" for i in range(17))), "other.txt": "zebra\n"}
+
+    with synced(tmp_path, files) as tower:
+        results = tower.search("zebra", limit=5, paths="long.md", mode=mode)
+
+    assert len(results) == 5
+    assert {result.path for result in results} == {"long.md"}
+
+
+def test_the_human_layout_names_three_duplicates_and_counts_the_rest(tmp_path: Path) -> None:
+    files = {f"{name}.txt": "zebra crossing\n" for name in "abcde"}
+    with synced(tmp_path, files) as tower:
+        root = ["--tower", str(tower.path.parent.parent)]
+
+    five = CliRunner().invoke(main, ["search", "zebra", *root])
+    document = json.loads(CliRunner().invoke(main, ["search", "zebra", "--json", *root]).stdout)
+
+    assert five.stdout == (
+        "docs/a.txt:1\n  zebra crossing\n"
+        "  also in docs/b.txt:1, docs/c.txt:1, docs/d.txt:1 and 1 more\n"
+    )
+    assert document["results"][0]["duplicates"] == [f"docs/{name}.txt:1" for name in "bcde"]
+
+
+def test_the_human_layout_names_every_duplicate_of_three(tmp_path: Path) -> None:
+    with synced(tmp_path, {f"{name}.txt": "zebra crossing\n" for name in "abcd"}) as tower:
+        root = ["--tower", str(tower.path.parent.parent)]
+
+    found = CliRunner().invoke(main, ["search", "zebra", *root])
+
+    assert found.stdout.endswith("  also in docs/b.txt:1, docs/c.txt:1, docs/d.txt:1\n")
 
 
 # Evaluation.

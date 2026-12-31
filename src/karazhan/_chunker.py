@@ -243,7 +243,8 @@ def _units(atoms: list[_Atom]) -> list[_Run]:
     return units
 
 
-def _common_prefix(paths: list[tuple[str, ...]]) -> tuple[str, ...]:
+def common_prefix(paths: list[tuple[str, ...]]) -> tuple[str, ...]:
+    """The heading path that all of ``paths`` begin with."""
     prefix = paths[0]
     for path in paths[1:]:
         shared = 0
@@ -312,7 +313,7 @@ def chunk(document: ParsedDocument, lines: Sequence[str], *, verbatim: bool) -> 
         else:
             parts = ["\n".join(overlap)] if overlap else []
             text = "\n\n".join([*parts, *(atom.text for atom in run.atoms)])
-        path = _common_prefix([atom.heading_path for atom in run.atoms])
+        path = common_prefix([atom.heading_path for atom in run.atoms])
         oversized = size(first.start_line, run.end, run.words) > MAX
         passages.append(
             Passage(ordinal, path, start, run.end, text, content_hash(path, text), oversized)

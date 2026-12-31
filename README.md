@@ -316,15 +316,15 @@ is written.
 
 ### Searching
 
-`karazhan search QUERY [-n N] [--source NAME]... [--path GLOB]... [--type TYPE]... [--mode MODE]` finds
-the passages that best answer QUERY and prints them best first, each with its citation. It reads the tower
-and writes nothing. `-n` or `--limit` is how many to show (1 to 2**63 - 1, default 10). `--source`, `--path` and `--type`
-narrow the search and may each be repeated: a passage must match one value of each filter given. `--source`
-is a source name (an unknown one is an error, exit 1); `--path` is a glob on the document's path in its
-source, with `/` between folders, by `fnmatch`, case-sensitively and with `*` also matching `/`; `--type`
-is a file type, one of `html`, `markdown`, `python`, `rst` and `text`. The limit applies after the
-filters, so `-n 3 --source docs` shows the three best passages of `docs`. A query that starts with `-` is
-taken as an option; put `--` before it: `karazhan search -- "-the"`.
+`karazhan search QUERY [-n N] [--source NAME]... [--path GLOB]... [--type TYPE]... [--mode MODE]` finds the
+passages that best answer QUERY and prints them as results, best first, each with its citation (see *What a
+search returns*). It reads the tower and writes nothing. `-n` or `--limit` is how many results to show (1 to
+2**63 - 1, default 10). `--source`, `--path` and `--type` narrow the search and may each be repeated: a
+passage must match one value of each filter given. `--source` is a source name (an unknown one is an error,
+exit 1); `--path` is a glob on the document's path in its source, with `/` between folders, by `fnmatch`,
+case-sensitively and with `*` also matching `/`; `--type` is a file type, one of `html`, `markdown`, `python`,
+`rst` and `text`. The limit applies after the filters, so `-n 3 --source docs` shows the three best results of
+`docs`. A query that starts with `-` is taken as an option; put `--` before it: `karazhan search -- "-the"`.
 
 `--mode` is how to search; the citation, the filters and the output are the same in every mode:
 
@@ -340,6 +340,25 @@ taken as an option; put `--` before it: `karazhan search -- "-the"`.
 
 `hybrid` and `vector` never fall back: when they cannot run, they say what is missing and exit 1.
 
+**What a search returns.** Every mode ranks passages, twice the limit and 20 at least from each side it
+searches, and shapes them into the results. It takes them best first until there are as many results as the
+limit:
+
+- **Near duplicates are shown once.** A passage whose three-word sequences are 90 % those of a better one
+  (the Jaccard similarity of the two sets, whatever the case and the punctuation) is left out. The result
+  that holds the better one names its citation: `also in ...` in the human layout, `duplicates` in `--json`.
+  A passage of one or two words counts as one sequence, and one with no word only repeats the same text.
+- **Neighbouring passages are one result.** Passages that follow each other in a document are merged, three
+  at most. The result stands where the best of them would, with its score and snippet; its lines go from the
+  first to the last, its heading path is what theirs share, and its text is theirs in the document's order,
+  with lines that two of them share only once.
+- **A document fills at most three results.** Further passages of it wait; when the other documents do not
+  fill the list, they follow at its end, in their order, so a search narrowed to one document still fills
+  its list. Such a result can have a higher score than one above it.
+
+A list can be shorter than the limit: a search looks only among the passages it ranked, and some of those
+were merged or left out.
+
 **Hybrid search.** Each side gives its best passages, twice the limit and 20 at least, and the two rankings
 are fused by reciprocal rank fusion: a passage scores 1 / (60 + rank), its rank counted from 1, for each side
 that found it, and the two are added, so a passage that both sides find tends to come first. Passages that
@@ -354,8 +373,9 @@ never reads a query as search syntax, so a question typed as it comes to mind is
 `-`, `:` and brackets are only words.
 
 - **All the words, then any of them.** Passages that hold every word come first. When that finds fewer
-  than the limit and the query has two words or more, passages that hold some of the words fill the
-  rest, after the first ones. A question does not have to find all its words in one passage.
+  passages than the search takes (twice the limit and 20 at least) and the query has two words or more,
+  passages that hold some of the words fill the rest, after the first ones. A question does not have to find
+  all its words in one passage.
 - **Stop words.** For that second step, English stop words (`the`, `of`, `how`, `what`, `is` and the
   like; the list is `STOP_WORDS` in `_attumen.py`) are left out, so that a passage is not found for sharing
   only those, unless the query holds nothing else. A stop word inside a phrase of several words, and a prefix
@@ -382,17 +402,20 @@ never reads a query as search syntax, so a question typed as it comes to mind is
 
 **The citation** names the source, the document's path in it and the lines of the passage:
 `SOURCE/PATH:START-END`, or `SOURCE/PATH:N` when the passage is one line. It is the same in every output
-and in the Python API.
+and in the Python API. A result of several passages cites the lines from the first to the last.
 
 The human layout has, for each result, its citation, two spaces and the heading path joined by ` > `
 (only the citation when there is none), then a snippet of the passage, its whitespace collapsed to single
-spaces and wrapped at 78 columns, indented by two spaces; a blank line separates the results:
+spaces and wrapped at 78 columns, indented by two spaces. A result that stands for near duplicates has one
+more line, `also in` and their citations, three at most and then `and N more`. A blank line separates the
+results:
 
 ```text
 $ karazhan search "reset password"
 docs/guides/accounts.md:12-18  Accounts > Passwords
   ...an admin can reset a password from the users page; the person gets a link
   that works for one hour...
+  also in docs/onboarding.md:30-36
 
 docs/faq.txt:40
   To reset your password, open Settings and choose Security...
@@ -409,13 +432,14 @@ error and the exit code is 0. At a terminal only, standard error also gets the l
 `--json` and never when nothing matches.
 
 `--json` prints one document: `schema_version`, `query`, `mode` (the one that ran: `hybrid`, `lexical` or
-`vector`) and `results` (an empty list for no match). Each result has, in this order, `citation`, `source`, `path`, `title`, `heading_path` (a list), `start_line`,
-`end_line`, `score`, `snippet`, `text` (the whole passage), `content_hash` and `synced_at` (the
-document's), and `revision` and `revision_dirty` (the source's as of its last sync, null for a folder), so
-that a surface can say "the source changed since this was indexed". `score` is higher for a better result
-and compares only between the results of one query: the negated BM25 rank in a lexical search, the cosine in
-a vector search, and in a hybrid one the fused score above, which says how the passage ranked and not how
-well it matches. The order of the results is what counts.
+`vector`) and `results` (an empty list for no match). Each result has, in this order, `citation`, `duplicates`
+(the citations of its near duplicates, best first; usually empty), `source`, `path`, `title`, `heading_path`
+(a list), `start_line`, `end_line`, `score`, `snippet`, `text` (the whole passage, or passages),
+`content_hash` and `synced_at` (the document's), and `revision` and `revision_dirty` (the source's as of its
+last sync, null for a folder), so that a surface can say "the source changed since this was indexed". `score`
+is higher for a better result and compares only between the results of one query: the negated BM25 rank in a
+lexical search, the cosine in a vector search, and in a hybrid one the fused score above, which says how the
+passage ranked and not how well it matches. The order of the results is what counts.
 
 **Searching by meaning.** `karazhan search QUERY --mode vector` turns the query into a vector with the
 embedding model (see *The embedding model*) and finds the passages whose vectors are nearest to it, so a
@@ -457,11 +481,12 @@ From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=N
 sequence of `SearchResult`s, best first (`len`, iteration and indexing; a slice is a tuple), with the fields
 `query`, `mode` (the one that ran) and `results` (a tuple), and `to_dict()`, the `--json` document. A
 `SearchResult` is a frozen dataclass with the fields `source`, `path`, `title`, `heading_path` (a tuple),
-`start_line`, `end_line`, `text`, `snippet`, `score`, `content_hash`, `synced_at`, `revision` and
-`revision_dirty` (in that order, which is not the JSON's) and the property `citation`; a `limit` below 1 or
-above 2**63 - 1 raises `ValueError`, one that is not an `int` `TypeError`, an unknown `mode` `ValueError`, an
-unknown source `SourceNotFoundError`, an unknown type and a `hybrid` or `vector` search that cannot run
-`KarazhanError`. A `Tower` keeps the model and the vectors of its searches in memory until it is closed.
+`start_line`, `end_line`, `text`, `snippet`, `score`, `content_hash`, `synced_at`, `revision`,
+`revision_dirty` and `duplicates` (a tuple of citations), in that order, which is not the JSON's, and the
+property `citation`; a `limit` below 1 or above 2**63 - 1 raises `ValueError`, one that is not an `int`
+`TypeError`, an unknown `mode` `ValueError`, an unknown source `SourceNotFoundError`, an unknown type and a
+`hybrid` or `vector` search that cannot run `KarazhanError`. A `Tower` keeps the model and the vectors of its
+searches in memory until it is closed.
 
 ```python
 from karazhan import Tower
@@ -609,22 +634,22 @@ its own. It is kept in `KARAZHAN_CACHE`, or else in `karazhan/` under `~/.cache`
 `~/Library/Caches` on macOS or `%LOCALAPPDATA%` on Windows. A pull that is killed can leave a hidden
 `.scifact-...` or `.nfcorpus-...` folder in `benchmarks/` there, which is safe to delete.
 
-**The metrics** are computed per question from the first ten passages of the search. A passage finds an
-answer when it is of that document (and source, if the answer names one) and its lines overlap the answer's;
-an answer counts once, at the first passage that finds it.
+**The metrics** are computed per question from the first ten results of the search, as it returns them (see
+*What a search returns*). A result finds an answer when it is of that document (and source, if the answer
+names one) and its lines overlap the answer's; an answer counts once, at the first result that finds it.
 
-- `recall@5`, `recall@10`: the share of the answers found in the first five and the first ten passages.
-- `mrr@10`: one over the rank of the first passage that finds an answer, 0 when none does.
+- `recall@5`, `recall@10`: the share of the answers found in the first five and the first ten results.
+- `mrr@10`: one over the rank of the first result that finds an answer, 0 when none does.
 - `ndcg@10`: each rank gains the grades of the answers it newly finds, discounted by log2(rank + 1), over
-  what the best order would gain (the grades from high to low, one a rank); at most 1. One passage can find
-  several answers, so `ndcg@10` can reach 1.0 while an answer is still missing: read recall beside it, above
-  all when chunk sizes change.
+  what the best order would gain (the grades from high to low, one a rank); at most 1. One result can find
+  several answers, above all one of merged passages, so `ndcg@10` can reach 1.0 while an answer is still
+  missing: read recall beside it, above all when chunk sizes change.
 
 A score is the mean over the questions of a stratum, or of all, that have an answer; the `questions` column
 counts every question. A question without an answer only counts towards the line that says how many of them
 returned nothing (keyword search, which falls back to passages with some of the words, rarely does, and a
 search by meaning not while a passage has a vector). Scores of one set compare with each other, not with
-those of another set. Benchmark scores here are passage-based (ten passages can come from fewer than ten
+those of another set. Benchmark scores here are passage-based (ten results can come from fewer than ten
 documents), so they are **not comparable** with published leaderboards, which rank documents.
 
 The table names, under the set, a short `fingerprint` of what the tower was built with; `--json` has it
@@ -644,7 +669,7 @@ are.
 golden file the name is the file's and the version null), `fingerprint` (what the tower was built with, as in `status`),
 `overall` (`questions`, `recall_at_5`, `recall_at_10`, `mrr_at_10`, `ndcg_at_10`), `strata` (the same for
 each), `no_answer` (`questions`, `empty`) and `questions` (`id`, `stratum`, `answered`, whether it has an
-answer, `returned`, the number of passages, and the four metrics). Metrics have six decimals and are null
+answer, `returned`, the number of results, and the four metrics). Metrics have six decimals and are null
 where no answer exists. With `--baseline` there is also `comparison`: `overall`, and `strata`, give each
 metric's `before`, `after`, `difference`, `low` and `high`. `eval pull --json` prints `schema_version`,
 `name`, `version`, `license`, `homepage`, `path` and `downloaded`.

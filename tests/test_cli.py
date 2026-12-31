@@ -1259,7 +1259,7 @@ def test_search_limit_caps_the_results(tower: Layout, flag: str) -> None:
 
 
 def test_search_without_a_limit_shows_ten(tower: Layout) -> None:
-    searchable(tower.root, {f"n{i:02d}.txt": "zebra\n" for i in range(12)})
+    searchable(tower.root, {f"n{i:02d}.txt": f"zebra {i}\n" for i in range(12)})
 
     assert len(json.loads(run("search", "zebra", "--json").stdout)["results"]) == 10
 

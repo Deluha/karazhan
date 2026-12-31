@@ -53,6 +53,7 @@ from karazhan._tower import BACKUPS_NAME, DIRECTORY_NAME, CreateResult, sources_
 
 EXIT_FAILURE = 1
 EXIT_NEEDS_MIGRATION = 3
+SHOWN_DUPLICATES = 3  # the citations a search result names of those like it
 
 
 class _Command(click.Command):
@@ -527,7 +528,8 @@ def sync(
 
 
 def _search_text(results: Sequence[SearchResult]) -> str:
-    """Each result as its citation, heading path and indented snippet, a blank line apart.
+    """Each result as its citation, heading path and indented snippet, then the citations of the
+    passages left out as near duplicates, a blank line apart.
 
     Control characters of the indexed text are spelled out, so a document cannot drive the terminal.
     """
@@ -538,6 +540,10 @@ def _search_text(results: Sequence[SearchResult]) -> str:
         lines = [f"{citation}  {heading}" if heading else citation]
         snippet = printable(" ".join(result.snippet.split()))
         lines.append(textwrap.fill(snippet, width=78, initial_indent="  ", subsequent_indent="  "))
+        if result.duplicates:
+            named = ", ".join(map(printable, result.duplicates[:SHOWN_DUPLICATES]))
+            more = len(result.duplicates) - SHOWN_DUPLICATES
+            lines.append(f"  also in {named}" + (f" and {more} more" if more > 0 else ""))
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -550,7 +556,7 @@ def _search_text(results: Sequence[SearchResult]) -> str:
     type=click.IntRange(min=1, max=MAX_LIMIT),
     default=10,
     show_default=True,
-    help="The most passages to show.",
+    help="The most results to show.",
 )
 @click.option(
     "--source",
@@ -595,12 +601,16 @@ def search(
 ) -> None:
     """Find the passages that best answer QUERY, each with its citation.
 
+    Neighbouring passages of a document are shown as one result, and of nearly identical passages
+    only one, which names the others. A document gets at most three results, unless the others
+    do not fill the list.
+
     When the tower has vectors that can be used, QUERY is searched by its words and by its
     meaning, and the two rankings are fused; else by its words. --mode picks one way.
 
-    By its words, a passage must hold every word of QUERY; when there are fewer than --limit,
-    passages with some of the words fill the rest. "Words in quotes" are a phrase and a word
-    ending in * is a prefix. By its meaning, the passages nearest QUERY are found, among those
+    By its words, a passage must hold every word of QUERY; when too few do, passages with some
+    of the words fill the rest. "Words in quotes" are a phrase and a word ending in * is a
+    prefix. By its meaning, the passages nearest QUERY are found, among those
     that have a vector, whether they share a word with it or not.
 
     The filters combine: a passage must match one value of each filter given. A QUERY that starts

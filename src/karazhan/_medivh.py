@@ -1,14 +1,20 @@
 """Medivh, the query engine: a question searched by its words (Attumen) and by its meaning (Shade
-of Aran), the two rankings fused, and what a search returns."""
+of Aran), the two rankings fused, and the candidates shaped into what a search returns."""
 
 import functools
 import json
 import logging
+import math
+import re
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from fractions import Fraction
+from itertools import chain, count, pairwise
 from typing import overload
 
 from karazhan import _aran, _attumen, _moroes
+from karazhan._chunker import common_prefix
 from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError
 from karazhan._parsers import require_types
 
@@ -22,14 +28,29 @@ LEXICAL = "lexical"
 VECTOR = "vector"
 SEARCH_MODES = (AUTO, HYBRID, LEXICAL, VECTOR)  # the default first
 MAX_LIMIT = 2**63 - 1  # the largest integer SQLite binds, so the largest limit a search can take
-CANDIDATES = 20  # the passages each side of a hybrid search gives the fusion, at least
+# The passages a search takes from each ranking, at least: shaping fills the list from them.
+CANDIDATES = 20
 # Reciprocal rank fusion with its standard constant and equal weights (ROADMAP.md, Phase 9).
 RRF_CONSTANT = 60
+# What shapes the candidates into results (ROADMAP.md, Phase 9). The similarity is exact, so that
+# nine tenths is a duplicate and no rounding decides it.
+DUPLICATE_SIMILARITY = Fraction(9, 10)  # of two passages' three-word sequences (Jaccard)
+MERGED_PASSAGES = 3  # the neighbouring passages of a document that one result holds, at most
+RESULTS_PER_DOCUMENT = 3  # unless the other passages do not fill the list
+# How many sequences of the prefixes near duplicates are asked to share, to be compared at all.
+# One finds them too, but then a phrase that a corpus repeats brings unlike passages together.
+PREFIX_SHARED = 4
+_WORD = re.compile(r"\w+")
 
 
 @dataclass(frozen=True)
 class SearchResult:
     """A passage a search found, with where it is and which version of the content it came from.
+
+    A result can be several neighbouring passages of one document: its ``text`` is theirs in the
+    document's order, its lines go from the first to the last, its ``heading_path`` is what theirs
+    begin with, and its ``score`` and ``snippet`` are those of the best of them. ``duplicates`` are
+    the citations of the passages left out for saying nearly the same as one of its own, best first.
 
     ``citation`` names it as ``SOURCE/PATH:START-END``, or ``SOURCE/PATH:N`` when it is one line;
     the path is the document's in its source, with ``/`` between folders. ``score`` is higher for a
@@ -55,6 +76,7 @@ class SearchResult:
     synced_at: str
     revision: str | None
     revision_dirty: bool | None
+    duplicates: tuple[str, ...] = ()
 
     @property
     def citation(self) -> str:
@@ -67,6 +89,7 @@ class SearchResult:
         """The result as the ``--json`` document holds it, without a version of its own."""
         return {
             "citation": self.citation,
+            "duplicates": list(self.duplicates),
             "source": self.source,
             "path": self.path,
             "title": self.title,
@@ -173,30 +196,168 @@ def _candidates(
     filters: _moroes.Filters,
     mode: str,
 ) -> tuple[str, list[_moroes.Hit]]:
-    """The mode that ran and the passages it found, best first: the ``limit`` best and, for a
-    hybrid search, those after them. ``load`` gives the tower's vectors.
+    """The mode that ran and the candidates for ``limit`` results, best first: the best
+    ``max(CANDIDATES, 2 * limit)`` passages, and for a hybrid search the fusion of that many of
+    each ranking. ``load`` gives the tower's vectors.
 
     An ``auto`` whose vectors cannot be loaded or whose model cannot embed the query searches by
     words, with a warning that says why; an explicit mode raises.
     """
-    if mode == LEXICAL:
-        return LEXICAL, _attumen.search(connection, query, limit, filters)
-    if mode == VECTOR:
-        return VECTOR, load().nearest(connection, query, limit, filters)
     depth = min(max(CANDIDATES, 2 * limit), MAX_LIMIT)
+    if mode == LEXICAL:
+        return LEXICAL, _attumen.search(connection, query, depth, filters)
+    if mode == VECTOR:
+        return VECTOR, load().nearest(connection, query, depth, filters)
     try:
         near = load().nearest(connection, query, depth, filters)
     except KarazhanError as error:
         if mode == HYBRID:
             raise
         logger.warning("searched by words only: %s", error)
-        return LEXICAL, _attumen.search(connection, query, limit, filters)
+        return LEXICAL, _attumen.search(connection, query, depth, filters)
     return HYBRID, _fused(_attumen.search(connection, query, depth, filters), near)
 
 
+def _shingles(text: str) -> set[tuple[str, ...]]:
+    """The three-word sequences of a text, whatever its case. A text of one or two words is one
+    sequence of those, and a text with no word equals only itself.
+    """
+    words = _WORD.findall(text.casefold())
+    return set(zip(words, words[1:], words[2:], strict=False)) or {tuple(words) or (text,)}
+
+
+class _Taken:
+    """The candidates taken so far, to tell whether the next one nearly repeats one of them.
+
+    Prefix filtering finds whom to compare with, and misses none. Put all sequences in one order,
+    here of their hashes: two sets of ``n`` and ``m`` that have ``o`` in common, ``r`` or more,
+    share ``r`` among the first ``n - o + r`` of the one and ``m - o + r`` of the other. Near
+    duplicates (t) have ``o >= ceil(t * n)``, so ``n - ceil(t * n) + r`` of each are enough. So
+    the work grows with the passages and not with their pairs.
+    """
+
+    def __init__(self, hits: Sequence[_moroes.Hit]) -> None:
+        self._hits = hits
+        # A sequence's hash to the ranks of the taken passages that have it in their prefix.
+        self._ranks: dict[int, list[int]] = {}
+
+    def repeated(self, rank: int) -> int | None:
+        """The rank of the best passage taken that ``hits[rank]`` nearly repeats. With none,
+        it is taken itself and the answer is None.
+        """
+        shingles = _shingles(self._hits[rank].text)
+        least = math.ceil(DUPLICATE_SIMILARITY * len(shingles))  # that a near duplicate shares
+        shared = min(PREFIX_SHARED, least)
+        keys = sorted(map(hash, shingles))[: len(shingles) - least + shared]
+        sharing = Counter(chain.from_iterable(self._ranks.get(key, ()) for key in keys))
+        for other in sorted([other for other, number in sharing.items() if number >= shared]):
+            theirs = _shingles(self._hits[other].text)
+            both = len(shingles & theirs)
+            if both >= DUPLICATE_SIMILARITY * (len(shingles) + len(theirs) - both):
+                return other
+        for key in keys:
+            self._ranks.setdefault(key, []).append(rank)
+        return None
+
+
+def _joined(passages: Sequence[_moroes.Hit]) -> str:
+    """The texts of neighbouring passages in document order, with the lines they share only once.
+
+    A passage may start with the last lines of the one before. In extracted text two may cite the
+    same lines and say something else, so only equal lines are dropped.
+    """
+    text = passages[0].text
+    for before, after in pairwise(passages):
+        rows = after.text.split("\n")
+        shared = before.end_line - after.start_line + 1
+        if shared > 0 and before.text.split("\n")[-shared:] == rows[:shared]:
+            rows = rows[shared:]
+        if rows:
+            gap = "\n" if after.start_line <= before.end_line + 1 else "\n\n"
+            text += gap + "\n".join(rows)
+    return text
+
+
+def _merged(
+    hits: Sequence[_moroes.Hit], ranks: Sequence[int], repeats: dict[int, list[int]]
+) -> SearchResult:
+    """The result of neighbouring passages, ``ranks`` of ``hits``; ``repeats`` maps a rank to
+    those that nearly repeat it.
+    """
+    best = search_result(hits[min(ranks)])
+    passages = sorted((hits[rank] for rank in ranks), key=lambda hit: hit.ordinal)
+    result = replace(
+        best,
+        heading_path=common_prefix([search_result(hit).heading_path for hit in passages]),
+        start_line=min(hit.start_line for hit in passages),
+        end_line=max(hit.end_line for hit in passages),
+        text=_joined(passages),
+    )
+    repeated = sorted(other for rank in ranks for other in repeats.get(rank, ()))
+    # Passages of extracted text can cite the same lines: each citation once, never the result's.
+    cited = dict.fromkeys(search_result(hits[other]).citation for other in repeated)
+    cited.pop(result.citation, None)
+    return replace(result, duplicates=tuple(cited))
+
+
 def _results(hits: Sequence[_moroes.Hit], limit: int) -> tuple[SearchResult, ...]:
-    """What a search returns of its candidates."""
-    return tuple(search_result(hit) for hit in hits[:limit])
+    """At most ``limit`` results of the candidates ``hits``, which are walked best first until
+    the list is full. For each in turn:
+
+    1. A near duplicate of a passage taken before is left out and cited by the result that holds
+       that passage.
+    2. A neighbour of a result's passage in its document joins that result, which holds
+       ``MERGED_PASSAGES`` at most; one that lies between two results makes them one if they fit.
+    3. A new result of a document that has ``RESULTS_PER_DOCUMENT`` is put aside. Those put aside
+       fill a list that is still short, in their order.
+    """
+    results: dict[int, list[int]] = {}  # each result's ranks of ``hits``; in the list's order
+    holders: dict[tuple[str, str, int], int] = {}  # source, path and ordinal to a result
+    of_document: Counter[tuple[str, str]] = Counter()  # the results of each
+    repeats: dict[int, list[int]] = {}
+    serial = count()  # names the results: a lower one stands higher in the list
+
+    def place(rank: int, *, capped: bool) -> bool:
+        """Put ``hits[rank]`` into a result; False when the cap keeps it out."""
+        hit = hits[rank]
+        document = (hit.source, hit.path)
+        beside = (
+            holders.get((*document, ordinal)) for ordinal in (hit.ordinal - 1, hit.ordinal + 1)
+        )
+        room = sorted(n for n in beside if n is not None and len(results[n]) < MERGED_PASSAGES)
+        if room:
+            result = room[0]
+            results[result].append(rank)
+            for other in room[1:]:  # it lies between two results
+                if len(results[result]) + len(results[other]) <= MERGED_PASSAGES:
+                    for moved in results.pop(other):
+                        results[result].append(moved)
+                        holders[*document, hits[moved].ordinal] = result
+                    of_document[document] -= 1
+        elif capped and of_document[document] >= RESULTS_PER_DOCUMENT:
+            return False
+        else:
+            result = next(serial)
+            results[result] = [rank]
+            of_document[document] += 1
+        holders[*document, hit.ordinal] = result
+        return True
+
+    taken = _Taken(hits)
+    aside: list[int] = []
+    for rank in range(len(hits)):
+        if len(results) >= limit:
+            break
+        original = taken.repeated(rank)
+        if original is not None:
+            repeats.setdefault(original, []).append(rank)
+        elif not place(rank, capped=True):
+            aside.append(rank)
+    for rank in aside:
+        if len(results) >= limit:
+            break
+        place(rank, capped=False)
+    return tuple(_merged(hits, ranks, repeats) for ranks in results.values())
 
 
 def search(
@@ -210,7 +371,8 @@ def search(
     types: Sequence[str] = (),
     mode: str = AUTO,
 ) -> SearchResults:
-    """The best ``limit`` passages for a question in one of ``SEARCH_MODES``, best first.
+    """The best ``limit`` results for a question in one of ``SEARCH_MODES``, best first: the
+    candidates of the mode, shaped as ``_results`` says.
 
     The filters narrow the passages before the limit applies: a passage must be in one of the
     ``sources`` (names), match one of the ``paths`` (``fnmatch`` globs, case-sensitive, on the

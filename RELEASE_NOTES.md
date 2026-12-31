@@ -31,6 +31,12 @@ while the version is 0.x, a minor release may break a public item, and the entry
   the model, the vectors, or `sync --reembed` for vectors of another model or setting), and warn of passages
   without a vector. A `Tower` keeps the model and the vectors in memory and loads them again after a change.
   Keyword search needs neither numpy nor the model.
+- Result shaping, in every mode of search: a passage whose three-word sequences are 90 % those of a better one
+  (Jaccard) is left out and cited in `duplicates` (a new field of `SearchResult` and of `--json`; `also in` in
+  the human layout); neighbouring passages of a document are one result, three at most, with their lines and
+  text joined, the headings they share and the score and snippet of the best; and a document fills at most
+  three results unless the others do not fill the list, when its further ones follow at the end. `--limit`
+  counts results, made from the best passages, twice the limit and 20 at least.
 - `karazhan eval --mode auto|hybrid|lexical|vector`, `Tower.evaluate(golden, mode=)` and
   `evaluate_set(where, mode=)` score any way of searching, by default `auto`, which is settled once for the
   whole run; the report names the mode that ran, and a `--baseline` of another mode is compared, with a note
@@ -176,7 +182,7 @@ while the version is 0.x, a minor release may break a public item, and the entry
   uses at most 32 words in all, counting every word
   of a phrase and every word of a term as the index reads it (a term past the limit is cut after its last
   word within it, and a prefix loses its `*`). Passages with every word come first; when there are fewer
-  than the limit and the query has two words or more, passages with any word fill the rest, leaving out
+  than the search takes (twice the limit and 20 at least) and the query has two words or more, passages with any word fill the rest, leaving out
   English stop words (unless the query holds nothing else; a phrase of several words and a prefix are never
   one) and then a word found in more than half of all the passages unless every word left is.
   Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1); the

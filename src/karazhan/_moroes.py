@@ -1543,7 +1543,7 @@ class Hit:
     ``heading_path`` is the JSON text the passage is stored with, and ``score`` the negated BM25,
     the cosine of a vector search or the fused score of a hybrid one (higher is better).
     ``synced_at`` and ``content_hash`` are the document's, ``revision`` and ``revision_dirty`` the
-    source's.
+    source's. ``ordinal`` is the passage's place in its document, counted from 0.
     """
 
     id: int
@@ -1560,6 +1560,7 @@ class Hit:
     synced_at: str
     revision: str | None
     revision_dirty: bool | None
+    ordinal: int
 
 
 @dataclass(frozen=True)
@@ -1588,7 +1589,7 @@ TOP_SELECT = (
 )
 HIT_SELECT = (
     "SELECT p.id, s.name, d.path, d.title, p.heading_path, p.start_line, p.end_line, p.text,"
-    " top.excerpt, top.rank, d.content_hash, d.synced_at, s.revision, s.revision_dirty"
+    " top.excerpt, top.rank, d.content_hash, d.synced_at, s.revision, s.revision_dirty, p.ordinal"
     " FROM ({top}) top JOIN passages p ON p.id = top.id JOIN documents d ON d.id = p.document_id"
     " JOIN sources s ON s.id = d.source_id ORDER BY top.rank, top.id"
 )
