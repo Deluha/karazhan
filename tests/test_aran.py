@@ -165,7 +165,7 @@ def write_numbered(docs: Path, count: int) -> None:
 def test_a_passage_is_embedded_with_its_title_its_headings_and_its_text() -> None:
     text = _aran.passage_text("Guide", "a.md", ["Install", "Linux"], "run it")
 
-    assert text == "Guide\nInstall > Linux\nrun it"
+    assert text == "Guide > Install > Linux\nrun it"
 
 
 @pytest.mark.parametrize(
@@ -191,8 +191,8 @@ def test_a_sync_embeds_every_passage_once(tower: Tower, docs: Path, spy: Spy) ->
 
     texts = spy.taken()
     assert texts[1:] == [
-        "Guide\nAlpha\n## Alpha\n\nalpha text",
-        "Guide\nBeta\n## Beta\n\nbeta text",
+        "Guide > Alpha\n## Alpha\n\nalpha text",
+        "Guide > Beta\n## Beta\n\nbeta text",
     ]
     assert [row[0] for row in rows(tower, "SELECT vector FROM vectors ORDER BY passage_id")] == [
         vector_of(text) for text in texts
@@ -308,7 +308,7 @@ def test_a_changed_title_embeds_the_passages_again(
 
     title = after.removeprefix("<title>").removesuffix("</title>")
     assert rows(tower, "SELECT id FROM passages ORDER BY id") == ids  # the passages are the same
-    assert spy.taken() == [f"{title}\nOne\nOne\n\none", f"{title}\nTwo\nTwo\n\ntwo"]
+    assert spy.taken() == [f"{title} > One\nOne\n\none", f"{title} > Two\nTwo\n\ntwo"]
     assert tower.status().vectors == 2
 
 

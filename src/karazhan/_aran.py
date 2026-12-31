@@ -79,9 +79,11 @@ def embedded_title(title: str, path: str, heading_path: Sequence[str]) -> str:
 
 
 def passage_text(title: str, path: str, heading_path: Sequence[str], text: str) -> str:
-    """The text of a passage as it is embedded: its title, its headings and its own words."""
-    lines = (embedded_title(title, path, heading_path), " > ".join(heading_path), text)
-    return "\n".join(line for line in lines if line)
+    """The text of a passage as it is embedded: a line that says where it stands, from the title
+    down through its headings, then its own words.
+    """
+    above = [part for part in (embedded_title(title, path, heading_path), *heading_path) if part]
+    return "\n".join([" > ".join(above), text] if above else [text])
 
 
 def retitled(old: tuple[str, str], new: tuple[str, str], heading_path: Sequence[str]) -> bool:

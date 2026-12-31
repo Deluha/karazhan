@@ -486,8 +486,8 @@ there is nothing to pull for it.
 
 With `none`, or `auto` and no model, vectors the tower already has stay; a passage that changed has none.
 
-**What is embedded.** One text per passage: the document's title, the headings above the passage joined by
-` > `, and the passage's text, each on lines of its own. The title is left out when the headings start with
+**What is embedded.** One text per passage: a line with the document's title and the headings above the passage,
+joined by ` > `, then the passage's text. The title is left out when the headings start with
 it, and when the document names none (its title is then the file name, so a rename costs nothing). A text
 longer than the 2048 tokens the model reads is embedded from its start only and counted: `sync` says on
 standard error `karazhan: N passages are longer than the 2048 tokens MODEL reads; only their start is in
