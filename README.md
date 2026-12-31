@@ -342,7 +342,8 @@ case-sensitively and with `*` also matching `/`; `--type` is a file type, one of
 `hybrid` and `vector` never fall back: when they cannot run, they say what is missing and exit 1.
 
 **What a search returns.** Every mode ranks passages, twice the limit and 20 at least from each side it
-searches, and shapes them into the results. It takes them best first until there are as many results as the
+searches, reorders them if a reranker is configured (see *Reranking* below), and shapes them into the results.
+It takes them best first until there are as many results as the
 limit:
 
 - **Near duplicates are shown once.** A passage whose three-word sequences are 90 % those of a better one
@@ -375,6 +376,25 @@ The snippet is the text around the match, or for a passage that only its meaning
 passage without a vector can still be found by its words; standard error then says `N passages have no vector
 yet; run "karazhan sync"`. As a search by meaning finds something whenever a passage passes the filters, a
 hybrid search shows passages also for a question your documents do not answer.
+
+**Reranking.** A reranker reads the question and the best passages together and orders them again. It is off
+by default, and no reranking model is bundled. `[search] reranker` in `config.toml`, or `KARAZHAN_RERANKER`,
+with no flag, names one: `none`, the default, or `overlap`, which scores a passage by the share of the
+question's words it holds. `overlap` is for the test suite only: it finds shared words, not meaning.
+
+A reranker is a class with a `name` and `score(query, texts)`, which returns one number for each text, in
+their order, higher for a better one. It is registered by name in `RERANKERS`, in `karazhan/_rerankers.py`;
+that is not part of the public API, so there is no supported way yet to add one from outside Karazhan.
+
+- In every mode it scores the best 50 of the passages the mode ranked, or all of them when there are fewer:
+  with the default limit, 20, and at most 40 in `hybrid`. It reads each passage as it is embedded, with its
+  title and headings. They are ordered by its scores, equal scores keeping their order, and only then merged,
+  cut to the limit and held to the budget.
+- A result's `score` is then the reranker's. The passages past the 50th follow in their order with the lowest
+  score it gave, so that they never read as better than one it read.
+- A reranker that fails, or does not give one finite number for each passage, is an error in one line that
+  names it, exit 1, in every mode: `auto` does not fall back from it.
+- `--json` names it in `reranker`, null without one.
 
 **What the words of the query do.** This is the `lexical` mode, and the keyword side of `hybrid`. Karazhan
 never reads a query as search syntax, so a question typed as it comes to mind is safe: `AND`, `OR`, `NOT`,
@@ -476,15 +496,15 @@ fences keep the passages apart from your own words; a model can still follow an 
 With no match nothing is printed, as in the human layout.
 
 `--json` prints one document: `schema_version`, `query`, `mode` (the one that ran: `hybrid`, `lexical` or
-`vector`), `results` (an empty list for no match) and `omitted` (the citations of the results that the budget
-left out, best first; usually empty). Each result has, in this order, `citation`, `duplicates`
+`vector`), `reranker` (its name, or null), `results` (an empty list for no match) and `omitted` (the citations
+of the results that the budget left out, best first; usually empty). Each result has, in this order, `citation`, `duplicates`
 (the citations of its near duplicates, best first; usually empty), `source`, `path`, `title`, `heading_path`
 (a list), `start_line`, `end_line`, `score`, `snippet`, `text` (the whole passage, or passages),
 `content_hash` and `synced_at` (the document's), and `revision` and `revision_dirty` (the source's as of its
 last sync, null for a folder), so that a surface can say "the source changed since this was indexed". `score`
 is higher for a better result and compares only between the results of one query: the negated BM25 rank in a
 lexical search, the cosine in a vector search, and in a hybrid one the fused score above, which says how the
-passage ranked and not how well it matches. The order of the results is what counts.
+passage ranked and not how well it matches; with a reranker, its score. The order of the results is what counts.
 
 **Searching by meaning.** `karazhan search QUERY --mode vector` turns the query into a vector with the
 embedding model (see *The embedding model*) and finds the passages whose vectors are nearest to it, so a
@@ -524,10 +544,9 @@ locally.
 From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None, mode="auto",
 budget=3000)` returns `SearchResults`, each filter being a string (one value) or a sequence of strings.
 `SearchResults` is a sequence of `SearchResult`s, best first (`len`, iteration and indexing; a slice is a
-tuple), with the fields `query`, `mode` (the one that ran), `results` (a tuple) and `omitted` (a tuple of
-citations), `to_dict()`, the `--json` document, and `to_markdown()`, what `--markdown` prints (`""` for no
-result). A
-`SearchResult` is a frozen dataclass with the fields `source`, `path`, `title`, `heading_path` (a tuple),
+tuple), with the fields `query`, `mode` (the one that ran), `reranker` (its name, or `None`), `results` (a
+tuple) and `omitted` (a tuple of citations), `to_dict()`, the `--json` document, and `to_markdown()`, what `--markdown` prints (`""` for no
+result). A `SearchResult` is a frozen dataclass with the fields `source`, `path`, `title`, `heading_path` (a tuple),
 `start_line`, `end_line`, `text`, `snippet`, `score`, `content_hash`, `synced_at`, `revision`,
 `revision_dirty` and `duplicates` (a tuple of citations), in that order, which is not the JSON's, and the
 property `citation`; a `limit` or `budget` below 1 or above 2**63 - 1 raises `ValueError`, one that is not an
@@ -661,7 +680,9 @@ questions: `hybrid` when the vectors can be used, else `lexical`, with the same 
 the mode that ran. In lexical mode a set is indexed without any embedding, whatever is configured. In
 `hybrid` and `vector` mode its corpus is embedded with the model `KARAZHAN_EMBEDDING_MODEL` names, else the
 default one, which must be pulled; `auto` embeds it when that can be done and scores it `lexical` otherwise.
-The `config.toml` of your tower does not count for a set. Embedding takes minutes for a public benchmark. With
+The `config.toml` of your tower does not count for a set. A reranker (see *Searching*) reorders as in
+`search`, for a set the one `KARAZHAN_RERANKER` names; the report names it, and a `--baseline` made with
+another one is compared, with a note. Embedding takes minutes for a public benchmark. With
 `--golden`, a mode searches your tower as `search` does in that mode, and warns once of passages without a
 vector. To see what the model changes, score one mode and compare another with it:
 
@@ -712,8 +733,8 @@ resamples with a fixed seed): `worse` when the whole interval is below zero, `be
 When the two fingerprints differ, a note names the parts that do. The exit code is 0 whatever the scores
 are.
 
-`--json` prints `schema_version`, `mode` (the one that ran: `hybrid`, `lexical` or `vector`), `set` (`name`, `version`, `digest`; for a
-golden file the name is the file's and the version null), `fingerprint` (what the tower was built with, as in `status`),
+`--json` prints `schema_version`, `mode` (the one that ran: `hybrid`, `lexical` or `vector`), `reranker` (its
+name, or null), `set` (`name`, `version`, `digest`; for a golden file the name is the file's and the version null), `fingerprint` (what the tower was built with, as in `status`),
 `overall` (`questions`, `recall_at_5`, `recall_at_10`, `mrr_at_10`, `ndcg_at_10`), `strata` (the same for
 each), `no_answer` (`questions`, `empty`) and `questions` (`id`, `stratum`, `answered`, whether it has an
 answer, `returned`, the number of results, and the four metrics). Metrics have six decimals and are null
@@ -790,7 +811,7 @@ an explicit `wal` or `delete` fails.
 
 ### Configuration
 
-`.karazhan/config.toml` has three keys; an environment variable overrides the file, and an unknown key is
+`.karazhan/config.toml` has four keys; an environment variable overrides the file, and an unknown key is
 an error. A value that is not accepted is an error that names the key and the file, or the variable.
 
 | Key | Values | Environment variable | Default |
@@ -798,6 +819,7 @@ an error. A value that is not accepted is an error that names the key and the fi
 | `[store] journal_mode` | `auto`, `wal`, `delete` | `KARAZHAN_JOURNAL_MODE` | `auto` |
 | `[sync] max_file_size` | a whole number of bytes above 0 | `KARAZHAN_MAX_FILE_SIZE` | `1048576` (1 MiB) |
 | `[embedding] model` | `auto`, `none`, `granite-embedding-small-english-r2`, `hashing` | `KARAZHAN_EMBEDDING_MODEL` | `auto` |
+| `[search] reranker` | `none`, `overlap` (for tests) | `KARAZHAN_RERANKER` | `none` |
 
 `auto` starts a tower in write-ahead logging and moves it to a rollback journal on a detected network
 drive; it does not move it back, so set `journal_mode = "wal"` and run `karazhan migrate` for that. `wal`

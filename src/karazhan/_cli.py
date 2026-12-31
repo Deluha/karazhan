@@ -850,8 +850,11 @@ def _eval_text(
         )
         for stratum, scores in groups
     ]
+    reranked = ""
+    if report.reranker is not None:
+        reranked = f", reranked by {printable(report.reranker)}"
     lines = [
-        f"{printable(name)}, {printable(report.mode)} search",
+        f"{printable(name)}, {printable(report.mode)} search{reranked}",
         f"fingerprint {_short_fingerprint(report.fingerprint)}",
         _table(header, rows, right=frozenset(range(1, len(header)))),
     ]
@@ -867,6 +870,11 @@ def _eval_text(
             notes.append(
                 f"note: the baseline is of {printable(earlier.mode)} search, this run of"
                 f" {printable(report.mode)} search"
+            )
+        if earlier.reranker != report.reranker:
+            notes.append(
+                f"note: the baseline's reranker is {printable(earlier.reranker or 'none')}, this"
+                f" run's is {printable(report.reranker or 'none')}"
             )
         if note := _fingerprint_note(earlier.fingerprint, report.fingerprint):
             notes.append(note)

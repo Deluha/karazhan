@@ -28,6 +28,7 @@ from karazhan._errors import (
     reason,
 )
 from karazhan._medivh import SearchResults
+from karazhan._rerankers import RERANKERS, Reranker
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ DEFAULT_JOURNAL_MODE = "auto"
 MAX_FILE_SIZE_ENV = "KARAZHAN_MAX_FILE_SIZE"
 DEFAULT_MAX_FILE_SIZE = 1024**2
 EMBEDDING_MODEL_ENV = "KARAZHAN_EMBEDDING_MODEL"
+RERANKER_ENV = "KARAZHAN_RERANKER"
 
 GITIGNORE = """\
 # A tower holds the text of the files it indexes, which can be private: never commit it.
@@ -66,6 +68,11 @@ max_file_size = {DEFAULT_MAX_FILE_SIZE}
 # What a sync embeds passages with: "auto" (the default model, once "karazhan model pull" has
 # fetched it and the embeddings extra is installed), "none", or the name of a model.
 model = "{_aran.AUTO}"
+
+[search]
+# What reorders the best passages of a search: "none", or the name of a reranker. No reranking
+# model is bundled.
+reranker = "{_aran.NONE}"
 """
 
 
@@ -178,6 +185,7 @@ class Config:
     journal_mode: str
     max_file_size: int = DEFAULT_MAX_FILE_SIZE
     embedding_model: str = _aran.AUTO
+    reranker: str = _aran.NONE
 
 
 @dataclass(frozen=True)
@@ -187,6 +195,7 @@ class _FileSettings:
     journal_mode: str | None = None
     max_file_size: int | None = None
     embedding_model: str | None = None
+    reranker: str | None = None
 
 
 def _table(
@@ -215,11 +224,12 @@ def _read_file(layout: Layout) -> _FileSettings:
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"{layout.config} is not valid TOML: {error}") from error
     for key in document:
-        if key not in ("store", "sync", "embedding"):
+        if key not in ("store", "sync", "embedding", "search"):
             raise ConfigError(f"unknown configuration key {key!r} in {layout.config}")
     store = _table(document, "store", ("journal_mode",), layout.config)
     sync = _table(document, "sync", ("max_file_size",), layout.config)
     embedding = _table(document, "embedding", ("model",), layout.config)
+    search = _table(document, "search", ("reranker",), layout.config)
     return _FileSettings(
         journal_mode=(
             _journal_mode(store["journal_mode"], f"journal_mode in {layout.config}")
@@ -234,6 +244,11 @@ def _read_file(layout: Layout) -> _FileSettings:
         embedding_model=(
             _embedding_model(embedding["model"], f"model in {layout.config}")
             if "model" in embedding
+            else None
+        ),
+        reranker=(
+            _reranker(search["reranker"], f"reranker in {layout.config}")
+            if "reranker" in search
             else None
         ),
     )
@@ -261,10 +276,17 @@ def _embedding_model(value: object, where: str) -> str:
     return str(value)
 
 
+def _reranker(value: object, where: str) -> str:
+    choices = (_aran.NONE, *RERANKERS)
+    if value not in choices:
+        raise ConfigError(f"{where} is {value!r}; use one of {', '.join(choices)}")
+    return str(value)
+
+
 def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
     """Read the configuration: the environment overrides the file, the file the defaults.
 
-    The keys have no flag, as decided at the sign-offs of Phases 3, 4 and 8; a flag would come
+    The keys have no flag, as decided at the sign-offs of Phases 3, 4, 8 and 9; a flag would come
     first.
     """
     # Read the file first: a bad file is an error whatever the environment says.
@@ -272,6 +294,7 @@ def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
     journal_mode = environ.get(JOURNAL_MODE_ENV)
     max_file_size = environ.get(MAX_FILE_SIZE_ENV)
     embedding_model = environ.get(EMBEDDING_MODEL_ENV)
+    reranker = environ.get(RERANKER_ENV)
     return Config(
         journal_mode=(
             _journal_mode(journal_mode, JOURNAL_MODE_ENV)
@@ -287,6 +310,9 @@ def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
             _embedding_model(embedding_model, EMBEDDING_MODEL_ENV)
             if embedding_model
             else from_file.embedding_model or _aran.AUTO
+        ),
+        reranker=(
+            _reranker(reranker, RERANKER_ENV) if reranker else from_file.reranker or _aran.NONE
         ),
     )
 
@@ -725,6 +751,7 @@ class Tower:
         self._config = config
         self._connection: _moroes.Connection | None = connection
         self._vectors: _aran.VectorSearch | None = None
+        self._reranker: Reranker | None = None
 
     @classmethod
     def create(cls, path: PathLike | None = None) -> Self:
@@ -753,6 +780,7 @@ class Tower:
             self._connection.close()
             self._connection = None
             self._vectors = None  # the model and the vectors held in memory
+            self._reranker = None
 
     def __enter__(self) -> Self:
         return self
@@ -780,6 +808,12 @@ class Tower:
         if self._vectors is None:
             self._vectors = _aran.VectorSearch(self._layout, self._config.embedding_model)
         return self._vectors
+
+    def _configured_reranker(self) -> Reranker | None:
+        """The configured reranker, made when first asked for and then kept; None for none."""
+        if self._reranker is None and self._config.reranker != _aran.NONE:
+            self._reranker = RERANKERS[self._config.reranker]()
+        return self._reranker
 
     def status(self) -> Status:
         with self._working("read") as connection:
@@ -1087,6 +1121,12 @@ class Tower:
         A vector search embeds the query with the configured model and ranks every passage that
         has a vector by exact cosine. A hybrid search takes that many of each of the two and
         scores a passage by the sum of 1 / (60 + rank) over its ranks.
+
+        With a reranker configured (``[search] reranker``, ``KARAZHAN_RERANKER``), it scores the
+        best 50 of those passages at most and they are ordered by its scores before anything else
+        happens to them; the ones past the 50th follow in their order with the lowest of those
+        scores. The result's ``reranker`` names it. One that fails is a ``KarazhanError``.
+
         ``"hybrid"`` and ``"vector"`` are a ``KarazhanError`` when nothing can embed the query
         (``auto`` as a model with none pulled included), when the tower has no vectors and when
         another model or setting made them. Passages without a vector cannot be found by meaning,
@@ -1116,13 +1156,15 @@ class Tower:
                 types=_values(types),
                 mode=mode,
                 budget=budget,
+                reranker=self._configured_reranker(),
             )
 
     def evaluate(self, golden: PathLike, *, mode: str = _medivh.AUTO) -> EvalReport:
         """Score this tower's search against the questions of the golden file ``golden``.
 
         ``mode`` is the way of searching, as for ``search``, with the errors of that search.
-        ``auto`` is settled once for all the questions, and the report says which mode ran.
+        ``auto`` is settled once for all the questions, and the report says which mode ran. The
+        configured reranker reorders as it does in ``search``, and the report names it.
 
         The file is JSON Lines (see ``README.md``); its name and checksum go into the report. An
         answer that names a document the tower does not have is a ``KarazhanError``, as a mistyped
@@ -1160,9 +1202,12 @@ class Tower:
         # One snapshot: the documents checked and the fingerprint are those the questions see.
         with self._working("evaluate") as connection, _moroes.snapshot(connection):
             _chess.require_documents(questions, _moroes.document_paths(connection), absent)
-            retriever = _medivh.Retriever(connection, self._vector_search(), mode)
+            retriever = _medivh.Retriever(
+                connection, self._vector_search(), mode, self._configured_reranker()
+            )
             return EvalReport(
                 mode=retriever.mode,
+                reranker=retriever.reranker,
                 set_name=name,
                 set_version=version,
                 set_digest=digest,

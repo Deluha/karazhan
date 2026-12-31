@@ -188,6 +188,7 @@ def test_the_template_is_the_default_configuration(tmp_path: Path) -> None:
         "store": {"journal_mode": "auto"},
         "sync": {"max_file_size": 1024**2},
         "embedding": {"model": "auto"},
+        "search": {"reranker": "none"},
     }
     assert load_config(layout, {}) == load_config(Layout(tmp_path / "none"), {})
     assert load_config(layout, {}).journal_mode == "auto"

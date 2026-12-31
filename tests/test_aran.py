@@ -1350,7 +1350,8 @@ def test_search_mode_vector_json_is_the_document_of_search(notes: Tower) -> None
     result = run(notes, "search", "hammer nails", "--mode", "vector", "--json")
 
     document = json.loads(result.stdout)
-    assert list(document) == ["schema_version", "query", "mode", "results", "omitted"]
+    keys = ["schema_version", "query", "mode", "reranker", "results", "omitted"]
+    assert list(document) == keys
     assert document["mode"] == "vector"
     assert document["results"][0]["path"] == "hammer.txt"
     assert 0 < document["results"][0]["score"] <= 1.0001

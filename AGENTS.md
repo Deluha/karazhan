@@ -26,8 +26,8 @@ area's docs → simplicity audit, and the `reviewer` agent on every non-trivial 
 
 ## Hard rules
 
-1. Registries are imported, never hardcoded: sources, parsers and embedders are looked up in their one
-   registry.
+1. Registries are imported, never hardcoded: sources, parsers, embedders and rerankers are looked up
+   in their one registry.
 2. Shared helpers are reused, never re-implemented. The engine never prints: it logs through `logging` and
    returns values; only the Opera renders. Standard output carries the result and nothing else; banners,
    progress and diagnostics go to standard error.

@@ -7,15 +7,15 @@ does not have it.
 
 import json
 import logging
-from collections.abc import Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, cast
 
 from karazhan import _moroes
 from karazhan._embedders import DEFAULT_MODEL, EMBEDDERS, NEEDS_EXTRA, Embedder, unavailable
-from karazhan._errors import KarazhanError, printable
+from karazhan._errors import KarazhanError, printable, running
 from karazhan._parsers import stem
 
 if TYPE_CHECKING:
@@ -26,7 +26,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# The values of [embedding] model that are not the name of an embedder.
+# The values of [embedding] model that are not the name of an embedder; [search] reranker takes
+# NONE too.
 AUTO = "auto"  # the default model when it can run, else nothing
 NONE = "none"
 TEMPLATE_VERSION = 1  # of ``passage_text``: it goes into the fingerprint beside the model
@@ -156,18 +157,6 @@ def require_embedder(model: str) -> Embedder:
     return embedder
 
 
-@contextmanager
-def _running(embedder: Embedder) -> Iterator[None]:
-    """Whatever the model raises in the block, as an error of one line that names it."""
-    try:
-        yield
-    except KarazhanError:
-        raise
-    except Exception as error:  # onnxruntime's errors share no narrower base
-        said = printable(" ".join(str(error).split()))
-        raise KarazhanError(f"cannot embed with {embedder.name}: {said}") from error
-
-
 def _warn_truncated(embedder: Embedder, truncated: int) -> None:
     # An embedder that cuts a text off has its limit in its fingerprint.
     limit = embedder.fingerprint().get("max_tokens")
@@ -201,7 +190,7 @@ def embed(
     wanted = _fingerprint(embedder)
     current = {**fingerprint, "embedding": wanted}
     if reembed:
-        with _running(embedder):
+        with running(f"embed with {embedder.name}"):
             embedder.embed_query(PROBE)  # a model that cannot run leaves the old vectors
         _moroes.drop_vectors(connection, current)
         fingerprint = current
@@ -213,7 +202,7 @@ def embed(
     done = truncated = after = 0
     while pending := _moroes.unembedded_passages(connection, after, BATCH_SIZE):
         texts = [passage_text(p.title, p.path, json.loads(p.heading_path), p.text) for p in pending]
-        with _running(embedder):
+        with running(f"embed with {embedder.name}"):
             embedded = embedder.embed_documents(texts)
         rows = [
             (passage.id, cut, vector)
@@ -267,7 +256,7 @@ class Vectors:
             return []
         import numpy as np
 
-        with _running(self.embedder):
+        with running(f"embed with {self.embedder.name}"):
             vector = np.frombuffer(self.embedder.embed_query(query), "<f4")
         # Both are unit vectors, so the dot product is the cosine. Not ``matrix @ vector``: BLAS
         # rounds a row by where it stands, and equal vectors must tie.

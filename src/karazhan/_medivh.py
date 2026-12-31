@@ -1,6 +1,6 @@
 """Medivh, the query engine: a question searched by its words (Attumen) and by its meaning (Shade
-of Aran), the two rankings fused, and the candidates shaped into what a search returns, within a
-budget of words."""
+of Aran), the two rankings fused, the candidates reranked when a reranker is configured, and shaped
+into what a search returns, within a budget of words."""
 
 import functools
 import json
@@ -16,8 +16,9 @@ from typing import overload
 
 from karazhan import _aran, _attumen, _moroes
 from karazhan._chunker import common_prefix
-from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable
+from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, running
 from karazhan._parsers import require_types
+from karazhan._rerankers import Reranker
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,8 @@ BUDGET = 3000
 CANDIDATES = 20
 # Reciprocal rank fusion with its standard constant and equal weights (ROADMAP.md, Phase 9).
 RRF_CONSTANT = 60
+# The best candidates that a reranker scores and orders, at most; those after them keep their order.
+RERANKED = 50
 # What shapes the candidates into results (ROADMAP.md, Phase 9). The similarity is exact, so that
 # nine tenths is a duplicate and no rounding decides it.
 DUPLICATE_SIMILARITY = Fraction(9, 10)  # of two passages' three-word sequences (Jaccard)
@@ -64,10 +67,13 @@ class SearchResult:
     better result and compares only between the results of one query: the negated BM25 in a lexical
     search, the cosine of the query's vector and the passage's in a vector search, and in a hybrid
     search the sum of 1 / (60 + rank) over its ranks in the two, so it says nothing of how well the
-    passage matches. ``snippet`` is the part of the text around the match, or for a passage that
-    only its meaning found its first words, cut with ``...``. ``content_hash`` and ``synced_at``
-    are the document's; ``revision`` and ``revision_dirty`` the source's as of its last sync, None
-    for a folder, so a surface can tell that the source has changed since.
+    passage matches. With a reranker, the score is the reranker's, on its scale, and the candidates
+    past those it read have the lowest it gave.
+
+    ``snippet`` is the part of the text around the match, or for a passage that only its meaning
+    found its first words, cut with ``...``. ``content_hash`` and ``synced_at`` are the
+    document's; ``revision`` and ``revision_dirty`` the source's as of its last sync, None for a
+    folder, so a surface can tell that the source has changed since.
     """
 
     source: str
@@ -144,13 +150,15 @@ class SearchResults(Sequence[SearchResult]):
     """What a search found: a sequence of ``SearchResult``s, best first.
 
     ``query`` is the question as asked and ``mode`` the way of searching that ran: ``"hybrid"``,
-    ``"lexical"`` or ``"vector"``. ``omitted`` are the citations of the results that the budget
-    left out, best first. ``to_dict()`` is the ``--json`` document of ``search`` and
+    ``"lexical"`` or ``"vector"``. ``reranker`` is the name of the configured reranker, which
+    ordered the candidates, None without one. ``omitted`` are the citations of the results that
+    the budget left out, best first. ``to_dict()`` is the ``--json`` document of ``search`` and
     ``to_markdown()`` what its ``--markdown`` prints.
     """
 
     query: str
     mode: str
+    reranker: str | None
     results: tuple[SearchResult, ...]
     omitted: tuple[str, ...]
 
@@ -171,6 +179,7 @@ class SearchResults(Sequence[SearchResult]):
             "schema_version": JSON_SCHEMA_VERSION,
             "query": self.query,
             "mode": self.mode,
+            "reranker": self.reranker,
             "results": [result._fields() for result in self.results],
             "omitted": list(self.omitted),
         }
@@ -273,6 +282,37 @@ def _candidates(
         logger.warning("searched by words only: %s", error)
         return LEXICAL, _attumen.search(connection, query, depth, filters)
     return HYBRID, _fused(_attumen.search(connection, query, depth, filters), near)
+
+
+def _reranked(hits: list[_moroes.Hit], query: str, reranker: Reranker | None) -> list[_moroes.Hit]:
+    """``hits`` with the best ``RERANKED`` of them scored by the reranker and ordered by that,
+    equal scores as they were. It reads each passage as it is embedded.
+
+    Those after them follow in their order with the lowest of its scores: their own are of another
+    scale, and could read as better than a reranked one.
+    """
+    if reranker is None or not hits:
+        return hits
+    read = hits[:RERANKED]
+    texts = [
+        _aran.passage_text(hit.title, hit.path, json.loads(hit.heading_path), hit.text)
+        for hit in read
+    ]
+    doing = f"rerank with {reranker.name}"
+    with running(doing):
+        scores = [float(score) for score in reranker.score(query, texts)]
+    if len(scores) != len(read):
+        raise KarazhanError(
+            f"cannot {doing}: it did not return one score for each passage"
+            f" ({len(scores)} for {len(read)})"
+        )
+    if not all(map(math.isfinite, scores)):  # JSON holds no other number
+        raise KarazhanError(f"cannot {doing}: a score is not a finite number")
+    lowest = min(scores)
+    ranked = sorted(zip(read, scores, strict=True), key=lambda pair: -pair[1])
+    return [replace(hit, score=score) for hit, score in ranked] + [
+        replace(hit, score=lowest) for hit in hits[RERANKED:]
+    ]
 
 
 def _shingles(text: str) -> set[tuple[str, ...]]:
@@ -447,10 +487,11 @@ def search(
     types: Sequence[str] = (),
     mode: str = AUTO,
     budget: int = BUDGET,
+    reranker: Reranker | None = None,
 ) -> SearchResults:
     """The best ``limit`` results for a question in one of ``SEARCH_MODES``, best first: the
-    candidates of the mode, shaped as ``_results`` says, within ``budget`` words as ``_within``
-    says.
+    candidates of the mode, reordered as ``_reranked`` says, shaped as ``_results`` says, within
+    ``budget`` words as ``_within`` says.
 
     The filters narrow the passages before the limit applies: a passage must be in one of the
     ``sources`` (names), match one of the ``paths`` (``fnmatch`` globs, case-sensitive, on the
@@ -471,7 +512,10 @@ def search(
             filters,
             _without_asking(connection, vectors.model, mode),
         )
-    return SearchResults(query, ran, *_within(_results(hits, limit), budget))
+    # Outside the snapshot: a slow reranker holds no read open.
+    results = _results(_reranked(hits, query, reranker), limit)
+    name = None if reranker is None else reranker.name
+    return SearchResults(query, ran, name, *_within(results, budget))
 
 
 class Retriever:
@@ -484,9 +528,15 @@ class Retriever:
     """
 
     def __init__(
-        self, connection: _moroes.Connection, vectors: _aran.VectorSearch, mode: str
+        self,
+        connection: _moroes.Connection,
+        vectors: _aran.VectorSearch,
+        mode: str,
+        reranker: Reranker | None = None,
     ) -> None:
         self._connection = connection
+        self._reranker = reranker
+        self.reranker = None if reranker is None else reranker.name
         self._load = functools.cache(functools.partial(vectors.load, connection))
         mode = _without_asking(connection, vectors.model, mode)
         if mode != LEXICAL:  # a search of any word shows whether the model and the vectors work
@@ -497,4 +547,4 @@ class Retriever:
         _, hits = _candidates(
             self._connection, self._load, question, limit, _aran.EVERY_PASSAGE, self.mode
         )
-        return _within(_results(hits, limit), BUDGET)[0]
+        return _within(_results(_reranked(hits, question, self._reranker), limit), BUDGET)[0]

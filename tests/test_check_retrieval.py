@@ -83,6 +83,17 @@ def test_the_modes_with_vectors_are_scored_with_the_hashing_embedder_whatever_th
     assert f"retrieval, {mode}: small 2" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("mode", ["lexical", "vector", "hybrid"])
+def test_nothing_reranks_what_the_gate_scores_whatever_the_environment_says(
+    mode: str, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KARAZHAN_RERANKER", "overlap")
+
+    assert run(root, "--update") == 0
+
+    assert load_report(check_retrieval.baseline_path(root, mode)).reranker is None
+
+
 def test_without_numpy_the_modes_with_vectors_fail_with_the_remedy(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

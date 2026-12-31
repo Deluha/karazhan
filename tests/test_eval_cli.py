@@ -153,6 +153,7 @@ def test_the_json_document_is_the_report(here: Path) -> None:
     assert list(document) == [
         "schema_version",
         "mode",
+        "reranker",
         "set",
         "fingerprint",
         "overall",

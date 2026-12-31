@@ -1218,6 +1218,7 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
         "schema_version": 1,
         "query": "beta",
         "mode": "lexical",
+        "reranker": None,
         "results": [
             {
                 "citation": one.citation,
@@ -1262,6 +1263,7 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
         "schema_version": 1,
         "query": "none",
         "mode": "lexical",
+        "reranker": None,
         "results": [],
         "omitted": [],
     }

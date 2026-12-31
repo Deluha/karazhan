@@ -313,7 +313,8 @@ def evaluate_set(where: PathLike, *, mode: str = _medivh.AUTO) -> EvalReport:
     A lexical evaluation embeds nothing. A hybrid or vector one embeds the corpus and the
     questions with the model ``KARAZHAN_EMBEDDING_MODEL`` names, else the default one, which must
     be pulled; the ``config.toml`` of no tower counts. ``auto`` embeds when a sync would, and is
-    hybrid then, else lexical. Embedding a public benchmark takes minutes.
+    hybrid then, else lexical. Embedding a public benchmark takes minutes. The reranker
+    ``KARAZHAN_RERANKER`` names, if any, reorders the passages of every mode.
 
     ``where`` is a folder that holds ``set.json``, ``questions.jsonl`` and ``corpus/``, or the name
     of a pulled benchmark. The corpus is indexed into a tower of its own in a temporary folder,
@@ -322,11 +323,14 @@ def evaluate_set(where: PathLike, *, mode: str = _medivh.AUTO) -> EvalReport:
     return score_set(where, mode)
 
 
-def score_set(where: PathLike, mode: str, model: str | None = None) -> EvalReport:
-    """``evaluate_set``, with ``model`` instead of the configured embedding model when given.
+def score_set(
+    where: PathLike, mode: str, model: str | None = None, reranker: str | None = None
+) -> EvalReport:
+    """``evaluate_set``, with ``model`` instead of the configured embedding model and ``reranker``
+    instead of the configured reranker when given.
 
     For the offline retrieval gate, which scores hybrid and vector search with the hashing
-    embedder.
+    embedder, and every mode with no reranker.
     """
     _medivh.require_mode(mode)
     directory = _find_set(os.fspath(where))
@@ -351,7 +355,9 @@ def score_set(where: PathLike, mode: str, model: str | None = None) -> EvalRepor
                 except KarazhanError as error:  # the sync would refuse it, auto does without
                     logger.warning("searched by words only: %s", error)
                     model = _aran.NONE
-        tower._config = replace(tower._config, embedding_model=model)
+        tower._config = replace(
+            tower._config, embedding_model=model, reranker=reranker or tower._config.reranker
+        )
         # Not auto: a corpus that is the top of a git work tree is still read as a folder.
         tower.add_source(directory / CORPUS_NAME, name=CORPUS_NAME, kind=DirectorySource.kind)
         _require_complete(tower.sync(), directory / CORPUS_NAME)

@@ -2,6 +2,8 @@
 made safe to show, and the version of the JSON documents."""
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 JSON_SCHEMA_VERSION = 1  # of the --json documents and the to_dict() of every result
@@ -33,6 +35,18 @@ def printable(text: str, *, keep: str = "") -> str:
     return _CONTROLS.sub(
         lambda m: m[0] if m[0] in keep else m[0].encode("unicode_escape").decode("ascii"), spelled
     )
+
+
+@contextmanager
+def running(doing: str) -> Iterator[None]:
+    """Whatever a model raises in the block, as an error of one line: ``cannot {doing}: ...``."""
+    try:
+        yield
+    except KarazhanError:
+        raise
+    except Exception as error:  # onnxruntime's errors share no narrower base
+        said = printable(" ".join(str(error).split()))
+        raise KarazhanError(f"cannot {doing}: {said}") from error
 
 
 def size_text(size_bytes: int) -> str:

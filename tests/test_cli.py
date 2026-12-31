@@ -1196,7 +1196,8 @@ def test_search_with_json_prints_the_query_and_the_results(tower: Layout) -> Non
 
     document = json.loads(result.stdout)
     assert (result.exit_code, result.stderr) == (0, "")
-    assert list(document) == ["schema_version", "query", "mode", "results", "omitted"]
+    keys = ["schema_version", "query", "mode", "reranker", "results", "omitted"]
+    assert list(document) == keys
     assert (document["schema_version"], document["query"]) == (1, "zebra")
     assert document["mode"] == "lexical"  # no model, so auto searches by words
     [first] = [r for r in document["results"] if r["path"] == "guides/a.md"]
@@ -1218,6 +1219,7 @@ def test_search_with_json_and_no_match_has_an_empty_list_and_no_message(tower: L
         "schema_version": 1,
         "query": "nothing",
         "mode": "lexical",
+        "reranker": None,
         "results": [],
         "omitted": [],
     }

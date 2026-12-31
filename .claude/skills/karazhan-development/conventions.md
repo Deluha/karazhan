@@ -5,8 +5,8 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
 
 ## The hard rules in full
 
-1. **Registries are imported, never hardcoded.** Sources (Phase 4), parsers (Phase 4) and embedders
-   (Phase 8) are each looked up in their one registry by name. No `if kind == "markdown"` chain outside the
+1. **Registries are imported, never hardcoded.** Sources (Phase 4), parsers (Phase 4), embedders
+   (Phase 8) and rerankers (Phase 9) are each looked up in their one registry by name. No `if kind == "markdown"` chain outside the
    registry; adding one means one registration, not edits in several places. Guarded by
    `tools/check_conventions.py` (`registry`).
 2. **Shared helpers are reused.** Before writing a helper, grep for one (see

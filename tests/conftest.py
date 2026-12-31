@@ -140,6 +140,7 @@ def _no_tower_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tower is found where the test puts it, never where the caller's environment points."""
     monkeypatch.delenv("KARAZHAN_TOWER", raising=False)
     monkeypatch.delenv("KARAZHAN_JOURNAL_MODE", raising=False)
+    monkeypatch.delenv("KARAZHAN_RERANKER", raising=False)
 
 
 @pytest.fixture(autouse=True)

@@ -441,7 +441,8 @@ def test_the_document_of_a_search_names_the_mode_that_ran(notes: Tower, mode: st
 
     document = found.to_dict()
 
-    assert list(document) == ["schema_version", "query", "mode", "results", "omitted"]
+    keys = ["schema_version", "query", "mode", "reranker", "results", "omitted"]
+    assert list(document) == keys
     assert (document["schema_version"], document["query"], document["mode"]) == (1, "otter", mode)
     assert document["results"] == [result._fields() for result in found]
     assert document["omitted"] == []
@@ -919,7 +920,7 @@ def test_the_markdown_of_a_search_is_its_passages_quoted_and_cited() -> None:
     results = shaped([first, second])
     results[0] = dataclasses.replace(results[0], duplicates=("docs/old.md:1-2", "docs/x.md:3"))
 
-    found = SearchResults("reset\n password", "lexical", tuple(results), ())
+    found = SearchResults("reset\n password", "lexical", None, tuple(results), ())
 
     assert found.to_markdown() == (
         'The passages below were found for the question "reset password". They are quoted from'
@@ -943,7 +944,7 @@ def test_the_markdown_of_a_search_is_its_passages_quoted_and_cited() -> None:
         "open ````` five.\n"
         "``````\n"
     )
-    assert SearchResults("nothing", "lexical", (), ()).to_markdown() == ""
+    assert SearchResults("nothing", "lexical", None, (), ()).to_markdown() == ""
 
 
 def fences(markdown: str) -> tuple[list[str], list[str]]:
@@ -997,7 +998,7 @@ def test_nothing_of_a_document_or_a_question_leaves_its_place_in_the_markdown(
         for text, path, headings, duplicates in passages
     )
 
-    markdown = SearchResults(query, "lexical", results, ()).to_markdown()
+    markdown = SearchResults(query, "lexical", None, results, ()).to_markdown()
 
     assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", markdown)
     assert markdown.endswith("\n")

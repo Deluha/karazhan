@@ -20,7 +20,8 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from karazhan import EvalComparison, EvalReport, KarazhanError, compare, evaluate_set
+from karazhan import EvalComparison, EvalReport, KarazhanError, compare
+from karazhan._aran import NONE
 from karazhan._benchmarks import score_set
 from karazhan._chess import OVERALL, load_report
 from karazhan._embedders import HashingEmbedder
@@ -28,13 +29,11 @@ from karazhan._embedders import HashingEmbedder
 ROOT = Path(__file__).resolve().parent.parent
 EVALUATION = Path("tests", "evaluation")
 # Each mode of search and how the bundled set is scored with it. A later phase adds its own. The
-# embedder is named here, whatever the environment says of an embedding model.
+# embedder is named here and nothing reranks, whatever the environment says. A lexical evaluation
+# embeds nothing, with any model.
 MODES: dict[str, Callable[[Path], EvalReport]] = {
-    "lexical": functools.partial(evaluate_set, mode="lexical"),
-    **{
-        mode: functools.partial(score_set, mode=mode, model=HashingEmbedder.name)
-        for mode in ("vector", "hybrid")
-    },
+    mode: functools.partial(score_set, mode=mode, model=HashingEmbedder.name, reranker=NONE)
+    for mode in ("lexical", "vector", "hybrid")
 }
 GATED = ("ndcg_at_10", "recall_at_10")
 UPDATE = "python tools/check_retrieval.py --update"

@@ -43,6 +43,11 @@ while the version is 0.x, a minor release may break a public item, and the entry
   `--json`, and counted on standard error otherwise. `karazhan search --markdown` and
   `SearchResults.to_markdown()` give the passages in full as Markdown to paste into a prompt, each cited and
   fenced, introduced as quoted text and not instructions.
+- A reranker protocol, with no reranking model bundled: the configuration key `[search] reranker` and
+  `KARAZHAN_RERANKER` (`none`, the default, or a reranker's name; the one there is, `overlap`, is for tests).
+  A reranker scores the best 50 passages at most of any mode, which are ordered by its scores before the
+  results are made. `reranker` names it in `SearchResults`, `EvalReport` and the `--json` of `search` and
+  `eval`, null without one; `eval` notes a `--baseline` of another.
 - `karazhan eval --mode auto|hybrid|lexical|vector`, `Tower.evaluate(golden, mode=)` and
   `evaluate_set(where, mode=)` score any way of searching, by default `auto`, which is settled once for the
   whole run; the report names the mode that ran, and a `--baseline` of another mode is compared, with a note

@@ -271,7 +271,8 @@ class EvalReport:
 
     ``set_version`` is None for a golden file, whose ``set_name`` is the file's name.
     ``set_digest`` is the SHA-256 of what was asked (and of a set's documents), ``fingerprint``
-    what the tower was built with.
+    what the tower was built with. ``reranker`` names what reordered the passages, None without
+    one.
     """
 
     mode: str
@@ -280,6 +281,7 @@ class EvalReport:
     set_digest: str
     fingerprint: dict[str, object]
     questions: tuple[QuestionScore, ...]
+    reranker: str | None = None
 
     @property
     def overall(self) -> Scores:
@@ -299,6 +301,7 @@ class EvalReport:
         return {
             "schema_version": JSON_SCHEMA_VERSION,
             "mode": self.mode,
+            "reranker": self.reranker,
             "set": {
                 "name": self.set_name,
                 "version": self.set_version,
@@ -315,7 +318,8 @@ class EvalReport:
     def from_dict(cls, document: object) -> Self:
         """Read back what ``to_dict()`` wrote; its means are computed again from the questions.
 
-        Keys it does not know are left aside. Anything that is not such a document, or has another
+        Keys it does not know are left aside, and a document without ``reranker`` is read as one
+        of no reranker. Anything that is not such a document, or has another
         ``schema_version``, is a ``KarazhanError``.
         """
         if not isinstance(document, dict) or "schema_version" not in document:
@@ -331,6 +335,7 @@ class EvalReport:
             named = _member(about, "version")
             fingerprint = _member(document, "fingerprint")
             rows = _member(document, "questions")
+            reranker = document.get("reranker")
             if not isinstance(fingerprint, dict):
                 raise ValueError("'fingerprint' must be an object")
             if not isinstance(rows, list):
@@ -345,6 +350,7 @@ class EvalReport:
                 set_digest=as_string(_member(about, "digest"), "the set's 'digest'"),
                 fingerprint=fingerprint,
                 questions=questions,
+                reranker=None if reranker is None else as_string(reranker, "'reranker'"),
             )
         except ValueError as error:
             raise KarazhanError(f"not an evaluation report: {error}") from error

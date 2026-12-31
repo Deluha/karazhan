@@ -1,6 +1,7 @@
 {
  "schema_version": 1,
  "mode": "lexical",
+ "reranker": null,
  "set": {
   "name": "karazhan-docs",
   "version": "1",
