@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from karazhan import _moroes
+from karazhan import _aran, _moroes
 from karazhan._attumen import tokenizer_fingerprint
 from karazhan._chunker import CHUNKER_VERSION, Passage, chunk, chunker_fingerprint
 from karazhan._errors import reason, size_text
@@ -193,31 +193,34 @@ def _read(file: SourceFile, limit: int) -> bytes | SkippedFile:
 
 def _plan(
     existing: Sequence[StoredPassage], passages: Sequence[Passage]
-) -> tuple[list[tuple[int, Passage]], list[Passage], list[int]]:
+) -> tuple[list[tuple[StoredPassage, Passage]], list[Passage], list[int]]:
     """Match new passages to the stored ones by content, so an unchanged passage keeps its row.
 
-    Returns the kept rows whose place changed, the passages to insert and the rows to drop. Equal
-    passages are matched in order.
+    Returns the kept rows with their new passages, the passages to insert and the rows to drop.
+    Equal passages are matched in order.
     """
     waiting: defaultdict[str, deque[StoredPassage]] = defaultdict(deque)
     for stored in existing:
         waiting[stored.content_hash].append(stored)
-    moved: list[tuple[int, Passage]] = []
+    kept: list[tuple[StoredPassage, Passage]] = []
     inserted: list[Passage] = []
     for passage in passages:
         queue = waiting.get(passage.content_hash)
         if not queue:
             inserted.append(passage)
             continue
-        kept = queue.popleft()
-        if (kept.ordinal, kept.start_line, kept.end_line) != (
-            passage.ordinal,
-            passage.start_line,
-            passage.end_line,
-        ):
-            moved.append((kept.id, passage))
+        kept.append((queue.popleft(), passage))
     dropped = [stored.id for queue in waiting.values() for stored in queue]
-    return moved, inserted, dropped
+    return kept, inserted, dropped
+
+
+def _moved(stored: StoredPassage, passage: Passage) -> bool:
+    """Whether a kept passage is at another place than its row says."""
+    return (stored.ordinal, stored.start_line, stored.end_line) != (
+        passage.ordinal,
+        passage.start_line,
+        passage.end_line,
+    )
 
 
 def _covered(path: str, skipped: Sequence[SkippedFile]) -> bool:
@@ -293,7 +296,7 @@ class _Sync:
             parser.name,
             parser.version,
             CHUNKER_VERSION,
-            parsed.title,
+            _moroes.storable(parsed.title),  # as it is stored, to tell whether it changed
             encoding,
             REDACTION_VERSION,
         )
@@ -306,11 +309,23 @@ class _Sync:
             self.tally.added += 1
             self.passages += len(passages)
             return
-        moved, inserted, dropped = _plan(
+        kept, inserted, dropped = _plan(
             _moroes.stored_passages(self.connection, document.id), passages
         )
         if not self.dry_run:
-            _moroes.rewrite_document(self.connection, document.id, record, moved, inserted, dropped)
+            moved = [(stored.id, new) for stored, new in kept if _moved(stored, new)]
+            retitled = [
+                stored.id
+                for stored, new in kept
+                if _aran.retitled(
+                    (document.title, document.path),
+                    (record.title, record.path),
+                    [_moroes.storable(heading) for heading in new.heading_path],
+                )
+            ]
+            _moroes.rewrite_document(
+                self.connection, document.id, record, moved, inserted, dropped, retitled
+            )
         self.tally.renamed += renamed
         self.tally.changed += not renamed
         self.passages += len(passages) - document.passages

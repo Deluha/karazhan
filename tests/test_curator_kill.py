@@ -1,4 +1,5 @@
-"""A sync that is killed halfway leaves a sound tower, and the next sync finishes the job."""
+"""A sync that is killed halfway leaves a sound tower, and the next sync finishes the job:
+while it writes documents, and while it embeds their passages."""
 
 import os
 import sqlite3  # noqa: TID251 - reads the documents back from the tower of another process
@@ -11,6 +12,7 @@ import pytest
 
 from karazhan import Tower
 from karazhan._chunker import chunk
+from karazhan._embedders import HashingEmbedder
 from karazhan._parsers import decode, parser_for
 
 DOCUMENTS = 12
@@ -41,6 +43,43 @@ main(["sync", "--tower", sys.argv[1]])
 """
 
 
+# The same while embedding: the process dies once two batches of two vectors are committed.
+EMBEDDING_CHILD = """
+import os
+import sys
+
+from karazhan import _aran, _moroes
+from karazhan._cli import main
+
+write, committed = _moroes.add_vectors, 0
+
+
+def write_then_die(*arguments, **keywords):
+    global committed
+    write(*arguments, **keywords)
+    committed += 1
+    if committed == 2:
+        os._exit(137)
+
+
+_aran.BATCH_SIZE = 2
+_moroes.add_vectors = write_then_die
+main(["sync", "--tower", sys.argv[1]])
+"""
+
+
+def killed(child: str, *arguments: str) -> None:
+    """Run ``child`` in a process of its own, which kills itself."""
+    process = subprocess.run(  # noqa: S603 - this interpreter, a fixed command
+        [sys.executable, "-c", child, *arguments],
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+    assert process.returncode == 137, process.stderr.decode(errors="replace")
+
+
 def make_source(root: Path) -> dict[str, str]:
     """Documents of several passages each."""
     root.mkdir()
@@ -62,15 +101,8 @@ def test_a_killed_sync_leaves_a_sound_tower_and_the_next_one_resumes(
         tower.add_source(tmp_path / "docs", name="docs")
         database = tower.path
 
-    process = subprocess.run(  # noqa: S603 - this interpreter, a fixed command
-        [sys.executable, "-c", CHILD, str(tmp_path), str(KILL_AFTER)],
-        env={**os.environ, "PYTHONUTF8": "1"},
-        capture_output=True,
-        check=False,
-        timeout=120,
-    )
+    killed(CHILD, str(tmp_path), str(KILL_AFTER))
 
-    assert process.returncode == 137, process.stderr.decode(errors="replace")
     with Tower.open(tmp_path) as tower:
         assert tower.doctor().ok
         status = tower.status()
@@ -93,6 +125,43 @@ def test_a_killed_sync_leaves_a_sound_tower_and_the_next_one_resumes(
         assert len(stored_passages(database)) == DOCUMENTS
         for path, found in stored_passages(database).items():
             assert found == expected_passages(texts[path]), f"{path} is wrong"
+
+
+@pytest.mark.parametrize("journal_mode", ["wal", "delete"])
+def test_a_sync_killed_while_it_embeds_resumes_with_the_vectors_of_a_whole_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal_mode: str
+) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", journal_mode)
+    monkeypatch.setenv("KARAZHAN_EMBEDDING_MODEL", HashingEmbedder.name)
+    make_source(tmp_path / "docs")
+    for name in ("killed", "whole"):
+        with Tower.create(tmp_path / name) as tower:
+            tower.add_source(tmp_path / "docs", name="docs")
+
+    killed(EMBEDDING_CHILD, str(tmp_path / "killed"))
+
+    with Tower.open(tmp_path / "whole") as whole:
+        whole.sync()
+        expected = stored_vectors(whole.path)
+    with Tower.open(tmp_path / "killed") as tower:
+        status = tower.status()
+        assert (status.vectors, status.passages) == (4, len(expected))
+        assert tower.doctor().ok
+
+        embedding = tower.sync().embedding
+
+        assert embedding is not None
+        assert (embedding.embedded, embedding.vectors) == (len(expected) - 4, len(expected))
+        assert stored_vectors(tower.path) == expected
+
+
+def stored_vectors(database: Path) -> list[tuple[str, int, bytes]]:
+    with closing(sqlite3.connect(database)) as raw:
+        return raw.execute(
+            "SELECT d.path, p.ordinal, v.vector FROM vectors v"
+            " JOIN passages p ON p.id = v.passage_id JOIN documents d ON d.id = p.document_id"
+            " ORDER BY d.path, p.ordinal"
+        ).fetchall()
 
 
 def stored_passages(database: Path) -> dict[str, list[tuple[int, int, str]]]:

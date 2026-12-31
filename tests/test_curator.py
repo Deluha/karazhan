@@ -672,6 +672,7 @@ def test_a_tower_without_sources_has_an_empty_report(tower: Tower) -> None:
             "redacted": 0,
             "passages": 0,
         },
+        "embedding": None,
     }
 
 
@@ -725,6 +726,7 @@ def test_the_report_is_the_json_the_owner_signed_off(tower: Tower, tmp_path: Pat
             "redacted": 0,
             "passages": 3,
         },
+        "embedding": None,
     }
     json.dumps(report.to_dict())
     assert isinstance(report, SyncReport)

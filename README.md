@@ -8,7 +8,8 @@ agents can consult your library instead of guessing.
 arrives phase by phase as planned in
 [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can create a tower, look
 at it, check it, copy it, migrate it, register the folders it will index, sync them into passages, search
-them by keyword and score that search against golden questions; search by meaning is not there yet.
+them by keyword and score that search against golden questions. A sync can also embed the passages with a
+local model; search by meaning is not there yet.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -43,8 +44,8 @@ publishes no wheel for Intel macOS or for musl Linux such as Alpine, so the extr
 ```bash
 karazhan init              # create a tower in the current directory
 karazhan status            # what it holds: counts, size, how it was built, what is stale
-karazhan doctor            # integrity, orphan rows, search index, meta rows, journal, permissions and
-                           # location checks (add --verbose to list SQLite's compile options)
+karazhan doctor            # integrity, orphan rows, search index, vectors, meta rows, journal, permissions
+                           # and location checks (add --verbose to list SQLite's compile options)
 karazhan reindex           # rebuild the search index, when doctor says it is damaged or incomplete
 karazhan export notes.db   # one compacted, self-contained copy: the supported way to copy a tower
 karazhan migrate           # bring a tower up to this version and its configuration, after a backup
@@ -56,6 +57,7 @@ karazhan purge --text "an old password" --dry-run  # which documents hold that t
 karazhan purge --source docs --yes  # remove a source and clear its text from the tower file, no question
 karazhan sync              # read the sources and bring the index up to date
 karazhan sync docs --dry-run  # what a sync would do, without writing anything
+karazhan sync --reembed    # embed every passage again, after a change of model
 karazhan search "reset a password"  # the best passages, each with its citation
 karazhan search "reset password" --source docs --type markdown -n 5  # narrowed, at most five
 karazhan eval --golden questions.jsonl  # score search on your own questions
@@ -144,8 +146,8 @@ missing, empty or both a path and a text.
 
 ### Syncing
 
-`karazhan sync [NAME ...] [--dry-run] [--verbose]` reads every source, or the ones named, in name order,
-and brings the tower up to date. A source is scanned for files; each file is skipped, ignored, read as a
+`karazhan sync [NAME ...] [--dry-run] [--verbose] [--reembed]` reads every source, or the ones named, in
+name order, and brings the tower up to date. A source is scanned for files; each file is skipped, ignored, read as a
 document, or counted as unsupported, as below.
 
 - **Change detection.** A file whose size and modification time match what the tower stored, and that
@@ -212,6 +214,8 @@ document, or counted as unsupported, as below.
 - **Each document is written in its own transaction.** A sync that stops halfway (a crash, `kill -9`)
   leaves a consistent tower, and the next one carries on where it left off. A sync takes the same write
   lock as the other commands that write, and `--dry-run` takes none and writes nothing.
+- **Embedding.** When an embedding model is there to do it, the sync then embeds the passages that have no
+  vector (see *The embedding model*). Without one, nothing about a sync changes.
 - **File types.** Markdown (`.md`, `.markdown`), plain text (`.txt`, `.text`), reStructuredText (`.rst`),
   HTML (`.html`, `.htm`) and the docstrings and comments of Python files (`.py`, `.pyi`). The front
   matter of a Markdown file (from a `---` on its first line to the next `---` or `...`) is indexed whole, as
@@ -302,7 +306,8 @@ shows the progress; piped, or with `--json`, there is none. With no sources `syn
 `unchanged`, `skipped` (a list of `path`, `reason` and `detail`, the reason being `too_large`,
 `unreadable`, `binary` or `symlink_outside`), `ignored`, `unsupported`, `fallback_encoding` (a list of
 paths), `oversized_passages`, `redacted`, `redactions` (a list of `path`, `rule` and `line`, never the
-secret) and `passages`; `totals` has `redacted` too. From Python: `Tower.sync(names=None, *, dry_run=False)`
+secret) and `passages`; `totals` has `redacted` too; `embedding` says what was embedded (see *The
+embedding model*). From Python: `Tower.sync(names=None, *, dry_run=False, reembed=False)`
 returns a `SyncReport` of `SourceSync` entries, whose `skipped` are `SkippedFile`s and whose `redacted` and
 `redactions` (`Redaction`s, each with `path`, `rule` and `line`) say what was replaced, and whose `ok` is
 False when a whole source could not be read; an unknown name raises `SourceNotFoundError` before anything
@@ -412,8 +417,10 @@ with Tower.open() as tower:
 
 ### The embedding model
 
-Search by meaning, which will use it, is not there yet: today `karazhan search` is keyword search only, and
-needs no model. The model is optional, and it needs the `embeddings` extra to run (see *Install*).
+A sync uses the model to turn each passage into a vector, a list of numbers that stands for its meaning,
+and keeps the vectors in the tower. Search by meaning, which will use them, is not there yet: today
+`karazhan search` is keyword search only, and needs no model. The model is optional, and it needs the
+`embeddings` extra to run (see *Install*).
 
 ```bash
 karazhan model pull [NAME] [--json]  # NAME: by default the model below, the one there is to pull
@@ -438,6 +445,50 @@ folder.
 
 The `hashing` name in the command's help is a stand-in for Karazhan's own tests, not a model for real use:
 there is nothing to pull for it.
+
+**Which model embeds.** `[embedding] model` in `config.toml`, or `KARAZHAN_EMBEDDING_MODEL`, with no flag:
+
+- `auto`, the default: the model above once it is pulled and the extra is installed; until then nothing is
+  embedded, and no message says so.
+- `none`: nothing is embedded.
+- a name, `granite-embedding-small-english-r2` (or `hashing`, for tests): that model. When it cannot run
+  here, `sync` fails before it writes anything, with `vector search needs the embeddings extra; run
+  "pip install 'karazhan[embeddings]'"` or `the model NAME is not here yet; run "karazhan model pull"`.
+
+With `none`, or `auto` and no model, vectors the tower already has stay; a passage that changed has none.
+
+**What is embedded.** One text per passage: the document's title, the headings above the passage joined by
+` > `, and the passage's text, each on lines of its own. The title is left out when the headings start with
+it, and when the document names none (its title is then the file name, so a rename costs nothing). A text
+longer than the 2048 tokens the model reads is embedded from its start only and counted: `sync` says on
+standard error `karazhan: N passages are longer than the 2048 tokens MODEL reads; only their start is in
+their vector`, and `status` counts them.
+
+**When.** After the documents, under the same write lock, `sync` embeds every passage of the tower that has
+no vector, of all sources even when it was given names, 32 passages at a time, each batch in a transaction
+of its own: an interrupted sync resumes where it stopped. A renamed file and a passage of an edited file
+whose text and headings did not change keep their vectors; a document whose title changes is embedded again.
+At a terminal the progress line reads `embedding: 640/3156`. An error while embedding exits 1 with one
+message; what was written until then stays, and the next sync carries on.
+
+**Another model.** The tower records which model made its vectors, and how, in its fingerprint
+(`embedding`), and holds the vectors of one only. When the configured model is another (or a newer Karazhan
+embeds another text), a plain `sync` leaves the vectors, embeds nothing and warns `the vectors were made by
+another model or setting; run "karazhan sync --reembed"`. `karazhan sync --reembed` deletes every vector
+and embeds all passages; if it is interrupted, a plain `sync` finishes it. With `--dry-run` it is a usage
+error, and with no model to embed with an error.
+
+**What you see.** After its table `sync` prints `embedded N passages with MODEL (M vectors)`: those this
+run embedded, and what the tower holds. `--json` has `embedding`: null when nothing embeds and in a dry
+run, else `model`, `embedded`, `truncated` (of those embedded now) and `vectors`. `status` has a `vectors`
+line, and in `--json` `vectors`, `truncated_vectors` and `stale_vectors`: all of them when the configured
+model (with `auto`, the default one) did not make them, else 0, as with `none`. `doctor`'s `vectors` check
+fails when a vector does not have the length the fingerprint says (`karazhan sync --reembed` repairs it),
+and is skipped when there are none. From Python: `Tower.sync(reembed=True)`, `SyncReport.embedding` (an
+`EmbeddingReport`, or None) and the `Status` fields of the same names.
+
+A vector of the default model is 1.5 KB and takes about 2 KB of the file, as two share a page, so 100,000
+passages add about 200 MB to the tower.
 
 ### Evaluating
 
@@ -589,13 +640,14 @@ an explicit `wal` or `delete` fails.
 
 ### Configuration
 
-`.karazhan/config.toml` has two keys; an environment variable overrides the file, and an unknown key is
+`.karazhan/config.toml` has three keys; an environment variable overrides the file, and an unknown key is
 an error. A value that is not accepted is an error that names the key and the file, or the variable.
 
 | Key | Values | Environment variable | Default |
 |---|---|---|---|
 | `[store] journal_mode` | `auto`, `wal`, `delete` | `KARAZHAN_JOURNAL_MODE` | `auto` |
 | `[sync] max_file_size` | a whole number of bytes above 0 | `KARAZHAN_MAX_FILE_SIZE` | `1048576` (1 MiB) |
+| `[embedding] model` | `auto`, `none`, `granite-embedding-small-english-r2`, `hashing` | `KARAZHAN_EMBEDDING_MODEL` | `auto` |
 
 `auto` starts a tower in write-ahead logging and moves it to a rollback journal on a detected network
 drive; it does not move it back, so set `journal_mode = "wal"` and run `karazhan migrate` for that. `wal`
@@ -604,8 +656,9 @@ and `delete` set the mode by hand.
 ### What Karazhan stores and what it never does
 
 A tower is a plaintext copy of what you indexed: the text of the passages, the titles and headings, and
-the paths of the files, in one SQLite file that is not encrypted, and a full-text index of the same
-(a second copy of that text). Whoever can read the file, a copy of it
+the paths of the files, in one SQLite file that is not encrypted, a full-text index of the same
+(a second copy of that text) and, once embedded, a vector of each passage, from which something of the text
+can be told. Whoever can read the file, a copy of it
 (`export`, the backups in `.karazhan/backups/`) or its disk can read that text, so keep it where you would
 keep the files. Secrets are replaced before they are stored (see *Syncing*), by pattern matching that
 misses what its rules do not know: it is not a security boundary. `karazhan purge` removes text from the
@@ -620,8 +673,8 @@ redaction misses and what a purge does not reach.
 | Code | Meaning |
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
-| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
-| 2 | Usage error (also an unknown `search --type`, a `--limit` outside 1 to 2**63 - 1, or `eval` without exactly one of `--golden` and `--set`) |
+| 1 | Failure: no tower found, a tower already there, an embedding model that cannot run or fails, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
+| 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `search --type`, a `--limit` outside 1 to 2**63 - 1, or `eval` without exactly one of `--golden` and `--set`) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command that opens it but `migrate` stops with this) |
 
 ## Codenames

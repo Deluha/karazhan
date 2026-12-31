@@ -3,7 +3,7 @@
 import codecs
 from pathlib import PurePosixPath
 
-from karazhan._parsers._model import Block, ParsedDocument, Parser
+from karazhan._parsers._model import Block, ParsedDocument, Parser, stem
 from karazhan._parsers.html import HtmlParser
 from karazhan._parsers.markdown import MarkdownParser
 from karazhan._parsers.python import PythonParser
@@ -19,6 +19,7 @@ __all__ = [
     "decode",
     "looks_binary",
     "parser_for",
+    "stem",
 ]
 
 # The one registry: a parser is added here and nowhere else, and its suffixes follow from it.

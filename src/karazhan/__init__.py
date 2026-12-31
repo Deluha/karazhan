@@ -2,6 +2,7 @@
 
 from importlib.metadata import version as _distribution_version
 
+from karazhan._aran import EmbeddingReport
 from karazhan._attumen import SearchResult
 from karazhan._benchmarks import evaluate_set, pull_benchmark
 from karazhan._chess import (
@@ -42,6 +43,7 @@ __all__ = [
     "Difference",
     "DoctorCheck",
     "DoctorReport",
+    "EmbeddingReport",
     "EvalComparison",
     "EvalReport",
     "ExportResult",

@@ -11,10 +11,10 @@ import textwrap
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from karazhan import _chess
+from karazhan import _aran, _chess
 from karazhan._chess import EvalReport
 from karazhan._download import cache_directory, download, pull_into_place
 from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, reason
@@ -323,6 +323,8 @@ def evaluate_set(where: PathLike) -> EvalReport:
         tempfile.TemporaryDirectory(prefix="karazhan-eval-", ignore_cleanup_errors=True) as scratch,
         Tower.create(scratch) as tower,
     ):
+        # Lexical search uses no vector, whatever the environment says of an embedding model.
+        tower._config = replace(tower._config, embedding_model=_aran.NONE)
         # Not auto: a corpus that is the top of a git work tree is still read as a folder.
         tower.add_source(directory / CORPUS_NAME, name=CORPUS_NAME, kind=DirectorySource.kind)
         _require_complete(tower.sync(), directory / CORPUS_NAME)

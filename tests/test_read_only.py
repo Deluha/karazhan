@@ -38,10 +38,9 @@ from click.testing import CliRunner
 from karazhan import _sources
 from karazhan._benchmarks import BENCHMARKS, benchmark_directory
 from karazhan._cli import main
-from karazhan._embedders import DEFAULT_MODEL, MODELS
 from karazhan._sources import DirectorySource
 from tests._git import commit, git, write_files
-from tests._models import model_files, put_model
+from tests._models import fake_model, model_files, put_model
 from tests._sets import answer, question, write_golden, write_set
 from tests.test_cli import COMMANDS, SOURCE_COMMANDS
 
@@ -99,7 +98,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     write_golden(out / "golden.jsonl", [question("one", "first note", answer("a.md"))])
     monkeypatch.setenv("KARAZHAN_CACHE", str(tmp_path / "cache"))
     write_set(benchmark_directory(BENCHMARKS["scifact"]))
-    put_model(MODELS[DEFAULT_MODEL], model_files())
+    files = model_files()
+    put_model(fake_model(monkeypatch, files), files)  # so that a sync embeds
     return World(tmp_path / "tower", notes, repo, out)
 
 
@@ -113,6 +113,7 @@ def steps(world: World) -> list[tuple[list[str], int]]:
         (["sync", "--dry-run"], 0),
         (["sync"], 0),
         (["sync", "--verbose", "repo"], 0),
+        (["sync", "--reembed"], 0),
         (["search", "note"], 0),
         (
             ["search", "second note", "--source", "notes", "--path", "sub/*", "--type", "markdown"],

@@ -17,6 +17,18 @@ while the version is 0.x, a minor release may break a public item, and the entry
   conversion of it at a fixed commit, into `KARAZHAN_CACHE` or the platform's cache folder, each file checked
   by size and SHA-256. Nothing downloads it implicitly, and search does not use it yet. The extra does not
   install on Intel macOS or musl Linux, for which onnxruntime publishes no wheel.
+- Shade of Aran, embeddings: `karazhan sync` now embeds every passage that has no vector, after the
+  documents, when the model is pulled and the extra installed: its title, heading path and text together,
+  in resumable batches of 32. A renamed file and an unchanged passage are not embedded again; a passage
+  longer than the model reads is counted and reported. New: the configuration key `[embedding] model` and
+  `KARAZHAN_EMBEDDING_MODEL` (`auto`, the default, `none` or a model's name); `sync --reembed` and
+  `Tower.sync(reembed=True)`, for vectors made by another model or setting, which a plain sync leaves and
+  warns of; `SyncReport.embedding` with the new `EmbeddingReport`, and `embedding` in `sync --json` (null
+  when nothing embeds); `vectors`, `truncated_vectors` and `stale_vectors` in `status`; a `vectors` check in
+  `doctor`.
+- Schema 5 (`0005_vectors.sql`): a `vectors` table, one vector per passage, which goes when its passage
+  does; `karazhan migrate` upgrades a tower made by an earlier build, after a backup. `meta.fingerprint`
+  records the `embedding` model and settings once a sync has embedded.
 - The stability policy in `README.md`: what is public, and how it may change while the version is 0.x.
 - The engineering base: a locked development environment set up by `tools/setup_dev_env.py`; lint, format,
   strict type and test gates with an offline guard and a 90 % branch-coverage floor, run together by

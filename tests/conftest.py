@@ -13,6 +13,7 @@ the other half of the guard.
 """
 
 import ipaddress
+import itertools
 import os
 import socket  # noqa: TID251 - the offline guard has to patch the socket module itself
 import sys
@@ -26,6 +27,7 @@ settings.load_profile("karazhan")
 
 _LOCAL_NAMES = frozenset({"localhost", "localhost.localdomain", ""})
 _guard = pytest.MonkeyPatch()
+_caches = itertools.count()
 
 
 class NetworkBlockedError(RuntimeError):
@@ -134,6 +136,18 @@ def _no_tower_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tower is found where the test puts it, never where the caller's environment points."""
     monkeypatch.delenv("KARAZHAN_TOWER", raising=False)
     monkeypatch.delenv("KARAZHAN_JOURNAL_MODE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_pulled_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """No test finds a developer's pulled or chosen embedding model: the cache is a folder that
+    is not there, and each test has its own.
+    """
+    monkeypatch.delenv("KARAZHAN_EMBEDDING_MODEL", raising=False)
+    cache = tmp_path_factory.getbasetemp() / f"cache-{next(_caches)}"
+    monkeypatch.setenv("KARAZHAN_CACHE", str(cache))
 
 
 def pytest_configure(config: pytest.Config) -> None:

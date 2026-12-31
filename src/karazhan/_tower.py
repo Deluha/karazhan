@@ -12,10 +12,12 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from karazhan import _attumen, _chess, _curator, _moroes, _sources
+from karazhan import _aran, _attumen, _chess, _curator, _moroes, _sources
+from karazhan._aran import EmbeddingReport
 from karazhan._attumen import SearchResult
 from karazhan._chess import EvalReport
 from karazhan._curator import SourceSync
+from karazhan._embedders import EMBEDDERS
 from karazhan._errors import (
     JSON_SCHEMA_VERSION,
     ConfigError,
@@ -42,6 +44,7 @@ JOURNAL_MODES = ("auto", "wal", "delete")
 DEFAULT_JOURNAL_MODE = "auto"
 MAX_FILE_SIZE_ENV = "KARAZHAN_MAX_FILE_SIZE"
 DEFAULT_MAX_FILE_SIZE = 1024**2
+EMBEDDING_MODEL_ENV = "KARAZHAN_EMBEDDING_MODEL"
 MAX_LIMIT = 2**63 - 1  # the largest integer SQLite binds, so the largest limit a search can take
 
 GITIGNORE = """\
@@ -59,6 +62,11 @@ journal_mode = "auto"
 [sync]
 # The largest file, in bytes, that a sync reads; a larger one is skipped and reported.
 max_file_size = {DEFAULT_MAX_FILE_SIZE}
+
+[embedding]
+# What a sync embeds passages with: "auto" (the default model, once "karazhan model pull" has
+# fetched it and the embeddings extra is installed), "none", or the name of a model.
+model = "{_aran.AUTO}"
 """
 
 
@@ -170,6 +178,7 @@ class Config:
 
     journal_mode: str
     max_file_size: int = DEFAULT_MAX_FILE_SIZE
+    embedding_model: str = _aran.AUTO
 
 
 @dataclass(frozen=True)
@@ -178,6 +187,7 @@ class _FileSettings:
 
     journal_mode: str | None = None
     max_file_size: int | None = None
+    embedding_model: str | None = None
 
 
 def _table(
@@ -206,10 +216,11 @@ def _read_file(layout: Layout) -> _FileSettings:
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"{layout.config} is not valid TOML: {error}") from error
     for key in document:
-        if key not in ("store", "sync"):
+        if key not in ("store", "sync", "embedding"):
             raise ConfigError(f"unknown configuration key {key!r} in {layout.config}")
     store = _table(document, "store", ("journal_mode",), layout.config)
     sync = _table(document, "sync", ("max_file_size",), layout.config)
+    embedding = _table(document, "embedding", ("model",), layout.config)
     return _FileSettings(
         journal_mode=(
             _journal_mode(store["journal_mode"], f"journal_mode in {layout.config}")
@@ -219,6 +230,11 @@ def _read_file(layout: Layout) -> _FileSettings:
         max_file_size=(
             _max_file_size(sync["max_file_size"], f"max_file_size in {layout.config}")
             if "max_file_size" in sync
+            else None
+        ),
+        embedding_model=(
+            _embedding_model(embedding["model"], f"model in {layout.config}")
+            if "model" in embedding
             else None
         ),
     )
@@ -239,15 +255,24 @@ def _max_file_size(value: object, where: str) -> int:
     return number
 
 
+def _embedding_model(value: object, where: str) -> str:
+    choices = (_aran.AUTO, _aran.NONE, *EMBEDDERS)
+    if value not in choices:
+        raise ConfigError(f"{where} is {value!r}; use one of {', '.join(choices)}")
+    return str(value)
+
+
 def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
     """Read the configuration: the environment overrides the file, the file the defaults.
 
-    The keys have no flag, as decided at the sign-offs of Phases 3 and 4; a flag would come first.
+    The keys have no flag, as decided at the sign-offs of Phases 3, 4 and 8; a flag would come
+    first.
     """
     # Read the file first: a bad file is an error whatever the environment says.
     from_file = _read_file(layout)
     journal_mode = environ.get(JOURNAL_MODE_ENV)
     max_file_size = environ.get(MAX_FILE_SIZE_ENV)
+    embedding_model = environ.get(EMBEDDING_MODEL_ENV)
     return Config(
         journal_mode=(
             _journal_mode(journal_mode, JOURNAL_MODE_ENV)
@@ -258,6 +283,11 @@ def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
             _max_file_size(max_file_size, MAX_FILE_SIZE_ENV)
             if max_file_size
             else from_file.max_file_size or DEFAULT_MAX_FILE_SIZE
+        ),
+        embedding_model=(
+            _embedding_model(embedding_model, EMBEDDING_MODEL_ENV)
+            if embedding_model
+            else from_file.embedding_model or _aran.AUTO
         ),
     )
 
@@ -274,7 +304,12 @@ class CreateResult:
 
 @dataclass(frozen=True)
 class Status:
-    """What ``status`` reports; ``to_dict()`` is its ``--json`` document."""
+    """What ``status`` reports; ``to_dict()`` is its ``--json`` document.
+
+    ``vectors`` counts the passages that have one and ``truncated_vectors`` those of them made of
+    the start of a passage only. ``stale_vectors`` is all of them when another model or setting
+    than the configured one made them, else 0.
+    """
 
     tower: Path
     tower_schema_version: int
@@ -284,6 +319,9 @@ class Status:
     passages: int
     fingerprint: dict[str, object]
     stale_documents: int
+    vectors: int
+    truncated_vectors: int
+    stale_vectors: int
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -296,6 +334,9 @@ class Status:
             "passages": self.passages,
             "fingerprint": self.fingerprint,
             "stale_documents": self.stale_documents,
+            "vectors": self.vectors,
+            "truncated_vectors": self.truncated_vectors,
+            "stale_vectors": self.stale_vectors,
         }
 
 
@@ -434,10 +475,12 @@ class SyncReport:
 
     The totals add up the sources; ``skipped`` counts files and ``redacted`` the secrets replaced. A
     dry run reports what a sync would do. ``ok`` is False when a whole source could not be read.
+    ``embedding`` says what was embedded, None when nothing embeds and in a dry run.
     """
 
     dry_run: bool
     sources: tuple[SourceSync, ...]
+    embedding: EmbeddingReport | None = None
 
     @property
     def ok(self) -> bool:
@@ -491,6 +534,7 @@ class SyncReport:
                 "redacted": self.redacted,
                 "passages": self.passages,
             },
+            "embedding": None if self.embedding is None else self.embedding.to_dict(),
         }
 
 
@@ -624,6 +668,25 @@ def _journal_check(layout: Layout, config: Config, journal: str) -> DoctorCheck:
     return DoctorCheck("journal", "ok", journal)
 
 
+def _vectors_check(connection: _moroes.Connection, layout: Layout) -> DoctorCheck:
+    """Whether every vector is as long as the fingerprint's dimensions of float32 make it."""
+    with _moroes.snapshot(connection):  # a sync must not replace the vectors between the reads
+        vectors = _moroes.vector_counts(connection)[0]
+        if not vectors:
+            return DoctorCheck("vectors", "skip", "the tower has no vectors")
+        if _moroes.meta_problems(connection):
+            return DoctorCheck("vectors", "skip", "not checked while the meta rows are damaged")
+        recorded = _moroes.read_fingerprint(connection, layout).get("embedding")
+        dimensions = recorded.get("dimensions") if isinstance(recorded, dict) else None
+        if not isinstance(dimensions, int):
+            problem = "the fingerprint does not say how long the vectors are"
+        elif wrong := _moroes.misshapen_vectors(connection, 4 * dimensions):
+            problem = f"{wrong} of {vectors} vectors do not have {dimensions} dimensions"
+        else:
+            return DoctorCheck("vectors", "ok", f"every vector has {dimensions} dimensions")
+    return DoctorCheck("vectors", "fail", f'{problem}; run "karazhan sync --reembed"')
+
+
 def _meta_check(connection: _moroes.Connection) -> DoctorCheck:
     problems = _moroes.meta_problems(connection)
     if problems:
@@ -723,6 +786,8 @@ class Tower:
     def status(self) -> Status:
         with self._working("read") as connection:
             sources, documents, passages = _moroes.counts(connection)
+            vectors, truncated = _moroes.vector_counts(connection)
+            fingerprint = _moroes.read_fingerprint(connection, self._layout)
             database = self._layout.database
             log = database.with_name(database.name + "-wal")
             size = database.stat().st_size + (log.stat().st_size if log.exists() else 0)
@@ -733,8 +798,13 @@ class Tower:
                 sources=sources,
                 documents=documents,
                 passages=passages,
-                fingerprint=_moroes.read_fingerprint(connection, self._layout),
+                fingerprint=fingerprint,
                 stale_documents=_curator.stale_documents(connection),
+                vectors=vectors,
+                truncated_vectors=truncated,
+                stale_vectors=_aran.stale_vectors(
+                    fingerprint, vectors, self._config.embedding_model
+                ),
             )
 
     def doctor(self) -> DoctorReport:
@@ -774,6 +844,9 @@ class Tower:
                 _index_check(index)
                 if _moroes.only_index_problems(problems)
                 else DoctorCheck("index", "skip", "not checked after a failed integrity check"),
+                _vectors_check(connection, self._layout)
+                if not problems
+                else DoctorCheck("vectors", "skip", "not checked after a failed integrity check"),
                 _meta_check(connection)
                 if not problems
                 else DoctorCheck("meta", "skip", "not checked after a failed integrity check"),
@@ -1061,7 +1134,13 @@ class Tower:
                 questions=_chess.score(retriever, questions),
             )
 
-    def sync(self, names: Sequence[str] | None = None, *, dry_run: bool = False) -> SyncReport:
+    def sync(
+        self,
+        names: Sequence[str] | None = None,
+        *,
+        dry_run: bool = False,
+        reembed: bool = False,
+    ) -> SyncReport:
         """Bring the index up to date with the sources: all of them, or the ones ``names`` give.
 
         Each document is written in a transaction of its own, so an interrupted sync leaves a
@@ -1070,16 +1149,38 @@ class Tower:
         are synced, and the report's ``ok`` is False. An unknown name raises ``SourceNotFoundError``
         before anything is written. With ``dry_run`` the report says what would happen and the
         tower is not written to: no lock is taken.
+
+        Then every passage that has no vector is embedded, of all sources whatever ``names`` say,
+        by the configured model (``[embedding] model``, ``KARAZHAN_EMBEDDING_MODEL``); with
+        ``auto`` and no model pulled, or with ``none``, nothing is and vectors there are stay.
+        Vectors that another model or setting made are left, with a warning; ``reembed`` deletes
+        every vector and embeds all passages again. A named model that cannot run here, or
+        ``reembed`` with nothing to embed with, is a ``KarazhanError`` before anything is written;
+        a failure while embedding keeps what was written until then, and the next sync resumes.
+        ``reembed`` with ``dry_run`` is a ``ValueError``.
         """
+        if reembed and dry_run:
+            raise ValueError("sync takes reembed or dry_run, not both")
         limit = self._config.max_file_size
+        embedding = None
         with self._working("sync") as connection:
             if dry_run:
                 found = _curator.sync(
                     connection, self._layout, names, dry_run=True, max_file_size=limit
                 )
             else:
+                # Before anything is written, so that a wrong setup costs nothing.
+                embedder = _aran.embedder_for(self._config.embedding_model, required=reembed)
                 with _moroes.write_session(self._layout, connection, self._config.journal_mode):
                     found = _curator.sync(
                         connection, self._layout, names, dry_run=False, max_file_size=limit
                     )
-            return SyncReport(dry_run, tuple(found))
+                    if embedder is not None:
+                        embedding = _aran.embed(
+                            connection,
+                            self._layout,
+                            embedder,
+                            _curator.progress,
+                            reembed=reembed,
+                        )
+            return SyncReport(dry_run, tuple(found), embedding)

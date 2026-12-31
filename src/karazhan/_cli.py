@@ -154,6 +154,15 @@ def _sources_text(sources: list[SourceInfo]) -> str:
     )
 
 
+def _vectors_text(status: Status) -> str:
+    text = str(status.vectors)
+    if status.truncated_vectors:
+        text += f", {status.truncated_vectors} of the start of a passage only"
+    if status.stale_vectors:
+        text += f', {status.stale_vectors} stale: run "karazhan sync --reembed"'
+    return text
+
+
 def _status_text(status: Status) -> str:
     built = ", ".join(
         f"{part} {json.dumps(value) if value else '-'}"
@@ -167,6 +176,7 @@ def _status_text(status: Status) -> str:
             ("sources", str(status.sources)),
             ("documents", str(status.documents)),
             ("passages", str(status.passages)),
+            ("vectors", _vectors_text(status)),
             ("built with", built),
             ("stale", str(status.stale_documents) if status.stale_documents else "nothing"),
         ]
@@ -441,6 +451,12 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
         "revision",
     )
     text = _table(header, rows, right=frozenset(range(1, 9)))
+    if report.embedding is not None:
+        embedded = report.embedding
+        text += (
+            f"\nembedded {_count(embedded.embedded, 'passage')} with {embedded.model}"
+            f" ({_count(embedded.vectors, 'vector')})"
+        )
     if verbose:
         text += "\n\n" + "\n".join(
             f"{s.name}: {s.ignored} ignored, {s.unsupported} unsupported,"
@@ -474,15 +490,28 @@ def _echo_redactions(source_report: SourceSync) -> None:
     help="Also count the ignored files, unsupported types, symbolic links, fallback encodings and"
     " oversized passages of each source, and list the files with secrets redacted.",
 )
+@click.option(
+    "--reembed",
+    is_flag=True,
+    help="Delete every vector and embed all passages again, as after a change of model.",
+)
 def sync(
-    tower_path: Path | None, as_json: bool, names: tuple[str, ...], dry_run: bool, verbose: bool
+    tower_path: Path | None,
+    as_json: bool,
+    names: tuple[str, ...],
+    dry_run: bool,
+    verbose: bool,
+    reembed: bool,
 ) -> None:
     """Bring the index up to date with the sources: all of them, or the NAMEs given.
 
+    Then embed the passages that have no vector, when an embedding model is there to do it.
     Exits 1 if a whole source could not be read, after syncing the others.
     """
+    if reembed and dry_run:
+        raise click.UsageError("--reembed and --dry-run cannot be used together")
     with _progress_line(not as_json), Tower.open(tower_path) as tower:
-        report = tower.sync(names or None, dry_run=dry_run)
+        report = tower.sync(names or None, dry_run=dry_run, reembed=reembed)
     _show(report.to_dict(), as_json, _sync_text(report, verbose))
     if not as_json:
         for source_report in report.sources:

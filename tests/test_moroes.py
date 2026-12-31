@@ -19,6 +19,7 @@ from typing import cast
 import pytest
 
 from karazhan import __version__, _moroes
+from karazhan._embedders import HashingEmbedder
 from karazhan._errors import (
     ForeignFileError,
     KarazhanError,
@@ -74,6 +75,7 @@ MIGRATION_HASHES = {
         "6229ccbf92414c2a619640ffebb108c585d51883c3fd897b2c8ea1df190f4755"
     ),
     "0004_search_index.sql": "2d141658821ae3a0249b70016afc6662efac5c522fa3daf0f73a5a319324e5f9",
+    "0005_vectors.sql": "24bf3c975df9052e0422c071733f00861603f48c11c921615c9e57dd15b3a693",
 }
 
 
@@ -153,7 +155,7 @@ def test_a_new_tower_has_the_current_schema_and_our_application_id(tmp_path: Pat
         assert _moroes.schema_version(connection) == _moroes.current_version()
         assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
         strict = connection.execute("SELECT name, strict FROM pragma_table_list").fetchall()
-    ours = {"sources", "documents", "passages", "meta"}
+    ours = {"sources", "documents", "passages", "meta", "vectors"}
     # The search index is a virtual table, and FTS5 keeps its shadow tables beside it.
     index = {"passages_fts"} | {f"passages_fts_{part}" for part in SEARCH_INDEX_PARTS}
     assert tables(layout) == ours | index
@@ -564,6 +566,32 @@ def test_the_fixture_tower_of_the_search_index_holds_a_row_in_every_table() -> N
         assert raw.execute("SELECT rowid, title, path FROM passages_fts").fetchall() == [
             (1, "A", "a.md")
         ]
+
+
+def test_migrating_a_tower_built_before_the_vectors_gives_it_none(tmp_path: Path) -> None:
+    layout = create_layout(tmp_path, {})
+    shutil.copyfile(FIXTURES / "schema-0004.db", layout.database)
+
+    with closing(open_tower(layout)) as connection:
+        result = migrate_tower(connection, layout)
+
+        assert (result.from_version, result.to_version) == (4, SCHEMA)
+        assert _moroes.vector_counts(connection) == (0, 0)
+        assert _moroes.unembedded_count(connection) == 1
+
+
+def test_the_fixture_tower_of_the_vectors_holds_a_row_in_every_table() -> None:
+    with closing(sqlite3.connect(FIXTURES / "schema-0005.db")) as raw:
+        assert raw.execute("PRAGMA user_version").fetchone() == (5,)
+        counts = raw.execute(
+            "SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM documents),"
+            " (SELECT count(*) FROM passages), (SELECT count(*) FROM meta),"
+            " (SELECT count(*) FROM passages_fts), (SELECT count(*) FROM vectors)"
+        ).fetchone()
+        assert all(count >= 1 for count in counts), counts
+        [(passage, truncated, vector)] = raw.execute("SELECT * FROM vectors").fetchall()
+        assert (passage, truncated) == (1, 0)
+        assert vector == HashingEmbedder().embed_documents(["A\nhello tower"]).vectors[0]
 
 
 def test_a_document_is_stale_when_its_parser_chunker_or_redaction_is_not_the_current_one(

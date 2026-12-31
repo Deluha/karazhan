@@ -38,6 +38,11 @@ sits on is for you to decide with file permissions and disk encryption. On Windo
 permissions of the folder that holds them and Karazhan claims no guard there. Do not commit a tower; the
 `.gitignore` it carries, which holds `*`, is only a guard against an accident.
 
+Once a `sync` has embedded them, the tower also holds a vector of each passage, made from its text, title
+and headings. Treat a vector as a copy of that text, not as something anonymous: an embedding can leak what
+it was made from (words and topics can be inferred from it, and a guessed text can be confirmed). The
+vectors are made on your machine, from the redacted text. A `karazhan export` and the backups carry them.
+
 Some files are never indexed whatever an ignore file says (`.env`, `*.pem`, `*.key`, `id_rsa` and others;
 the list is in `README.md`). That is a convenience, not a guarantee: a secret in any other file is read.
 
@@ -95,7 +100,9 @@ the rows in one transaction, overwrites the deleted pages (`secure_delete`), emp
 (a `TRUNCATE` checkpoint) and rebuilds the file (`VACUUM`), so neither the tower file nor its log keeps the
 text. In the same transaction as the delete it merges the full-text index (FTS5 `optimize`), which
 otherwise keeps the terms of a removed passage in its segments; the index's own `secure-delete` option
-needs SQLite 3.42 and is not used. If that transaction is refused, nothing is purged and `purge` says so.
+needs SQLite 3.42 and is not used. A passage's vector is deleted in the same transaction as the passage, and
+its pages are overwritten and rebuilt like the others. If that transaction is refused, nothing is purged and
+`purge` says so.
 When another process is reading the tower and prevents the rest, `purge` fails with a message rather than
 claim a scrub it did not do. Pages that a build without `secure_delete` (before this release) freed are
 scrubbed only by a `purge` that removes something, which rebuilds the file (`VACUUM`); one that matches

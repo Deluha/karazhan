@@ -468,13 +468,18 @@ def _written_by() -> str:
     return f"karazhan {karazhan.__version__}"
 
 
+def _upsert_meta(connection: sqlite3.Connection, rows: dict[str, str]) -> None:
+    """Write ``meta`` rows; the caller holds a transaction."""
+    connection.executemany(
+        "INSERT INTO meta (key, value) VALUES (?, ?)"
+        " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        rows.items(),
+    )
+
+
 def _set_meta(connection: sqlite3.Connection, rows: dict[str, str]) -> None:
     with _transaction(connection):
-        connection.executemany(
-            "INSERT INTO meta (key, value) VALUES (?, ?)"
-            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            rows.items(),
-        )
+        _upsert_meta(connection, rows)
 
 
 def _checkpoint(connection: sqlite3.Connection) -> bool:
@@ -905,6 +910,7 @@ class StoredDocument:
 
     id: int
     path: str
+    title: str
     content_hash: str
     size: int
     modified_ns: int
@@ -947,7 +953,8 @@ class DocumentRecord:
 def stored_documents(connection: sqlite3.Connection, source_id: int) -> dict[str, StoredDocument]:
     """The documents of a source, by path."""
     rows = connection.execute(
-        "SELECT d.id, d.path, d.content_hash, d.size, d.modified_ns, d.parser, d.parser_version,"
+        "SELECT d.id, d.path, d.title, d.content_hash, d.size, d.modified_ns, d.parser,"
+        " d.parser_version,"
         " d.chunker_version, d.synced_at, d.encoding, d.redaction_version,"
         " (SELECT count(*) FROM passages p WHERE p.document_id = d.id)"
         " FROM documents d WHERE d.source_id = ?",
@@ -966,7 +973,7 @@ def stored_passages(connection: sqlite3.Connection, document_id: int) -> list[St
     return [StoredPassage(*row) for row in rows]
 
 
-def _storable(text: str) -> str:
+def storable(text: str) -> str:
     """``text`` as UTF-8 holds it: a lone surrogate (an escape in a docstring) becomes ``?``."""
     return text if text.isascii() else text.encode("utf-8", "replace").decode("utf-8")
 
@@ -976,10 +983,10 @@ def _passage_row(document_id: int, passage: Passage) -> tuple[object, ...]:
     return (
         document_id,
         passage.ordinal,
-        _storable(heading_path),
+        storable(heading_path),
         passage.start_line,
         passage.end_line,
-        _storable(passage.text),
+        storable(passage.text),
         passage.content_hash,
     )
 
@@ -1017,7 +1024,7 @@ def add_document(
                 record.parser_version,
                 record.chunker_version,
                 _utc_now(ISO_TIME),
-                _storable(record.title),
+                storable(record.title),
                 record.encoding,
                 record.redaction_version,
             ),
@@ -1032,11 +1039,14 @@ def rewrite_document(
     moved: Sequence[tuple[int, Passage]],
     inserted: Sequence[Passage],
     dropped: Sequence[int],
+    retitled: Sequence[int],
 ) -> None:
     """Replace what a document holds, in one transaction that keeps the rows of unchanged passages.
 
     ``moved`` pairs a kept passage's row with its passage, whose ordinal or lines changed;
     ``inserted`` are the new passages and ``dropped`` the rows of the passages that are gone.
+    ``retitled`` are kept rows whose vector the new title makes wrong: their vectors are dropped.
+    A dropped passage takes its vector with it, by cascade.
     """
     with _transaction(connection):
         connection.execute(
@@ -1052,13 +1062,16 @@ def rewrite_document(
                 record.parser_version,
                 record.chunker_version,
                 _utc_now(ISO_TIME),
-                _storable(record.title),
+                storable(record.title),
                 record.encoding,
                 record.redaction_version,
                 document_id,
             ),
         )
         connection.executemany("DELETE FROM passages WHERE id = ?", [(row,) for row in dropped])
+        connection.executemany(
+            "DELETE FROM vectors WHERE passage_id = ?", [(row,) for row in retitled]
+        )
         # Park the rows that move below zero first: renumbering must never meet another row's
         # ordinal, as (document_id, ordinal) is unique.
         connection.executemany(
@@ -1106,6 +1119,87 @@ def finish_source(
 def write_fingerprint(connection: sqlite3.Connection, fingerprint: dict[str, object]) -> None:
     """Record what the tower is built with, in ``meta.fingerprint``."""
     _set_meta(connection, {"fingerprint": json.dumps(fingerprint)})
+
+
+@dataclass(frozen=True)
+class PendingPassage:
+    """A passage that has no vector yet, with what the text to embed is made of.
+
+    ``heading_path`` is the JSON text the passage is stored with.
+    """
+
+    id: int
+    title: str
+    path: str
+    heading_path: str
+    text: str
+
+
+def unembedded_count(connection: sqlite3.Connection) -> int:
+    """How many passages have no vector."""
+    row = connection.execute(
+        "SELECT count(*) FROM passages p"
+        " WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.passage_id = p.id)"
+    ).fetchone()
+    return int(row[0])
+
+
+def unembedded_passages(
+    connection: sqlite3.Connection, after: int, limit: int
+) -> list[PendingPassage]:
+    """The first ``limit`` passages past the id ``after`` that have no vector, in id order.
+
+    ``CROSS JOIN`` keeps ``passages`` the outer table, so the rows are read in id order and the
+    read stops at the limit. The rows are all fetched, so no read stays open after it.
+    """
+    rows = connection.execute(
+        "SELECT p.id, d.title, d.path, p.heading_path, p.text FROM passages p"
+        " CROSS JOIN documents d ON d.id = p.document_id"
+        " WHERE p.id > ? AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.passage_id = p.id)"
+        " ORDER BY p.id LIMIT ?",
+        (after, limit),
+    )
+    return [PendingPassage(*row) for row in rows.fetchall()]
+
+
+def add_vectors(
+    connection: sqlite3.Connection,
+    rows: Sequence[tuple[int, bool, bytes]],
+    fingerprint: dict[str, object] | None,
+) -> None:
+    """Store a batch of vectors, each a passage's id, whether its text was cut and its bytes, in
+    one transaction; with ``fingerprint``, the transaction records it too.
+    """
+    with _transaction(connection):
+        connection.executemany(
+            "INSERT INTO vectors (passage_id, truncated, vector) VALUES (?, ?, ?)",
+            [(passage, int(truncated), vector) for passage, truncated, vector in rows],
+        )
+        if fingerprint is not None:
+            _upsert_meta(connection, {"fingerprint": json.dumps(fingerprint)})
+
+
+def drop_vectors(connection: sqlite3.Connection, fingerprint: dict[str, object]) -> None:
+    """Delete every vector and record ``fingerprint``, in one transaction."""
+    with _transaction(connection):
+        connection.execute("DELETE FROM vectors")
+        _upsert_meta(connection, {"fingerprint": json.dumps(fingerprint)})
+
+
+def vector_counts(connection: sqlite3.Connection) -> tuple[int, int]:
+    """How many vectors the tower holds, and how many of them are of a text that was cut."""
+    vectors, truncated = connection.execute(
+        "SELECT count(*), coalesce(sum(truncated), 0) FROM vectors"
+    ).fetchone()
+    return int(vectors), int(truncated)
+
+
+def misshapen_vectors(connection: sqlite3.Connection, size: int) -> int:
+    """How many vectors are not ``size`` bytes long."""
+    row = connection.execute(
+        "SELECT count(*) FROM vectors WHERE length(vector) != ?", (size,)
+    ).fetchone()
+    return int(row[0])
 
 
 def stale_documents(

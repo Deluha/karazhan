@@ -165,6 +165,7 @@ def test_status_of_an_empty_tower(tower: Layout) -> None:
         "sources     0\n"
         "documents   0\n"
         "passages    0\n"
+        "vectors     0\n"
         "built with  parsers -, chunker -, tokenizer -, redaction -, embedding -\n"
         "stale       nothing\n"
     )
@@ -256,6 +257,7 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
         "integrity",
         "orphans",
         "index",
+        "vectors",
         "meta",
         "journal",
         "permissions",
@@ -268,8 +270,9 @@ def test_doctor_of_a_sound_tower(tower: Layout, monkeypatch: pytest.MonkeyPatch)
     assert lines[2] == "ok    integrity     integrity_check: ok"
     assert lines[3] == "ok    orphans       foreign_key_check: none"
     assert lines[4] == "ok    index         every passage is in the search index"
-    assert lines[5] == "ok    meta          created_at, created_by, last_written_by and fingerprint"
-    assert lines[6] == "ok    journal       delete"
+    assert lines[5] == "skip  vectors       the tower has no vectors"
+    assert lines[6] == "ok    meta          created_at, created_by, last_written_by and fingerprint"
+    assert lines[7] == "ok    journal       delete"
     assert "SQLite compile options" not in result.stdout
 
 
