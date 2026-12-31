@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -246,6 +247,16 @@ def test_a_cache_that_cannot_be_written_is_a_karazhan_error(cache: Path) -> None
 
     with pytest.raises(KarazhanError, match="cannot write"):
         pull_benchmark("scifact")
+
+
+@pytest.mark.parametrize("name", list(BENCHMARKS))
+def test_every_benchmark_is_pinned_and_fetched_over_https(name: str) -> None:
+    benchmark = BENCHMARKS[name]
+
+    assert re.fullmatch(r"[0-9a-f]{64}", benchmark.sha256)
+    assert benchmark.size > 0
+    assert benchmark.url.startswith("https://")
+    assert benchmark.homepage.startswith("https://")
 
 
 def test_an_unknown_benchmark_lists_the_known_ones() -> None:

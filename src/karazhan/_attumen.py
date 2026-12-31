@@ -9,16 +9,23 @@ from karazhan import _moroes
 from karazhan._errors import KarazhanError
 from karazhan._parsers import PARSERS
 
-# Provisional until Phase 7 sweeps it (ROADMAP.md, Phase 6). Migration 0004 spells the same text,
-# and a test pins the two together: a change of it ships as a migration that rebuilds the index.
+# Phase 7's sweep confirmed it (ROADMAP.md, Phase 7). Migration 0004 spells the same text, and a
+# test pins the two together: a change of it ships as a migration that rebuilds the index.
 TOKENIZER = "porter unicode61 remove_diacritics 2"
 # BM25's weight of each column of the index, in its order: text, heading path, title, path.
-# Provisional, like the tokenizer.
+# Phase 7's sweep confirmed them (ROADMAP.md, Phase 7).
 COLUMN_WEIGHTS = (1.0, 2.0, 2.0, 1.0)
 # A query uses at most this many words in all, however they are grouped: a phrase of 2,000 words
 # would otherwise be one term and cost as much as 2,000. Every term holds a word, so this bounds the
 # number of terms too, and no cap of its own is needed.
 MAX_WORDS = 32
+# The English words the any-term step leaves out: they say little about what is asked, and passages
+# that only share them are noise (measured, ROADMAP.md, Phase 7). The every-term step keeps them.
+STOP_WORDS: frozenset[str] = frozenset(
+    "a an and are as at be but by can could did do does for from had has have how i if in into is"  # noqa: SIM905 - words read best as text
+    " it its me my no not of on or our should so than that the their them then there these they"
+    " this those to too was we were what when where which who why will with would you your".split()
+)
 
 # SQLite cannot bind a lone surrogate, and a NUL ends what some of its functions read: both are
 # read as a space.
@@ -26,6 +33,8 @@ _UNREADABLE = re.compile("[\x00\ud800-\udfff]")
 # A pair of quotes holds a phrase; a word is what is left between spaces and quotes. A quote with
 # no partner matches neither, so it is skipped. A quote never ends up inside a term.
 _PIECES = re.compile(r'"([^"]*)"|([^\s"]+)')
+# From the first letter or digit to the last; what is around them does not hide a stop word.
+_TRIMMED = re.compile(r"[^\W_](?:.*[^\W_])?", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -145,6 +154,14 @@ def build_terms(query: str) -> list[str]:
     return list(terms.values())
 
 
+def _is_stop_word(term: str) -> bool:
+    """Whether a term of ``build_terms`` is one stop word: a prefix or a longer phrase is not."""
+    if term.endswith("*"):
+        return False
+    word = _TRIMMED.search(term.casefold())
+    return word is not None and word.group() in STOP_WORDS
+
+
 def _matches(
     connection: _moroes.Connection, query: str, limit: int, filters: _moroes.Filters
 ) -> list[_moroes.Hit]:
@@ -157,9 +174,10 @@ def _matches(
         found = _moroes.search(connection, " AND ".join(terms), limit, COLUMN_WEIGHTS, filters)
         if len(found) >= limit or len(terms) < 2:
             return found
+        telling = [t for t in terms if not _is_stop_word(t)] or terms
         total = _moroes.passage_count(connection)
-        rare = [t for t in terms if 2 * _moroes.term_passages(connection, t) <= total]
-        any_term = " OR ".join(rare or terms)
+        rare = [t for t in telling if 2 * _moroes.term_passages(connection, t) <= total]
+        any_term = " OR ".join(rare or telling)
         # ``limit`` is enough: at most the passages already found leave the list.
         more = _moroes.search(connection, any_term, limit, COLUMN_WEIGHTS, filters)
     taken = {hit.id for hit in found}
@@ -178,10 +196,11 @@ def search(
     """The best ``limit`` passages for a question, best first; none when it holds no term.
 
     Passages with every term come first. When there are fewer than ``limit`` and the question has
-    two terms or more, passages with any term fill the rest. For that, a term found in more than
-    half of all the passages of the tower is left out, since BM25 gives it no weight and it makes
-    the search slow, unless every term is that common. The count is of all passages, not of the
-    ones a filter keeps.
+    two terms or more, passages with any term fill the rest. For that, the English ``STOP_WORDS``
+    are left out, unless the question holds nothing else (a phrase of several words or a prefix is
+    not one). Of what is left, a term found in more than half of all the passages of the tower is
+    left out too, since BM25 gives it no weight and it makes the search slow, unless every one is
+    that common. The count is of all passages, not of the ones a filter keeps.
 
     The filters narrow the passages before the limit applies: a passage must be in one of the
     ``sources`` (names), match one of the ``paths`` (``fnmatch`` globs, case-sensitive, on the

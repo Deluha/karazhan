@@ -982,9 +982,11 @@ class Tower:
         """The passages that best answer ``query``, best first, at most ``limit`` (at least 1).
 
         Passages that hold every word come first; when there are fewer than ``limit`` and the
-        query has two words or more, passages that hold some of them fill the rest, leaving out a
-        word found in more than half of all the passages unless every word is. Text between a pair
-        of ``"`` is a phrase, and a word that ends in ``*`` is a prefix; nothing else in the query
+        query has two words or more, passages that hold some of them fill the rest. That second
+        step leaves out English stop words (``the``, ``how``), unless the query holds nothing
+        else, and then a word found in more than half of all the passages, unless every word left
+        is. Text between a pair of ``"`` is a phrase, and a word that ends in ``*`` is a prefix;
+        neither a phrase of several words nor a prefix is a stop word. Nothing else in the query
         is syntax, and a query with no letter or digit finds nothing. Each filter is a string or a
         sequence of them: ``sources`` are source names, ``paths`` are globs (``fnmatch``,
         case-sensitive) on the document's path in its source, ``types`` are parser names such as

@@ -727,6 +727,22 @@ Decided under the delegation (2026-12-31):
   `pull_benchmark`, `compare` and their result classes. Downloads go to the user's cache folder,
   `KARAZHAN_CACHE` when set.
 - No new dependency.
+- The lexical sweep (2026-12-31), nDCG at 10 as before → after and the interval of the difference:
+
+  | Change | Bundled | SciFact | NFCorpus | Decision |
+  |---|---|---|---|---|
+  | English stop words left out of the any-term step | 0.619 → 0.635 [+0.002, +0.031] | 0.686 → 0.687 [−0.003, +0.005] | 0.306 → 0.313 [+0.003, +0.011] | adopted |
+  | No stemmer (`unicode61`) | 0.597 [−0.040, −0.006] | 0.666 [−0.038, −0.002] | 0.286 [−0.030, −0.010] | worse |
+  | A term in over 20 % of the passages left out | 0.611 [−0.017, −0.000] | 0.684 [−0.010, +0.005] | 0.303 [−0.007, −0.000] | worse |
+  | Any term only, no all-terms step | 0.618 [−0.003, +0.000] | 0.688 [+0.000, +0.006] | 0.306 [−0.002, +0.001] | no difference |
+  | A column of split identifier parts | 0.619 [−0.002, +0.002] | 0.689 [−0.000, +0.008] | 0.306 [−0.001, +0.000] | no difference |
+  | `_` kept inside a token | 0.621 [−0.005, +0.010] | 0.686 [0, 0] | 0.306 [0, 0] | no difference |
+  | Every column weighted 1 | 0.622 [−0.001, +0.008] | 0.686 [−0.003, +0.005] | 0.311 [+0.001, +0.008] | no difference on the bundled set |
+
+  The tokenizer and the column weights (1, 2, 2, 1) of Phase 6 are therefore confirmed, with no migration. A
+  trigram tokenizer (bundled set only) scored 0.569. The two prefix limitations of Phase 6 stand: the golden set holds no prefix query.
+- The passages of short front matter (Phase 6.1's known limitation) are left to Phase 8, which confirms the chunk
+  sizes against the embedding model.
 
 ### Phase 8 — Shade of Aran: embeddings and vector search
 

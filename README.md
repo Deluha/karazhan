@@ -193,7 +193,7 @@ document, or counted as unsupported, as below.
   rebuilds the file.
 - **The search index.** Every passage is also in a full-text index (FTS5) of its text, heading path,
   document title and file path, tokenized with `porter unicode61 remove_diacritics 2` (stemming, case and
-  diacritics ignored; provisional, until the evaluation of Phase 7). It holds the redacted text, is kept in
+  diacritics ignored). It holds the redacted text, is kept in
   step with the passages by the same transaction that writes them, and is recorded in the fingerprint
   (`tokenizer`); a tower built before it is indexed by `karazhan migrate`. `karazhan search` reads it.
   `karazhan doctor` reads the whole index, compares it with the passages and searches for a few of them
@@ -321,9 +321,13 @@ it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only wor
 - **All the words, then any of them.** Passages that hold every word come first. When that finds fewer
   than the limit and the query has two words or more, passages that hold some of the words fill the
   rest, after the first ones. A question does not have to find all its words in one passage.
-- **The common-word rule.** For that second step, a word found in more than half of all the passages
+- **Stop words.** For that second step, English stop words (`the`, `of`, `how`, `what`, `is` and the
+  like; the list is `STOP_WORDS` in `_attumen.py`) are left out, so that a passage is not found for sharing
+  only those, unless the query holds nothing else. A stop word inside a phrase of several words, and a prefix
+  (`the*`), are kept. The list is English only.
+- **The common-word rule.** Also for that second step, a word found in more than half of all the passages
   of the tower is left out, since it tells passages apart too little to rank by and makes the search slow,
-  unless every word of the query is that common. The first step still needs every word.
+  unless every word left is that common. The first step still needs every word, stop words included.
 - **Phrases and prefixes only when typed.** Words between a pair of `"` are a phrase, found in that order
   and next to each other: `"reset a password"`. A word ending in `*` is a prefix: `auth*` finds `auth`,
   `authentication` and `authorize`. The index keeps English word stems, and a prefix is matched against

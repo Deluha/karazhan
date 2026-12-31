@@ -140,21 +140,21 @@ BENCHMARKS: dict[str, Benchmark] = {
         Benchmark(
             name="scifact",
             version="1",
-            license="CC BY-NC 4.0",
+            license="claims CC BY 4.0, abstracts ODC-By 1.0",
             homepage="https://github.com/allenai/scifact",
             url=f"{BEIR_URL}/scifact.zip",
-            sha256="",  # TODO: pin from a download
-            size=0,  # TODO: pin from a download
+            sha256="536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165",
+            size=2_816_079,
             convert=_convert_beir,
         ),
         Benchmark(
             name="nfcorpus",
             version="1",
-            license="free for academic research; see the homepage for any other use",
+            license="see its home page for the terms",
             homepage="https://www.cl.uni-heidelberg.de/statnlpgroup/nfcorpus/",
             url=f"{BEIR_URL}/nfcorpus.zip",
-            sha256="",  # TODO: pin from a download
-            size=0,  # TODO: pin from a download
+            sha256="efe5be03f8c5b86a5870102d0599d227c8c6e2484328e68c6522560385671b0b",
+            size=2_448_432,
             convert=_convert_beir,
         ),
     )

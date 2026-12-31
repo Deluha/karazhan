@@ -850,6 +850,82 @@ def test_every_term_that_is_common_is_kept(tower: Tower, tmp_path: Path) -> None
     assert sorted(hits[4:]) == ["a.md", "c.md"]
 
 
+# "the" is in two of seven passages, so only the stop word rule can leave it out of the second step.
+OTTERS = {"both": "the otter", "swim": "otter otter otter", "cat": "the cat"} | {
+    f"x{i}": "unrelated" for i in range(4)
+}
+
+
+@pytest.mark.parametrize("query", ["the otter", "THE otter", '"the" otter', "(the), otter"])
+def test_a_stop_word_counts_for_every_term_and_not_for_any_term(
+    tower: Tower, tmp_path: Path, query: str
+) -> None:
+    library(tower, tmp_path, OTTERS)
+
+    # every term first, although "swim" says "otter" more often; "cat" shares only the stop word
+    assert named(ask(tower, query)) == ["both.md", "swim.md"]
+
+
+@pytest.mark.parametrize("query", ["the* otter", '"the cat" otter'])
+def test_a_prefix_or_a_phrase_of_several_words_is_no_stop_word(
+    tower: Tower, tmp_path: Path, query: str
+) -> None:
+    library(tower, tmp_path, OTTERS)
+
+    assert "cat.md" in named(ask(tower, query))
+
+
+def test_a_question_of_stop_words_alone_keeps_them(tower: Tower, tmp_path: Path) -> None:
+    library(tower, tmp_path, {"a": "the cat", "b": "of mice"} | {f"x{i}": "x" for i in range(4)})
+
+    assert sorted(named(ask(tower, "the of"))) == ["a.md", "b.md"]
+
+
+def test_a_stop_word_does_not_come_back_when_every_other_term_is_common(
+    tower: Tower, tmp_path: Path
+) -> None:
+    library(
+        tower,
+        tmp_path,
+        {f"c{i}": "common" for i in range(4)} | {"cat": "the cat", "x": "unrelated"},
+    )
+
+    assert sorted(named(ask(tower, "the common"))) == ["c0.md", "c1.md", "c2.md", "c3.md"]
+
+
+def test_a_stop_word_that_is_left_out_is_not_counted(
+    tower: Tower, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tower, tmp_path, OTTERS)
+    real, counted = _moroes.term_passages, list[str]()
+
+    def count(connection: _moroes.Connection, term: str) -> int:
+        counted.append(term)
+        return real(connection, term)
+
+    monkeypatch.setattr(_moroes, "term_passages", count)
+
+    ask(tower, "how is the otter")
+
+    assert counted == ['"otter"']
+
+
+def test_the_one_term_left_fills_the_rest_without_repeating_a_passage(
+    tower: Tower, tmp_path: Path
+) -> None:
+    library(
+        tower,
+        tmp_path,
+        {"both": "the otter " + "filler " * 100}
+        | {f"often{i}": "otter " * (12 + i) for i in range(3)}
+        | {f"x{i}": "unrelated" for i in range(6)},
+    )
+    everything = ["both.md", "often2.md", "often1.md", "often0.md"]
+
+    for limit in (1, 2, 3, 4, 10):
+        assert named(ask(tower, "the otter", limit)) == everything[:limit]
+
+
 # Inputs that shaped the query builder: quotes, stars, the words of FTS5's syntax, NUL, lone
 # surrogates, and text that is not a word at all. Hypothesis mixes them with all of Unicode.
 SPECIAL = st.sampled_from(
