@@ -846,6 +846,34 @@ command that shapes and budgets by default, with no separate `ask`, since nothin
 Nightbane exists and two near-identical tools make an agent choose badly). A fusion constant or weight
 changes only with held-out evidence.
 
+Decided under the delegation (2026-12-31), from a sweep over the shipped passages and vectors of the three sets:
+
+- Fusion: reciprocal rank fusion with the constant 60 and equal weights, as confirmed. A constant of 5 gained under
+  0.01 nDCG at 10 on the bundled set and SciFact and nothing on NFCorpus; weights of 1.5 or 2 for either side were no better
+  on the bundled set and worse on NFCorpus.
+- Candidate depth: 20 passages a side, or twice the limit when that is more. Against 50, 20 is better on the bundled set
+  (nDCG at 10 0.679 → 0.699 [+0.011, +0.029]) and no different on the held-out sets: deep lexical candidates share only some
+  words with the question and push down what vector search alone finds.
+- Modes: `auto`, `hybrid`, `lexical` and `vector`, for `search` and `eval`, `auto` by default. `auto` is hybrid when the
+  tower's vectors can be used, else lexical: silently when the tower has no vectors or the model is `none`, with one
+  warning that names the remedy when it has vectors that cannot be used. The other modes run as named or fail.
+- Result shaping, in every mode: a passage whose three-word sequences are 90 % those of a better one (Jaccard) is
+  collapsed into it and cited in `duplicates`; neighbouring passages of a document are merged, three at most, under the
+  headings they share; a document fills at most three results, unless the others do not fill the list.
+- What merging changes, nDCG at 10 and recall at 10 of hybrid search without → with it: bundled 0.688 → 0.740 and
+  0.786 → 0.818, SciFact 0.739 → 0.743 and 0.882 → 0.887, NFCorpus 0.357 → 0.371 and 0.175 → 0.180. Part of the gain in nDCG
+  is that a merged passage finds several answers at one rank; the gain in recall is not. A cap of two results a document costs
+  recall on the bundled set [−0.032, −0.006], five is no different from three.
+- Budget: 3,000 words of passage text (`--budget`, `budget=`), about 4,000 to 5,000 tokens. Ten results rarely reach it (9 of
+  about 3,000 in the bundled set were left out). A passage that does not fit is left out whole and its citation reported, never cut;
+  the best one always stays.
+- `Tower.search` returns `SearchResults`: a sequence of `SearchResult` with the mode that ran, `to_dict()` (`--json`) and
+  `to_markdown()` (`--markdown`), whose passages are fenced and introduced as quoted text, not instructions.
+- Reranker: the `Reranker` protocol and the `RERANKERS` registry, chosen by `[search] reranker` (`none` by default;
+  `KARAZHAN_RERANKER`, no flag). The one entry is `overlap`, a stand-in for the tests, as `hashing` is for embedders.
+- To ship as the default, hybrid search must beat lexical search significantly in nDCG at 10 and recall at 10 on all
+  three sets, be significantly worse than vector search on none, and not lose the exact identifiers.
+
 ### Phase 10 — Netherspite: the MCP server
 
 | Commit | Content |
