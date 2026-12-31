@@ -1021,7 +1021,9 @@ class Tower:
         The file is JSON Lines (see ``README.md``); its name and checksum go into the report. An
         answer that names a document the tower does not have is a ``KarazhanError``, as a mistyped
         path must not read as a bad score. It reads the tower as of one moment, so a sync that
-        runs meanwhile does not show in the report, and writes nothing.
+        runs meanwhile does not show in the report, and writes nothing. In a rollback journal
+        (``journal_mode = "delete"``) it holds off writers until it ends, so a sync meanwhile can
+        fail as busy.
         """
         path = Path(golden)
         loaded = _chess.load_golden(path)

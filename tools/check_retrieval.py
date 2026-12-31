@@ -58,8 +58,8 @@ def render_table(mode: str, report: EvalReport, comparison: EvalComparison | Non
     return "\n".join(lines) + "\n"
 
 
-def verdict(mode: str, comparison: EvalComparison) -> tuple[bool, str]:
-    """Whether the mode passes, and what to say about its gated metrics."""
+def verdict(mode: str, comparison: EvalComparison, lower: Sequence[str]) -> tuple[bool, str]:
+    """Whether the mode passes, and what to say about its gated metrics, of which ``lower`` fell."""
     problems = [
         f"retrieval: {mode} {metric} is significantly worse than its baseline:"
         f" {found.before:.4f} to {found.after:.4f} (difference {found.difference:+.4f},"
@@ -71,12 +71,17 @@ def verdict(mode: str, comparison: EvalComparison) -> tuple[bool, str]:
     if problems:
         return False, "".join(problems)
     better = [metric for metric in GATED if comparison.overall[metric].better]
-    if better:
-        return True, (
-            f"retrieval: {mode} {' and '.join(better)} significantly better than the baseline;"
-            f' keep the gain with "{UPDATE}"\n'
+    if not better:
+        return True, ""
+    advice = f'; keep the gain with "{UPDATE}"'
+    if lower:
+        advice = (
+            f', but {" and ".join(lower)} is lower, so "{UPDATE}" will refuse;'
+            f' "{ACCEPT_DROP}" needs the maintainer\'s sign-off'
         )
-    return True, ""
+    return True, (
+        f"retrieval: {mode} {' and '.join(better)} significantly better than the baseline{advice}\n"
+    )
 
 
 def write_baseline(path: Path, report: EvalReport) -> None:
@@ -101,24 +106,28 @@ def check_mode(mode: str, root: Path, update: bool, accept_drop: bool) -> bool:
     except KarazhanError as error:
         problem = f'retrieval: {mode}: {error}; take a new baseline with "{UPDATE}"\n'
     sys.stdout.write(render_table(mode, report, comparison))
-    passed = False
+    passed, lower = False, []
     if comparison is not None:
-        passed, message = verdict(mode, comparison)
+        if not comparison.overall:
+            sys.stdout.write(
+                f"retrieval: {mode}: no question of the set has an answer, so there are no scores"
+                " to compare\n"
+            )
+            return False
+        lower = [metric for metric in GATED if comparison.overall[metric].difference < 0]
+        passed, message = verdict(mode, comparison, lower)
         (sys.stderr if passed else sys.stdout).write(message)
     elif not update:
         sys.stdout.write(problem)
     if not update:
         return passed
-    if comparison is not None and not accept_drop:
-        overall = comparison.overall  # empty when no question has an answer
-        lower = [metric for metric in GATED if overall and overall[metric].difference < 0]
-        if lower:
-            sys.stdout.write(
-                f"retrieval: {mode}: baseline not written, as {' and '.join(lower)} would go down;"
-                " it stays, so that small losses add up (CONTRIBUTING.md); with the maintainer's"
-                f' sign-off run "{ACCEPT_DROP}"\n'
-            )
-            return False
+    if lower and not accept_drop:
+        sys.stdout.write(
+            f"retrieval: {mode}: baseline not written, as {' and '.join(lower)} would go down;"
+            " it stays, so that small losses add up (CONTRIBUTING.md); with the maintainer's"
+            f' sign-off run "{ACCEPT_DROP}"\n'
+        )
+        return False
     write_baseline(path, report)
     sys.stdout.write(f"retrieval: {mode}: baseline written to {path}\n")
     return True

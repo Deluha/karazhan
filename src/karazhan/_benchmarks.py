@@ -301,7 +301,10 @@ def _require_complete(report: SyncReport, corpus: Path) -> None:
     A file no parser reads is no part of it, but one that the ignore rules leave out is.
     """
     # The corpus may be the top of a git work tree: its .git folder is no document of the set.
-    ignored = sum(source.ignored for source in report.sources) - int(os.path.isdir(corpus / ".git"))
+    # A link to a folder is not followed and not counted as ignored.
+    git = corpus / ".git"
+    ignored = sum(source.ignored for source in report.sources)
+    ignored -= int(os.path.isdir(git) and not os.path.islink(git))
     if ignored:
         raise KarazhanError(
             f"cannot score the set: the ignore rules leave out {ignored} of the files and folders"

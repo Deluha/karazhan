@@ -60,8 +60,8 @@ karazhan eval pull scifact  # download a public benchmark, for "karazhan eval --
 ```
 
 Every command takes `--json` (one JSON document on standard output, carrying `schema_version`), and every
-command but `eval pull` takes `--tower DIR` (the directory that holds `.karazhan/`). Results go to standard output; messages and errors go to
-standard error, as `karazhan: ...`. From Python:
+command but `eval pull` and `eval --set` takes `--tower DIR` (the directory that holds `.karazhan/`). Results
+go to standard output; messages and errors go to standard error, as `karazhan: ...`. From Python:
 
 ```python
 from karazhan import Tower
@@ -433,10 +433,11 @@ and the line, and so is an answer that names a document the tower does not have:
 read as a bad score.
 
 **A set** is a folder of `set.json` (`name`, `version` and `license`, all strings), `questions.jsonl` (a
-golden file) and `corpus/` (the documents). `--set` indexes `corpus/` as the source `corpus` into a tower in
-a temporary folder, which is removed afterwards. A file that the sync skips, or one that the ignore rules
-leave out, stops the evaluation, as a corpus read in part would score wrong (a `.git` folder at the top of
-`corpus/` does not count); a file of an unsupported type is not scored. A checkout of this repository has a set in `tests/evaluation/`.
+golden file) and `corpus/` (the documents). `--set` indexes `corpus/` as the source `corpus` into a tower in a
+temporary folder, which is removed afterwards. A file that the sync skips, or one that the ignore rules leave
+out, stops the evaluation, as a corpus read in part would score wrong (a `.git` folder at the top of `corpus/`
+does not count); a file of an unsupported type is not scored. A checkout of this repository has a set in
+`tests/evaluation/`.
 
 `karazhan eval pull NAME` makes a set of a public benchmark in its BEIR packaging, `scifact` or `nfcorpus`,
 and `--set NAME` then scores it (a folder of that name that holds `set.json` wins). It is the only part of an
@@ -538,11 +539,11 @@ even while another command writes.
 
 A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in
 write-ahead logging (or in a rollback journal where SQLite refuses it) and moves it to a rollback journal
-(`journal_mode = "delete"`) on a detected network drive; in a rollback journal a reader and a writer can
-make each other wait. It does not move a tower back: set `journal_mode = "wal"` and run
-`karazhan migrate` for that. Karazhan detects a network drive on a best-effort basis, on Linux and Windows
-but not on macOS; where it cannot tell, or tells wrongly, set `journal_mode = "delete"` in `config.toml`
-by hand.
+(`journal_mode = "delete"`) on a detected network drive; in a rollback journal a reader and a writer can make
+each other wait, and an evaluation (`eval --golden`, `Tower.evaluate`) holds off writers until it ends, so a
+sync meanwhile can fail as busy. It does not move a tower back: set `journal_mode = "wal"` and run
+`karazhan migrate` for that. Karazhan detects a network drive on a best-effort basis, on Linux and Windows but
+not on macOS; where it cannot tell, or tells wrongly, set `journal_mode = "delete"` in `config.toml` by hand.
 
 The journal mode is applied when `init` creates the tower and by `karazhan migrate`, the command that
 brings a tower up to this Karazhan and its configuration: it also switches the mode when the schema is

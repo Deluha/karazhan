@@ -141,6 +141,18 @@ def test_a_corpus_that_is_a_git_work_tree_is_scored(tmp_path: Path) -> None:
     assert evaluate_set(directory).overall.recall_at_5 == 1.0
 
 
+def test_a_corpus_whose_git_folder_is_a_link_is_scored(tmp_path: Path) -> None:
+    directory = write_set(tmp_path / "set")
+    write_files(tmp_path / "repository", {"HEAD": "ref: refs/heads/main\n"})
+    git = directory / "corpus" / ".git"
+    try:
+        git.symlink_to(tmp_path / "repository", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot create symbolic links")
+
+    assert evaluate_set(directory).overall.recall_at_5 == 1.0
+
+
 def test_a_file_of_an_unsupported_type_is_not_scored(tmp_path: Path) -> None:
     directory = write_set(tmp_path / "set")
     write_files(directory / "corpus", {"LICENSE": "a licence\n"})

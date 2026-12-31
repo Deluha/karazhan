@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from karazhan import SearchResult, _attumen, _moroes
+from karazhan import Difference, EvalComparison, SearchResult, _attumen, _moroes
 from karazhan._benchmarks import set_digest
 from karazhan._chess import Question, load_golden, load_report
+from tests._sets import question as golden_question
 from tests._sets import write_set
 from tools import check_retrieval
 
@@ -147,6 +148,45 @@ def test_a_significant_gain_passes_and_suggests_a_new_baseline(
     advice = capsys.readouterr().err  # which tools/verify.py shows for a step that passes
     assert "significantly better than the baseline" in advice
     assert check_retrieval.UPDATE in advice
+
+
+def test_a_gain_beside_a_lower_metric_warns_that_update_will_refuse(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(root, "--update")
+    baseline = check_retrieval.baseline_path(root, "lexical")
+    kept = baseline.read_bytes()
+    mixed = EvalComparison(
+        overall={
+            "ndcg_at_10": Difference(0.5, 0.7, 0.2, 0.1, 0.3),
+            "recall_at_10": Difference(0.9, 0.8, -0.1, -0.2, 0.0),
+        },
+        strata={},
+    )
+    monkeypatch.setattr(check_retrieval, "compare", lambda before, after: mixed)
+    capsys.readouterr()
+
+    assert run(root) == 0
+    advice = capsys.readouterr().err
+    assert "ndcg_at_10 significantly better than the baseline, but recall_at_10 is lower" in advice
+    assert f'"{check_retrieval.UPDATE}" will refuse' in advice
+    assert f'"{check_retrieval.ACCEPT_DROP}" needs the maintainer\'s sign-off' in advice
+
+    assert run(root, "--update") == 1
+    assert "baseline not written, as recall_at_10 would go down" in capsys.readouterr().out
+    assert baseline.read_bytes() == kept
+
+
+def test_a_set_without_an_answered_question_is_a_problem_not_a_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_set(tmp_path / check_retrieval.EVALUATION, [golden_question("moon", "lunar eclipse")])
+    run(tmp_path, "--update")  # there is no baseline yet to compare with
+    capsys.readouterr()
+
+    for arguments in ((), ("--update",), ("--update", "--accept-drop")):
+        assert run(tmp_path, *arguments) == 1
+        assert "lexical: no question of the set has an answer" in capsys.readouterr().out
 
 
 def test_a_baseline_of_another_set_fails_until_it_is_updated(
