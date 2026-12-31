@@ -22,17 +22,22 @@ from karazhan._embedders import (
     EMBEDDERS,
     MODELS,
     NEEDS_EXTRA,
+    ByteLevelBPE,
     Embedded,
     HashingEmbedder,
     OnnxEmbedder,
-    WordPiece,
     model_directory,
     unavailable,
 )
-from tests._models import KEPT, VOCABULARY, fake_model, model_files, put_model, row
+from tests._models import WIDTH, fake_model, model_files, put_model, row, tokenizer_document
 from tests._sets import serving
 
-IDS = {token: number for number, token in enumerate(VOCABULARY)}
+CLS, SEP = (
+    token["id"]
+    for token in tokenizer_document()["added_tokens"]
+    if token["content"] in ("[CLS]", "[SEP]")
+)
+HOMEPAGE = "https://huggingface.co/ibm-granite/granite-embedding-small-english-r2"
 NOT_HERE = f'the model {DEFAULT_MODEL} is not here yet; run "karazhan model pull"'
 
 
@@ -67,7 +72,7 @@ def test_every_embedder_is_made_without_the_extra_or_the_model(
         embedder = make()
         assert embedder.name == name
         assert embedder.fingerprint()["name"] == name
-        assert embedder.fingerprint()["dimensions"] == embedder.dimensions == 256
+        assert embedder.fingerprint()["dimensions"] == embedder.dimensions
         json.dumps(embedder.fingerprint())
 
 
@@ -82,11 +87,11 @@ def test_importing_karazhan_imports_neither_numpy_nor_onnxruntime() -> None:
 
 def test_the_fingerprint_of_the_default_model_holds_what_decides_a_vector() -> None:
     assert EMBEDDERS[DEFAULT_MODEL]().fingerprint() == {
-        "name": "mdbr-leaf-ir",
-        "revision": "4262131b32c3182bd06e67e92ae69d7bd66e0c5c",
-        "dimensions": 256,
-        "max_tokens": 512,
-        "query_prefix": "Represent this sentence for searching relevant passages: ",
+        "name": "granite-embedding-small-english-r2",
+        "revision": "1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8",
+        "dimensions": 384,
+        "max_tokens": 2048,
+        "query_prefix": "",
         "document_prefix": "",
     }
 
@@ -100,7 +105,7 @@ def test_every_model_is_pinned_and_fetched_over_https(name: str) -> None:
     assert len(model.revision) == 40
     assert all(len(file.sha256) == 64 and file.size > 0 for file in model.files)
     assert [file.name for file in model.files] == [
-        "vocab.txt",
+        "tokenizer.json",
         "model_quantized.onnx",
         "model_quantized.onnx_data",  # the graph names it: these two keep their names
     ]
@@ -109,43 +114,115 @@ def test_every_model_is_pinned_and_fetched_over_https(name: str) -> None:
 # The tokenizer.
 
 
-def tokens(text: str) -> list[str]:
-    ids, _cut = WordPiece(IDS).encode(text, 1000)
-    assert [ids[0], ids[-1]] == [IDS["[CLS]"], IDS["[SEP]"]]
-    return [VOCABULARY[number] for number in ids[1:-1]]
+def tokenizer() -> ByteLevelBPE:
+    return ByteLevelBPE(tokenizer_document())
 
 
+# The ids the ``tokenizers`` library (the reference) gives for the tiny ``tokenizer.json``, with
+# special tokens read as text. Below 256 an id is the byte it stands for.
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("text", "ids"),
     [
-        ("Résumé, PARSE_config!", ["resume", ",", "parse", "_", "config", "!"]),
-        ("RE\u0301SUME\u0301", ["resume"]),  # an accent written apart goes too
-        ("中文oak", ["中", "文", "oak"]),  # each Chinese character is a word
-        ("ot\x00t\x07er\u200b \ufffd", ["otter"]),  # controls and the replacement character vanish
-        ("otter\triver\r\noak\u00a0the\u3000a", ["otter", "river", "oak", "the", "a"]),
-        ("otters aaa", ["otter", "##s", "a", "##a", "##a"]),  # the longest pieces, from the left
-        ("zebra otterz", ["[UNK]", "[UNK]"]),  # a word that no pieces spell is one unknown
-        ("[SEP]", ["[", "sep", "]"]),  # a special token in a text is text
-        ("otter\u2014river\u2026", ["otter", "[UNK]", "river", "[UNK]"]),  # marks beyond ASCII
-        (" \n ", []),
+        # An accent written apart is composed first (NFC).
+        (
+            "Caf\u00e9 naive, Cafe\u0301",
+            [67, 97, 272, 32, 110, 97, 105, 118, 101, 44, 32, 67, 97, 272],
+        ),
+        (
+            "\u4e2d\u6587 \u691c\u7d22",
+            [228, 184, 173, 230, 150, 135, 32, 230, 164, 156, 231, 180, 162],
+        ),
+        ("ok \U0001f389\U0001f44d", [111, 107, 32, 240, 159, 142, 137, 240, 159, 145, 141]),
+        (
+            "def f(x):\n    return x  # done",  # indentation and a run of spaces
+            [100, 101, 102, 32, 102, 40, 120, 279, 10, 283, 256, 116, 260,
+             32, 120, 282, 35, 32, 100, 111, 110, 101],
+        ),
+        (
+            "it's we're I'll they've don't 'd",  # contractions are words of their own
+            [105, 116, 276, 32, 119, 101, 277, 32, 73, 39, 108, 108, 262, 104,
+             101, 121, 39, 118, 101, 32, 100, 111, 110, 39, 116, 32, 39, 100],
+        ),
+        (
+            "version 3.14 of 2026, x2",
+            [118, 265, 115, 105, 111, 110, 32, 51, 46, 273, 263, 102, 32, 275, 54, 44, 32, 120, 50],
+        ),
+        ("a\tb\n\nc \n d\r\n", [97, 9, 98, 10, 10, 99, 32, 10, 32, 100, 13, 10]),
+        (
+            "see [SEP] and [CLS].",  # a special token written in a text is text
+            [115, 101, 101, 32, 91, 83, 69, 80, 93, 32, 97, 110, 100, 32, 91, 67, 76, 83, 93, 46],
+        ),
+        (
+            " otter  return   otter       aaaaaaa",  # merges, and runs of spaces taken out first
+            [267, 282, 256, 116, 260, 282, 267, 283, 282, 32, 270, 269, 97],
+        ),
+        (
+            "ping |||IP_ADDRESS||| twice",  # another added token
+            [112, 105, 110, 103, 32, 284, 262, 119, 105, 99, 101],
+        ),
+        ("", []),
     ],
-)
-def test_a_text_is_read_as_bert_reads_it(text: str, expected: list[str]) -> None:
-    assert tokens(text) == expected
+)  # fmt: skip
+def test_a_text_is_read_as_the_reference_library_reads_it(text: str, ids: list[int]) -> None:
+    assert tokenizer().encode(text, 1000) == ([CLS, *ids, SEP], False)
 
 
-def test_a_word_of_over_100_characters_is_unknown() -> None:
-    assert tokens("a" * 100) == ["a", *["##a"] * 99]
-    assert tokens("a" * 101) == ["[UNK]"]
+def test_a_lone_surrogate_of_a_command_line_is_read_as_a_question_mark() -> None:
+    assert tokenizer().encode("a\udcff", 1000) == tokenizer().encode("a?", 1000)
 
 
 def test_a_text_over_the_limit_is_cut_and_flagged() -> None:
-    tokenizer = WordPiece(IDS)
-    cls, sep, otter = IDS["[CLS]"], IDS["[SEP]"], IDS["otter"]
+    read = tokenizer()
 
-    assert tokenizer.encode("otter " * 4, 6) == ([cls, *[otter] * 4, sep], False)
-    assert tokenizer.encode("otter " * 5, 6) == ([cls, *[otter] * 4, sep], True)
-    assert tokenizer.encode("otter " * 600, 512) == ([cls, *[otter] * 510, sep], True)
+    assert read.encode("abcd", 6) == ([CLS, 97, 98, 99, 100, SEP], False)
+    assert read.encode("abcde", 6) == ([CLS, 97, 98, 99, 100, SEP], True)
+
+
+def words_merged(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The words a tokenizer made afterwards works out."""
+    words: list[str] = []
+    merge = ByteLevelBPE._merge
+
+    def recording(self: ByteLevelBPE, word: str) -> tuple[int, ...]:
+        words.append(word)
+        return merge(self, word)
+
+    monkeypatch.setattr(ByteLevelBPE, "_merge", recording)
+    return words
+
+
+def test_a_long_text_is_read_no_further_than_the_limit_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    words = words_merged(monkeypatch)
+    text = " ".join(map(str, range(100_000)))
+
+    ids, cut = tokenizer().encode(text, 20)
+
+    assert (len(ids), cut) == (20, True)
+    assert len(words) < 20
+
+
+def test_a_run_of_one_kind_is_read_in_words_of_bounded_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    words = words_merged(monkeypatch)
+
+    tokenizer().encode("x" * 3500 + "\t" * 1500 + "y", 100_000)
+
+    # The last white space before a word is left to go with it, as in a short run.
+    assert [len(word) for word in words] == [1000, 1000, 1000, 500, 1000, 499, 1, 1]
+
+
+def test_only_short_words_are_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    words = words_merged(monkeypatch)
+    read = tokenizer()
+
+    for _ in range(2):
+        read.encode("x" * 64, 1000)
+        read.encode("y" * 65, 1000)
+
+    assert words == ["x" * 64, "y" * 65, "y" * 65]
 
 
 # The hashing embedder.
@@ -180,11 +257,13 @@ def test_a_text_with_no_word_has_a_fixed_unit_vector() -> None:
 
 
 def expected(text: str) -> list[float]:
-    """The vector the tiny model and the embedder make of ``text``."""
-    ids, _cut = WordPiece(IDS).encode(text, 512)
-    summed = [sum(row(number)[column] for number in ids) for column in range(KEPT)]
-    norm = math.hypot(*summed)
-    return [value / norm for value in summed]
+    """The vector of ``text``: the normalised first row of what the tiny model gives for it."""
+    ids, _cut = tokenizer().encode(text, 2048)
+    pooled = [
+        row(CLS)[column] + sum(row(number)[column] for number in ids) for column in range(WIDTH)
+    ]
+    norm = math.hypot(*pooled)
+    return [value / norm for value in pooled]
 
 
 @pytest.fixture
@@ -193,16 +272,20 @@ def pulled(monkeypatch: pytest.MonkeyPatch) -> Path:
     return put_model(fake_model(monkeypatch, files), files)
 
 
-def test_a_query_gets_its_prefix_and_a_document_none(pulled: Path) -> None:
+def test_a_query_and_a_document_get_the_models_prefixes_and_the_first_tokens_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = model_files()
+    put_model(
+        fake_model(monkeypatch, files, query_prefix="query: ", document_prefix="passage: "), files
+    )
     embedder = EMBEDDERS[DEFAULT_MODEL]()
+
     query = embedder.embed_query("otter")
     [document] = embedder.embed_documents(["otter"]).vectors
 
-    prefixed = "Represent this sentence for searching relevant passages: otter"
-    assert floats(query) == pytest.approx(expected(prefixed), abs=1e-6)
-    # The first components only, normalised again.
-    assert floats(document) == pytest.approx(expected("otter"), abs=1e-6)
-    assert len(floats(document)) == KEPT
+    assert floats(query) == pytest.approx(expected("query: otter"), abs=1e-6)
+    assert floats(document) == pytest.approx(expected("passage: otter"), abs=1e-6)
 
 
 def test_each_document_runs_alone_so_its_vector_depends_on_no_other(
@@ -235,7 +318,7 @@ def test_a_document_over_the_input_limit_is_embedded_from_its_start_and_flagged(
     files = model_files()
     put_model(fake_model(monkeypatch, files, max_tokens=4), files)
 
-    found = OnnxEmbedder(DEFAULT_MODEL).embed_documents(["otter river oak", "otter river"])
+    found = OnnxEmbedder(DEFAULT_MODEL).embed_documents(["abc", "ab"])
 
     assert found.truncated == [True, False]
     assert found.vectors[0] == found.vectors[1]
@@ -296,14 +379,31 @@ def test_a_model_that_is_not_pulled_names_the_pull() -> None:
     assert str(error.value) == NOT_HERE
 
 
+def damaged_tokenizer(part: str, value: object) -> bytes:
+    """The tiny ``tokenizer.json`` with one part replaced."""
+    document = tokenizer_document()
+    if part in document["model"]:
+        document["model"][part] = value
+    else:
+        document[part] = value
+    return json.dumps(document).encode()
+
+
 @pytest.mark.parametrize(
     ("name", "content"),
     [
-        ("vocab.txt", b"no\nspecial\ntokens\n"),
-        ("vocab.txt", b"\xff"),
+        ("tokenizer.json", b"\xff"),
+        ("tokenizer.json", b"not json"),
+        ("tokenizer.json", b"[]"),
+        ("tokenizer.json", damaged_tokenizer("type", "WordPiece")),
+        ("tokenizer.json", damaged_tokenizer("normalizer", None)),
+        ("tokenizer.json", damaged_tokenizer("vocab", {"a": 0})),  # bytes without an id
+        ("tokenizer.json", damaged_tokenizer("merges", [["q", "z"]])),  # a merge without one
+        ("tokenizer.json", damaged_tokenizer("added_tokens", [])),  # no [CLS]
         ("model_quantized.onnx", b"not a graph"),
         ("model_quantized.onnx_data", b"cut short"),
     ],
+    ids=lambda value: value[:20] if isinstance(value, str) else None,
 )
 def test_a_damaged_model_says_to_remove_it_and_pull_again(
     name: str, content: bytes, pulled: Path
@@ -330,13 +430,13 @@ def test_a_pull_fetches_the_model_once_and_says_what_and_from_where(
         model = fake_model(monkeypatch, files, url)
         directory = pull_model()
 
-    assert directory == cache / "models" / "mdbr-leaf-ir-4262131b32c3" == model_directory(model)
+    assert directory == cache / "models" / f"{DEFAULT_MODEL}-1dc7835ba0cb" == model_directory(model)
     assert {path.name: path.read_bytes() for path in directory.iterdir()} == {
         path.rsplit("/", 1)[-1]: content for path, content in files.items()
     }
     assert [path.name for path in directory.parent.iterdir()] == [directory.name]
     assert caplog.messages == [
-        "mdbr-leaf-ir licence: Apache-2.0 (https://huggingface.co/MongoDB/mdbr-leaf-ir)",
+        f"{DEFAULT_MODEL} licence: Apache-2.0 ({HOMEPAGE})",
         *[f"downloading {url}{path}" for path in files],
     ]
     # The server is gone: a second pull downloads nothing.
@@ -373,7 +473,10 @@ def test_a_half_made_model_folder_is_named_not_overwritten(
     ("name", "message"),
     [
         ("hashing", "the hashing embedder has nothing to pull"),
-        ("word2vec", "no model named 'word2vec'; the models are mdbr-leaf-ir"),
+        (
+            "word2vec",
+            "no model named 'word2vec'; the models are granite-embedding-small-english-r2",
+        ),
     ],
 )
 def test_only_a_pinned_model_is_pulled(name: str, message: str) -> None:
@@ -399,16 +502,16 @@ def test_model_pull_prints_the_folder_and_says_when_it_was_there(
         document = json.loads(run("model", "pull", "--json").stdout)
 
     assert (first.exit_code, first.stdout) == (0, f"{directory}\n")
-    assert f"karazhan: downloading {url}vocab.txt" in first.stderr
+    assert f"karazhan: downloading {url}tokenizer.json" in first.stderr
     assert "nothing was downloaded" not in first.stderr
     assert (again.exit_code, again.stdout) == (0, f"{directory}\n")
     assert again.stderr == f"karazhan: {DEFAULT_MODEL} is already there; nothing was downloaded\n"
     assert document == {
         "schema_version": 1,
         "name": DEFAULT_MODEL,
-        "revision": "4262131b32c3182bd06e67e92ae69d7bd66e0c5c",
+        "revision": "1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8",
         "license": "Apache-2.0",
-        "homepage": "https://huggingface.co/MongoDB/mdbr-leaf-ir",
+        "homepage": HOMEPAGE,
         "path": str(directory),
         "downloaded": False,
     }

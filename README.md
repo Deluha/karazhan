@@ -416,18 +416,20 @@ Search by meaning, which will use it, is not there yet: today `karazhan search` 
 needs no model. The model is optional, and it needs the `embeddings` extra to run (see *Install*).
 
 ```bash
-karazhan model pull [NAME] [--json]  # NAME: by default mdbr-leaf-ir, the one model there is to pull
+karazhan model pull [NAME] [--json]  # NAME: by default the model below, the one there is to pull
 ```
 
-It is [`mdbr-leaf-ir`](https://huggingface.co/MongoDB/mdbr-leaf-ir), a small English model (23 million
-parameters) by MongoDB, under the Apache-2.0 licence. `karazhan model pull` downloads three files of it from
-Hugging Face at one fixed commit, 23 MB (22 MiB) in all: its vocabulary and its int8 ONNX weights. Each is
+It is [`granite-embedding-small-english-r2`](https://huggingface.co/ibm-granite/granite-embedding-small-english-r2),
+a small English model (47 million parameters) by IBM, under the Apache-2.0 licence. IBM publishes no ONNX file
+of it, so `karazhan model pull` downloads Hugging Face's own conversion,
+[`onnx-community/granite-embedding-small-english-r2-ONNX`](https://huggingface.co/onnx-community/granite-embedding-small-english-r2-ONNX),
+at one fixed commit: three files, the tokenizer and the int8 ONNX weights, 55 MB (52 MiB) in all. Each is
 checked against a pinned size and SHA-256, the licence and home page are printed first, and a pull that
 fails or is interrupted leaves nothing that looks whole. The model is kept in
-`models/mdbr-leaf-ir-4262131b32c3/` in the cache folder that benchmarks use: `KARAZHAN_CACHE`, or else
-`karazhan/` under `~/.cache` (`XDG_CACHE_HOME`), `~/Library/Caches` on macOS or `%LOCALAPPDATA%` on Windows.
-A pull that is killed can leave a hidden `.mdbr-leaf-ir-...` folder in `models/` there, which is safe to
-delete.
+`models/granite-embedding-small-english-r2-1dc7835ba0cb/` in the cache folder that benchmarks use:
+`KARAZHAN_CACHE`, or else `karazhan/` under `~/.cache` (`XDG_CACHE_HOME`), `~/Library/Caches` on macOS or
+`%LOCALAPPDATA%` on Windows. A pull that is killed can leave a hidden `.granite-embedding-small-english-r2-...`
+folder in `models/` there, which is safe to delete.
 
 Nothing else downloads a model: not installing, not `sync`, not `search`, not an evaluation. A model that is
 already there is not downloaded again, and the command says so. `--json` prints `schema_version`, `name`,

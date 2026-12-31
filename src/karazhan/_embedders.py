@@ -1,5 +1,5 @@
 """Shade of Aran's embedders: the ``Embedder`` protocol, the ``EMBEDDERS`` registry, the pinned
-models with their pull, BERT's tokenizer, and the embedders that turn text into unit vectors.
+models with their pull, GPT-2's tokenizer, and the embedders that turn text into unit vectors.
 
 ``numpy`` and ``onnxruntime`` are imported only inside functions: they come with the ``embeddings``
 extra, and the core has neither.
@@ -8,6 +8,8 @@ extra, and the core has neither.
 import functools
 import hashlib
 import importlib.util
+import itertools
+import json
 import logging
 import math
 import os
@@ -15,7 +17,7 @@ import re
 import struct
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -25,23 +27,17 @@ from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "mdbr-leaf-ir"
-VOCAB_FILE = "vocab.txt"
+DEFAULT_MODEL = "granite-embedding-small-english-r2"
+TOKENIZER_FILE = "tokenizer.json"
 GRAPH_FILE = "model_quantized.onnx"  # it names the file that holds its weights, beside it
 NEEDS_EXTRA = "vector search needs the embeddings extra; run \"pip install 'karazhan[embeddings]'\""
-MAX_WORD_CHARACTERS = 100  # BERT reads a longer word as unknown
+# Characters of one kind that are read as one word at most: a word's merging is quadratic, and a
+# base64 blob can be a megabyte with no other kind in it. No word of a language is this long.
+LONGEST_WORD = 1000
 CACHED_WORDS = 1 << 16
-# The blocks of Chinese characters that BERT reads one by one.
-_CJK = (
-    (0x3400, 0x4DBF),
-    (0x4E00, 0x9FFF),
-    (0xF900, 0xFAFF),
-    (0x20000, 0x2A6DF),
-    (0x2A700, 0x2B73F),
-    (0x2B740, 0x2B81F),
-    (0x2B920, 0x2CEAF),
-    (0x2F800, 0x2FA1F),
-)
+CACHED_CHARACTERS = 64  # a longer word is not cached, so the cache is bounded in bytes too
+_CONTRACTION = re.compile(r"'(?:s|t|re|ve|m|ll|d)")
+_NOT_IN_UTF8 = frozenset({0xC0, 0xC1, *range(0xF5, 0x100)})  # bytes no text is encoded to
 
 
 @dataclass(frozen=True)
@@ -105,123 +101,159 @@ class Model:
     document_prefix: str
 
 
-_LEAF_HOME = "https://huggingface.co/MongoDB/mdbr-leaf-ir"
-_LEAF_REVISION = "4262131b32c3182bd06e67e92ae69d7bd66e0c5c"
+# IBM publishes the model; the ONNX files are Hugging Face's conversion of it.
+_GRANITE_HOME = "https://huggingface.co/ibm-granite/granite-embedding-small-english-r2"
+_GRANITE_ONNX = "https://huggingface.co/onnx-community/granite-embedding-small-english-r2-ONNX"
+_GRANITE_REVISION = "1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8"  # of the conversion
 MODELS: dict[str, Model] = {
     DEFAULT_MODEL: Model(
         name=DEFAULT_MODEL,
-        revision=_LEAF_REVISION,
+        revision=_GRANITE_REVISION,
         license="Apache-2.0",
-        homepage=_LEAF_HOME,
-        url=f"{_LEAF_HOME}/resolve/{_LEAF_REVISION}/",
+        homepage=_GRANITE_HOME,
+        url=f"{_GRANITE_ONNX}/resolve/{_GRANITE_REVISION}/",
         files=(
             ModelFile(
-                VOCAB_FILE,
-                231_508,
-                "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+                TOKENIZER_FILE,
+                2_128_614,
+                "feeb83348dcb033bc6b9d2e1f7906ca9eb2d122845000c9416d894d7c2927149",
             ),
             ModelFile(
                 f"onnx/{GRAPH_FILE}",
-                220_597,
-                "8c08cb4ecc00bad721b117a85738c537ceb9b85b3eedc52d9c6906fddaa55718",
+                598_902,
+                "a3fad524afc3f060216a8ddbb1ac89c9b6498fba8995b5718bde879076a2e9ba",
             ),
             ModelFile(
                 f"onnx/{GRAPH_FILE}_data",
-                22_954_752,
-                "e77ea96a124230e23e5bac8e26c3ffe5410154973d8635673fa0220b06c13f8b",
+                51_885_568,
+                "1f4cf47e4adec7f7ae09db03d071ba8667e07f9a4203142c7efa8d37fe453597",
             ),
         ),
-        dimensions=256,  # the model is trained to be cut to its first components
-        max_tokens=512,
-        query_prefix="Represent this sentence for searching relevant passages: ",
+        dimensions=384,
+        max_tokens=2048,  # the model reads 8,192; this covers nearly every passage and bounds cost
+        query_prefix="",
         document_prefix="",
     ),
 }
 
 
-def _clean(char: str) -> str:
-    """One character as BERT takes it in: a space, nothing, itself, or a Chinese one set apart."""
+def _byte_symbols() -> list[str]:
+    """The character that stands for each byte in a byte-level vocabulary (GPT-2's table)."""
+    visible = {*range(33, 127), *range(161, 173), *range(174, 256)}
+    others = itertools.count(256)
+    return [chr(byte if byte in visible else next(others)) for byte in range(256)]
+
+
+def _kind(char: str) -> str:
+    """Letter (L), number (N), white space (S) or other (O): the classes of GPT-2's pattern."""
     if char.isascii():
-        if char in " \t\n\r":
-            return " "
-        return "" if char < " " or char == "\x7f" else char
-    if char == "\ufffd":
-        return ""
-    category = unicodedata.category(char)
-    if char.isspace() or category == "Zs":
-        return " "
-    if category[0] == "C":
-        return ""
-    if any(first <= ord(char) <= last for first, last in _CJK):
-        return f" {char} "
-    return char
+        if char.isalpha():
+            return "L"
+        if char.isdigit():
+            return "N"
+        return "S" if char in " \t\n\r\x0b\x0c" else "O"
+    category = unicodedata.category(char)[0]
+    if category in "LN":
+        return category
+    return "S" if char.isspace() else "O"
 
 
 def _words(text: str) -> Iterator[str]:
-    """The words of ``text``, lower case and without accents; each punctuation mark is one."""
-    word: list[str] = []
-    for char in unicodedata.normalize("NFD", "".join(map(_clean, text)).lower()):
-        if char.isascii():
-            if char.isalnum():
-                word.append(char)
-                continue
-            mark = "" if char == " " else char
-        else:
-            category = unicodedata.category(char)
-            if category == "Mn":  # an accent, which NFD set apart
-                continue
-            if category[0] != "P":
-                word.append(char)
-                continue
-            mark = char
-        if word:
-            yield "".join(word)
-            word.clear()
-        if mark:
-            yield mark
-    if word:
-        yield "".join(word)
+    """``text`` cut as GPT-2 cuts it: contractions, and runs of one kind of character, each with
+    the space before it."""
+    start = 0
+    while start < len(text):
+        if contraction := _CONTRACTION.match(text, start):
+            yield contraction.group()
+            start = contraction.end()
+            continue
+        first = start
+        if text[start] == " " and start + 1 < len(text) and _kind(text[start + 1]) != "S":
+            first += 1
+        kind = _kind(text[first])
+        end, stop = first + 1, min(len(text), first + LONGEST_WORD)
+        while end < stop and _kind(text[end]) == kind:
+            end += 1
+        # Of the white space before a word, the last character is left to go with it.
+        if kind == "S" and end - start > 1 and end < len(text) and _kind(text[end]) != "S":
+            end -= 1
+        yield text[start:end]
+        start = end
 
 
-class WordPiece:
-    """BERT's uncased WordPiece tokenizer (the rules of ``bert-base-uncased``).
+class ByteLevelBPE:
+    """GPT-2's byte-level BPE, as a ``tokenizer.json`` describes it.
 
-    A special token written in a text, such as ``[SEP]``, stays ordinary text: its brackets are
-    punctuation.
+    The text is NFC-normalised, then the added tokens that are not special (runs of spaces among
+    them) are taken out, the longest first. A special token written in a text, such as ``[SEP]``,
+    stays ordinary text.
     """
 
-    def __init__(self, vocabulary: Mapping[str, int]) -> None:
-        self._vocabulary = vocabulary
-        self._unknown = vocabulary["[UNK]"]
-        self._first, self._last = vocabulary["[CLS]"], vocabulary["[SEP]"]
-        self._pieces = functools.lru_cache(maxsize=CACHED_WORDS)(self._split)
+    def __init__(self, document: Any) -> None:
+        model, cut_by = document["model"], document["pre_tokenizer"]
+        kinds = (model["type"], document["normalizer"]["type"], cut_by["type"])
+        if kinds != ("BPE", "NFC", "ByteLevel") or cut_by["add_prefix_space"]:
+            raise ValueError("not a byte-level BPE tokenizer over NFC text")
+        self._vocabulary: dict[str, int] = model["vocab"]
+        self._symbols = _byte_symbols()
+        self._ranks = {(left, right): rank for rank, (left, right) in enumerate(model["merges"])}
+        # So that no text can lead to a token that has no id.
+        single = (s for byte, s in enumerate(self._symbols) if byte not in _NOT_IN_UTF8)
+        spelled = itertools.chain(single, (left + right for left, right in self._ranks))
+        if not all(isinstance(self._vocabulary.get(token), int) for token in spelled):
+            raise ValueError("the vocabulary lacks a byte or a merge")
+        added = document["added_tokens"]
+        ids = {token["content"]: token["id"] for token in added}
+        self._first, self._last = ids["[CLS]"], ids["[SEP]"]
+        self._added = {token["content"]: token["id"] for token in added if not token["special"]}
+        longest_first = sorted(self._added, key=len, reverse=True)
+        # "(?!)" matches nothing: an empty pattern would match everywhere.
+        self._split = re.compile("|".join(map(re.escape, longest_first)) or "(?!)")
+        self._cached = functools.lru_cache(maxsize=CACHED_WORDS)(self._merge)
 
-    def _split(self, word: str) -> tuple[int, ...]:
-        """The longest pieces of the vocabulary that spell ``word``, from the left."""
-        found: list[int] = []
+    def _merge(self, word: str) -> tuple[int, ...]:
+        """The ids of one word: its bytes, joined pair by pair in the order of the merges."""
+        parts = [self._symbols[byte] for byte in word.encode("utf-8", "replace")]
+        while len(parts) > 1:
+            rank, at = min(
+                (self._ranks.get(pair, math.inf), at)
+                for at, pair in enumerate(itertools.pairwise(parts))
+            )
+            if rank == math.inf:
+                break
+            left, right = parts[at], parts[at + 1]
+            joined: list[str] = []
+            index = 0
+            while index < len(parts):
+                if parts[index] == left and index + 1 < len(parts) and parts[index + 1] == right:
+                    joined.append(left + right)
+                    index += 2
+                else:
+                    joined.append(parts[index])
+                    index += 1
+            parts = joined
+        return tuple(self._vocabulary[part] for part in parts)
+
+    def _plain(self, text: str) -> Iterator[int]:
+        """The ids of a text that holds no added token."""
+        for word in _words(text):
+            yield from (self._cached if len(word) <= CACHED_CHARACTERS else self._merge)(word)
+
+    def _ids(self, text: str) -> Iterator[int]:
+        """The ids of ``text``, as they are asked for."""
+        text = unicodedata.normalize("NFC", text)
         start = 0
-        while start < len(word):
-            for end in range(len(word), start, -1):
-                piece = self._vocabulary.get(f"##{word[start:end]}" if start else word[:end])
-                if piece is not None:
-                    break
-            else:
-                return (self._unknown,)
-            found.append(piece)
-            start = end
-        return tuple(found)
+        for found in self._split.finditer(text):
+            yield from self._plain(text[start : found.start()])
+            yield self._added[found.group()]
+            start = found.end()
+        yield from self._plain(text[start:])
 
     def encode(self, text: str, limit: int) -> tuple[list[int], bool]:
         """``[CLS]``, the tokens of ``text`` and ``[SEP]``, ``limit`` ids at most; and whether
-        tokens were cut off to keep to that."""
-        found: list[int] = []
-        for word in _words(text):
-            # A longer word is kept from the cache, whose keys are so bounded too.
-            if len(word) > MAX_WORD_CHARACTERS:
-                found.append(self._unknown)
-            else:
-                found.extend(self._pieces(word))
+        tokens were cut off to keep to that. A long text is read no further than it takes."""
         room = limit - 2
+        found = list(itertools.islice(self._ids(text), room + 1))
         return [self._first, *found[:room], self._last], len(found) > room
 
 
@@ -292,7 +324,7 @@ class OnnxEmbedder:
         return self._embed([self._model.document_prefix + text for text in texts])
 
     @functools.cached_property
-    def _loaded(self) -> tuple[Any, WordPiece]:
+    def _loaded(self) -> tuple[Any, ByteLevelBPE]:
         """The session and the tokenizer of the pulled model."""
         if why := unavailable(self.name):
             raise KarazhanError(why)
@@ -303,9 +335,7 @@ class OnnxEmbedder:
             raise KarazhanError(f"cannot load the embeddings extra: {error}") from error
         directory = model_directory(self._model)
         try:
-            lines = (directory / VOCAB_FILE).read_bytes().decode("utf-8")
-            vocabulary = lines.removesuffix("\n").split("\n")  # not at U+2028, a token's text
-            tokenizer = WordPiece({token: number for number, token in enumerate(vocabulary)})
+            tokenizer = ByteLevelBPE(json.loads((directory / TOKENIZER_FILE).read_bytes()))
             onnxruntime.disable_telemetry_events()
             options = onnxruntime.SessionOptions()
             # The int8 weights overflow on x86 processors without VNNI otherwise.
@@ -337,15 +367,10 @@ class OnnxEmbedder:
             tokens, cut = tokenizer.encode(text, self._model.max_tokens)
             ids = np.array([tokens], dtype=np.int64)
             [output] = session.run(
-                ["sentence_embedding"],
-                {
-                    "input_ids": ids,
-                    "attention_mask": np.ones_like(ids),
-                    "token_type_ids": np.zeros_like(ids),
-                },
+                ["last_hidden_state"], {"input_ids": ids, "attention_mask": np.ones_like(ids)}
             )
-            kept = np.asarray(output, dtype=np.float32)[0, : self.dimensions]
-            unit = kept / max(float(np.linalg.norm(kept)), 1e-12)
+            first = np.asarray(output, dtype=np.float32)[0, 0]  # the row of [CLS] pools the text
+            unit = first / max(float(np.linalg.norm(first)), 1e-12)
             vectors.append(unit.astype("<f4").tobytes())
             truncated.append(cut)
         return Embedded(vectors, truncated)

@@ -17,7 +17,8 @@ package: it goes from its publisher to your cache.
 
 | What | By | Licence | Where |
 |---|---|---|---|
-| `mdbr-leaf-ir`, at commit `4262131b32c3182bd06e67e92ae69d7bd66e0c5c`: the vocabulary and the int8 ONNX weights | MongoDB | Apache-2.0 | <https://huggingface.co/MongoDB/mdbr-leaf-ir> |
+| `granite-embedding-small-english-r2`, the model | IBM | Apache-2.0 | <https://huggingface.co/ibm-granite/granite-embedding-small-english-r2> |
+| Its ONNX conversion, which is what is downloaded, at commit `1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8`: the tokenizer and the int8 ONNX weights (about 55 MB) | Hugging Face (`onnx-community`) | Apache-2.0 | <https://huggingface.co/onnx-community/granite-embedding-small-english-r2-ONNX> |
 
 ## In the repository only
 

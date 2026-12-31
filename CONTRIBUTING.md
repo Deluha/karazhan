@@ -13,7 +13,8 @@ python tools/setup_dev_env.py
 
 This is the one documented path: it installs the locked development environment into `.venv` (from
 `uv.lock`) and the git hooks of `.pre-commit-config.yaml`. A dev container in `.devcontainer/` runs the same
-script.
+script. The environment holds the `embeddings` extra, so it needs a platform that onnxruntime has wheels for:
+there is none for Intel macOS or musl Linux.
 
 ## QA gates
 
