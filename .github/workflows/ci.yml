@@ -217,7 +217,7 @@ jobs:
 
   # The design envelope's search latency, on a generated tower of 100,000 passages: lexical search,
   # 95th percentile, warm process, under 100 ms, checked with a margin of two since a runner is shared.
-  # Vector search is held to 250 ms, its share of the 500 ms the envelope gives hybrid search.
+  # Vector search is held to 250 ms and hybrid search to the 500 ms the envelope gives it.
   ci-latency:
     name: search latency at 100,000 passages
     runs-on: ubuntu-latest
@@ -236,7 +236,7 @@ jobs:
           python-version: "3.14"
       - name: Install the locked environment
         run: uv sync --locked
-      - name: Latency of lexical and vector search
+      - name: Latency of lexical, vector and hybrid search
         run: uv run --no-sync pytest tests/test_latency.py -q -s --no-cov -p no:cacheprovider
 
   ci-gate:

@@ -337,7 +337,8 @@ case-sensitively and with `*` also matching `/`; `--type` is a file type, one of
   remedy.
 - `hybrid`: by the words of the query and by its meaning, the two rankings fused.
 - `lexical`: by the words alone (see below).
-- `vector`: by the meaning alone (see *Searching by meaning* below).
+- `vector`: by the meaning alone (see *Searching by meaning* below). Try it for a question that shares no
+  word with its answer: there it finds more than `hybrid`, which does better on everything else measured.
 
 `hybrid` and `vector` never fall back: when they cannot run, they say what is missing and exit 1.
 
@@ -691,7 +692,7 @@ karazhan eval --set scifact --mode lexical --json > lexical.json
 karazhan eval --set scifact --mode hybrid --baseline lexical.json
 ```
 
-The scores of the default model on the bundled set and two public ones are in `ROADMAP.md` (*Phase 8*).
+The scores of the default model on the bundled set and two public ones are in `ROADMAP.md` (*Phase 9*).
 
 `karazhan eval pull NAME` makes a set of a public benchmark in its BEIR packaging, `scifact` or `nfcorpus`,
 and `--set NAME` then scores it (a folder of that name that holds `set.json` wins). It is the only part of an

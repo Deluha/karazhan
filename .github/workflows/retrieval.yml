@@ -52,18 +52,32 @@ jobs:
           python-version: "3.11"
       - name: Install the locked environment
         run: uv sync --locked
-      - name: Fetch the model and the set
+      # One tower for every mode, so that the corpus is embedded once ("eval --set" makes a new one each time).
+      - name: Fetch the model and the set, and index it
         run: |
           uv run --no-sync karazhan model pull
+          folder="$SET"
           if [ "$SET" != "tests/evaluation" ]; then
-            uv run --no-sync karazhan eval pull "$SET"
+            folder="$(uv run --no-sync karazhan eval pull "$SET")"
           fi
-      - name: Score vector search against lexical search
+          echo "QUESTIONS=$folder/questions.jsonl" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/library"
+          echo "KARAZHAN_TOWER=$RUNNER_TEMP/library" >> "$GITHUB_ENV"
+          export KARAZHAN_TOWER="$RUNNER_TEMP/library"
+          uv run --no-sync karazhan init
+          uv run --no-sync karazhan source add "$folder/corpus" --name corpus --kind directory
+          uv run --no-sync karazhan sync
+      - name: Score hybrid search against lexical and vector search
         run: |
-          uv run --no-sync karazhan eval --set "$SET" --json > "$RUNNER_TEMP/lexical.json"
-          uv run --no-sync karazhan eval --set "$SET" --mode vector \
-            --baseline "$RUNNER_TEMP/lexical.json" | tee "$RUNNER_TEMP/scores.txt"
-          { echo "### $SET"; echo '```'; cat "$RUNNER_TEMP/scores.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for mode in lexical vector; do
+            uv run --no-sync karazhan eval --golden "$QUESTIONS" --mode "$mode" --json > "$RUNNER_TEMP/$mode.json"
+          done
+          for mode in lexical vector; do
+            uv run --no-sync karazhan eval --golden "$QUESTIONS" --mode hybrid \
+              --baseline "$RUNNER_TEMP/$mode.json" | tee "$RUNNER_TEMP/scores.txt"
+            { echo "### $SET, hybrid against $mode"; echo '```'; cat "$RUNNER_TEMP/scores.txt"; echo '```'; } \
+              >> "$GITHUB_STEP_SUMMARY"
+          done
 
   # The figures of the design envelope that need the model, on its reference hardware.
   speed:
@@ -101,7 +115,7 @@ jobs:
           {
             echo '```'
             time karazhan sync
-            for mode in lexical vector vector vector; do
+            for mode in lexical vector hybrid hybrid hybrid; do
               echo "search --mode $mode"
               time karazhan search "how do I skip a test" --mode "$mode" --json > /dev/null
             done

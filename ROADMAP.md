@@ -873,6 +873,27 @@ Decided under the delegation (2026-12-31), from a sweep over the shipped passage
   `KARAZHAN_RERANKER`, no flag). The one entry is `overlap`, a stand-in for the tests, as `hashing` is for embedders.
 - To ship as the default, hybrid search must beat lexical search significantly in nDCG at 10 and recall at 10 on all
   three sets, be significantly worse than vector search on none, and not lose the exact identifiers.
+- As shipped, by `karazhan eval` with the default model (nDCG at 10 and recall at 10, with the interval), all conditions are met.
+  Every mode is shaped, so each comparison is of like with like; the last rows are what a user of the default search gains
+  over Phase 8's.
+
+  | Set | Hybrid against | nDCG at 10 | Recall at 10 |
+  |---|---|---|---|
+  | Bundled | lexical | 0.673 → 0.740 [+0.042, +0.093] | 0.711 → 0.818 [+0.072, +0.144] |
+  | Bundled | vector | 0.703 → 0.740 [+0.006, +0.067] | 0.788 → 0.818 [−0.003, +0.065] |
+  | SciFact | lexical | 0.689 → 0.743 [+0.031, +0.076] | 0.822 → 0.887 [+0.035, +0.097] |
+  | SciFact | vector | 0.747 → 0.743 [−0.026, +0.018] | 0.874 → 0.887 [−0.012, +0.040] |
+  | NFCorpus | lexical | 0.323 → 0.371 [+0.034, +0.062] | 0.152 → 0.180 [+0.016, +0.040] |
+  | NFCorpus | vector | 0.360 → 0.371 [+0.000, +0.023] | 0.175 → 0.180 [−0.001, +0.011] |
+  | Bundled | Phase 8's default | 0.635 → 0.740 [+0.078, +0.133] | 0.702 → 0.818 [+0.081, +0.155] |
+  | SciFact | Phase 8's default | 0.687 → 0.743 [+0.033, +0.079] | 0.818 → 0.887 [+0.038, +0.101] |
+  | NFCorpus | Phase 8's default | 0.313 → 0.371 [+0.044, +0.073] | 0.148 → 0.180 [+0.021, +0.044] |
+
+  By stratum of the bundled set, against lexical search: exact identifiers 0.953 → 0.949 (no significant change), paraphrases
+  0.000 → 0.185. Against vector search it is better on every stratum but the paraphrases, 0.324 → 0.185 [−0.183, −0.098]:
+  a question that shares no word with its answer does best with `--mode vector`. No weight tried mended that
+  without a loss elsewhere.
+- The committed baseline is one per mode, hybrid included; lexical and vector keep theirs, since hybrid is made of them.
 
 ### Phase 10 — Netherspite: the MCP server
 
