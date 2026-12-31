@@ -38,6 +38,11 @@ sits on is for you to decide with file permissions and disk encryption. On Windo
 permissions of the folder that holds them and Karazhan claims no guard there. Do not commit a tower; the
 `.gitignore` it carries, which holds `*`, is only a guard against an accident.
 
+Once a `sync` has embedded them, the tower also holds a vector of each passage, made from its text, title
+and headings. Treat a vector as a copy of that text, not as something anonymous: an embedding can leak what
+it was made from (words and topics can be inferred from it, and a guessed text can be confirmed). The
+vectors are made on your machine, from the redacted text. A `karazhan export` and the backups carry them.
+
 Some files are never indexed whatever an ignore file says (`.env`, `*.pem`, `*.key`, `id_rsa` and others;
 the list is in `README.md`). That is a convenience, not a guarantee: a secret in any other file is read.
 
@@ -95,7 +100,9 @@ the rows in one transaction, overwrites the deleted pages (`secure_delete`), emp
 (a `TRUNCATE` checkpoint) and rebuilds the file (`VACUUM`), so neither the tower file nor its log keeps the
 text. In the same transaction as the delete it merges the full-text index (FTS5 `optimize`), which
 otherwise keeps the terms of a removed passage in its segments; the index's own `secure-delete` option
-needs SQLite 3.42 and is not used. If that transaction is refused, nothing is purged and `purge` says so.
+needs SQLite 3.42 and is not used. A passage's vector is deleted in the same transaction as the passage, and
+its pages are overwritten and rebuilt like the others. If that transaction is refused, nothing is purged and
+`purge` says so.
 When another process is reading the tower and prevents the rest, `purge` fails with a message rather than
 claim a scrub it did not do. Pages that a build without `secure_delete` (before this release) freed are
 scrubbed only by a `purge` that removes something, which rebuilds the file (`VACUUM`); one that matches
@@ -139,6 +146,12 @@ them; treat what it returns as untrusted document text.
 ### Offline by default
 
 Indexing, searching, evaluating and the tests make no network call; nothing leaves the machine unless you
-switch on a remote source or a model download explicitly. `karazhan eval pull` is such a switch: it downloads
-a public benchmark from its fixed address, keeps it only if its size and SHA-256 are the pinned ones, and
-sends nothing about you or your files.
+switch on a remote source or a download explicitly. Two commands are such a switch, and the only ones that
+use the network: `karazhan eval pull` downloads a public benchmark from its fixed address, and
+`karazhan model pull` the embedding model from Hugging Face at a fixed commit: IBM's model in the ONNX
+conversion that Hugging Face publishes (also `pull_benchmark` and `pull_model` in Python). Each file is kept only if its size and SHA-256 are the pinned ones, and nothing
+about you or your files is sent. The model is data that onnxruntime, a native library, reads; the checksums
+say that it is the file that was pinned, not that the file is harmless. onnxruntime has telemetry that
+starts as it is imported, unless `ORT_DISABLE_TELEMETRY=1` is set by then: Karazhan sets that variable in its
+process (child processes inherit it) before it imports onnxruntime. A Python program that imports
+onnxruntime itself before Karazhan does must set the variable before that import.

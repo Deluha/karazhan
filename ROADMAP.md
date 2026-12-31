@@ -110,8 +110,8 @@ Phase 6 on, not first at release.
 | Tower size | up to 100,000 passages (roughly 10,000 documents) on a laptop |
 | Lexical search, 95th percentile, warm process | under 100 ms at the size above |
 | Hybrid search, 95th percentile, warm process (Python API, MCP server) | under 500 ms at the size above, exact vector search, no approximate index |
-| One-shot command (`karazhan search`, cold start) | set at the Phase 8 sign-off from measurement; it pays interpreter start, model load and vector load |
-| Indexing throughput with embeddings | set at the Phase 8 sign-off; embedding is resumable after an interruption |
+| One-shot command (`karazhan search`, cold start) | under 2 s at the size above; it pays interpreter start, model load and vector load (set in Phase 8) |
+| Indexing throughput with embeddings | at least 15 passages a second; embedding is resumable after an interruption (set in Phase 8) |
 | Re-sync of an unchanged source | no document re-parsed, no passage re-embedded; a renamed file and an unchanged passage of an edited file are not re-embedded either |
 | Platforms | Linux, macOS and Windows, tested in CI from Phase 1 |
 
@@ -138,8 +138,8 @@ Phase 6 on, not first at release.
 | 5 — Maiden of Virtue: hygiene | Merged | [#7](https://github.com/Deluha/karazhan/pull/7) |
 | 6 — Attumen: lexical search | Merged | [#8](https://github.com/Deluha/karazhan/pull/8) |
 | 6.1 — Corrections after the review | Merged | [#9](https://github.com/Deluha/karazhan/pull/9) |
-| 7 — Chess Event: evaluation | In review | [#12](https://github.com/Deluha/karazhan/pull/12) |
-| 8 — Shade of Aran: embeddings and vector search | Not started | |
+| 7 — Chess Event: evaluation | Merged | [#12](https://github.com/Deluha/karazhan/pull/12) |
+| 8 — Shade of Aran: embeddings and vector search | In review | [#13](https://github.com/Deluha/karazhan/pull/13) |
 | 9 — Medivh: the query engine | Not started | |
 | 10 — Netherspite: the MCP server | Not started | |
 | 11 — Release v0.1.0 | Not started | |
@@ -766,6 +766,67 @@ session surveys the current options); its runtime (*confirmed 2026-11-25:* ONNX 
 dependency); the vector storage (*confirmed 2026-11-25:* float32 and exact search with `numpy`, no
 approximate index in v0.1; packing and optional quantisation *confirmed 2026-11-25* as the direction, their form shown at sign-off); batch size; the chunk size target
 of Phase 4 confirmed against the model's input limit.
+
+Decided under the delegation (2026-12-31):
+
+- Default model: `granite-embedding-small-english-r2` (IBM, Apache-2.0, English, 47M parameters, 384 dimensions,
+  no prefixes), in the int8 ONNX conversion of `onnx-community`, about 55 MB, pinned by revision, size and SHA-256.
+  Input limit 2,048 tokens of the 8,192 it takes; no passage of the three sets is longer. nDCG at 10 of vector
+  search alone, among small CPU models with an open licence (int8 where named, else float32):
+
+  | Model | Bundled | Paraphrase stratum | SciFact | NFCorpus |
+  |---|---|---|---|---|
+  | granite-embedding-small-english-r2, int8 | 0.647 | 0.280 | 0.733 | 0.341 |
+  | snowflake-arctic-embed-s | 0.609 | 0.133 | | |
+  | bekko-embedding-v1-a25m, the mixed-precision file its authors ship | 0.601 | 0.140 | | |
+  | bge-small-en-v1.5 | 0.599 | 0.142 | | |
+  | mdbr-leaf-ir, int8 | 0.597 | 0.183 | 0.696 | 0.346 |
+  | bekko-embedding-v1-a8m, the same | 0.580 | 0.098 | | |
+  | all-MiniLM-L6-v2 | 0.569 | 0.196 | | |
+  | snowflake-arctic-embed-xs | 0.567 | 0.151 | | |
+  | e5-small-v2 | 0.564 | 0.064 | | |
+  | lexical search | 0.635 | 0.000 | 0.687 | 0.313 |
+
+  All read 512 tokens there (all-MiniLM-L6-v2 256). Only the best and the fastest went on to the held-out sets. Against
+  mdbr-leaf-ir the chosen model is better on the bundled set [+0.014, +0.083] and SciFact [+0.009, +0.063] and no
+  different on NFCorpus [−0.022, +0.009]. It indexes at about a third of its speed (28 against 87 passages a second
+  on four cores), which a tower pays once.
+- Vector search as shipped, against lexical search, by `karazhan eval` (nDCG at 10 and recall at 10, with the interval):
+
+  | Set | nDCG at 10 | Recall at 10 |
+  |---|---|---|
+  | Bundled | 0.635 → 0.652 [−0.029, +0.064] | 0.702 → 0.764 [+0.011, +0.114] |
+  | SciFact | 0.687 → 0.741 [+0.016, +0.091] | 0.818 → 0.865 [+0.004, +0.089] |
+  | NFCorpus | 0.313 → 0.344 [+0.011, +0.052] | 0.148 → 0.168 [+0.008, +0.033] |
+
+  On the bundled set it gains on paraphrases (0.000 → 0.290) and loses on exact identifiers (0.939 → 0.782
+  [−0.253, −0.068]), which is what Phase 9's fusion is for.
+- Languages (O5): English. Another language is found by its words only.
+- Runtime: `onnxruntime` and `numpy`, the two packages of the extra `karazhan[embeddings]`. The tokenizer is the project's
+  own, on the standard library: it gives the reference's tokens on all 14,223 texts of the three sets, and the `tokenizers`
+  package would bring `huggingface-hub`, a network library. `onnxruntime` has no wheel for Intel macOS or musl Linux.
+- One text runs at a time: the int8 weights make a vector depend on the texts batched with it, and a batch was no faster.
+- What is embedded: the document's own title, the heading path and the text, against the text alone 0.630 → 0.653
+  [+0.002, +0.044] on the bundled set. A title that is only the file name is left out, so a rename costs nothing.
+- Chunk sizes confirmed at 200, 300 and 40 words. On the bundled set with the default model, 140 words scored
+  0.632 [−0.045, +0.003] and 300 words 0.650 [−0.025, +0.020] against 0.653. Neither is better, so neither went on to the
+  held-out sets.
+- The passages of short front matter stay as they are: no document of the bundled corpus has front matter, so there is no
+  evidence to change them on.
+- Storage: migration `0005`, one row per passage with its float32 vector. 100,000 vectors load in 0.25 s and are searched
+  in 20 ms, so there is no packed layout and no quantisation. A tower holds the vectors of one model, named in its
+  fingerprint; `sync --reembed` replaces them. A batch is 32 passages, one transaction.
+- The envelope's two open targets, from measurement on its reference hardware by `retrieval.yml` (2026-12-31): the 3,156
+  passages of the bundled corpus were embedded in 130 s, 24 a second, so 15 a second is the target and a full
+  tower takes over an hour, once. A one-shot vector search of that corpus took 0.53 to 0.57 s, a lexical one 0.11 s.
+  At 100,000 passages `ci-latency` loads the vectors in 0.34 s and searches them in 10 ms at p95; the whole command was
+  timed at that size on the development machine only, 1.0 s, so 2 s is the target.
+- `[embedding] model` (`auto`, `none` or a name; `KARAZHAN_EMBEDDING_MODEL`, no flag). `auto` embeds once the extra is installed
+  and the model pulled, and says nothing before.
+- `karazhan model pull`, `karazhan search --mode lexical|vector` and `karazhan eval --mode` with their Python forms. Lexical stays
+  the default mode until Phase 9 fuses the two.
+- The offline gate scores the vector mode with the hashing embedder, which guards the plumbing, the chunker and what is
+  embedded. The real model is scored by `retrieval.yml`, weekly and on the label `real-model`; it reports and does not gate.
 
 ### Phase 9 — Medivh: the query engine
 

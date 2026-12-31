@@ -26,6 +26,7 @@ from karazhan import (
     TowerNotFoundError,
     _moroes,
 )
+from karazhan._embedders import EMBEDDERS
 from karazhan._errors import ConfigError, TowerExistsError
 from karazhan._tower import (
     CONFIG_TEMPLATE,
@@ -186,6 +187,7 @@ def test_the_template_is_the_default_configuration(tmp_path: Path) -> None:
     assert tomllib.loads(CONFIG_TEMPLATE) == {
         "store": {"journal_mode": "auto"},
         "sync": {"max_file_size": 1024**2},
+        "embedding": {"model": "auto"},
     }
     assert load_config(layout, {}) == load_config(Layout(tmp_path / "none"), {})
     assert load_config(layout, {}).journal_mode == "auto"
@@ -218,6 +220,7 @@ def test_an_empty_file_or_table_means_the_default(tmp_path: Path) -> None:
     [
         ("[store]\nsize = 3\n", "store.size"),
         ("[sync]\nlimit = 3\n", "sync.limit"),
+        ('[embedding]\nname = "x"\n', "embedding.name"),
         ('[index]\nmode = "x"\n', "index"),
         ('journal_mode = "wal"\n', "journal_mode"),
     ],
@@ -271,6 +274,35 @@ def test_a_bad_size_limit_in_the_environment_names_the_variable(value: str) -> N
         load_config(Layout(Path("nowhere")), {"KARAZHAN_MAX_FILE_SIZE": value})
 
 
+def test_the_embedding_model_is_auto_unless_the_file_or_the_environment_says_otherwise(
+    tmp_path: Path,
+) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text('[embedding]\nmodel = "none"\n', encoding="utf-8")
+
+    assert load_config(Layout(tmp_path / "none"), {}).embedding_model == "auto"
+    assert load_config(layout, {}).embedding_model == "none"
+    for name in ("auto", *EMBEDDERS):
+        assert load_config(layout, {"KARAZHAN_EMBEDDING_MODEL": name}).embedding_model == name
+    assert load_config(layout, {"KARAZHAN_EMBEDDING_MODEL": ""}).embedding_model == "none"
+
+
+@pytest.mark.parametrize("value", ['"bert"', '""', "3", '["hashing"]'])
+def test_an_unknown_embedding_model_in_the_file_names_the_key_and_the_file(
+    tmp_path: Path, value: str
+) -> None:
+    layout = create_layout(tmp_path, {})
+    layout.config.write_text(f"[embedding]\nmodel = {value}\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=r"model in .*config.toml is .*; use one of auto, none, "):
+        load_config(layout, {})
+
+
+def test_an_unknown_embedding_model_in_the_environment_names_the_variable() -> None:
+    with pytest.raises(ConfigError, match=r"KARAZHAN_EMBEDDING_MODEL is 'bert'; use one of"):
+        load_config(Layout(Path("nowhere")), {"KARAZHAN_EMBEDDING_MODEL": "bert"})
+
+
 def test_a_store_that_is_not_a_table_is_an_error(tmp_path: Path) -> None:
     layout = create_layout(tmp_path, {})
     layout.config.write_text("store = 3\n", encoding="utf-8")
@@ -318,6 +350,7 @@ def test_the_public_names_are_the_ones_the_facade_lists() -> None:
         "Difference",
         "DoctorCheck",
         "DoctorReport",
+        "EmbeddingReport",
         "EvalComparison",
         "EvalReport",
         "ExportResult",
@@ -344,6 +377,7 @@ def test_the_public_names_are_the_ones_the_facade_lists() -> None:
         "compare",
         "evaluate_set",
         "pull_benchmark",
+        "pull_model",
     }
     assert all(hasattr(karazhan, name) for name in karazhan.__all__)
     assert issubclass(TowerNeedsMigrationError, KarazhanError)
@@ -427,6 +461,9 @@ def test_the_status_of_a_new_tower(tmp_path: Path) -> None:
         "passages": 0,
         "fingerprint": status.fingerprint,
         "stale_documents": 0,
+        "vectors": 0,
+        "truncated_vectors": 0,
+        "stale_vectors": 0,
     }
     json.dumps(status.to_dict())
 
@@ -460,6 +497,7 @@ def test_a_doctor_report_of_a_sound_tower(tmp_path: Path, monkeypatch: pytest.Mo
         "integrity",
         "orphans",
         "index",
+        "vectors",
         "meta",
         "journal",
         "permissions",
@@ -472,6 +510,7 @@ def test_a_doctor_report_of_a_sound_tower(tmp_path: Path, monkeypatch: pytest.Mo
         "integrity": "ok",
         "orphans": "ok",
         "index": "ok",
+        "vectors": "skip",
         "meta": "ok",
         "journal": "ok",
         "permissions": "skip" if sys.platform == "win32" else "ok",
@@ -979,5 +1018,5 @@ def test_a_missing_meta_table_fails_one_check_and_the_others_still_report(tmp_pa
         "orphans",
     ]
     assert check_named(report, "integrity").status == "ok"
-    assert len(report.checks) == 9
+    assert len(report.checks) == 10
     assert not report.ok

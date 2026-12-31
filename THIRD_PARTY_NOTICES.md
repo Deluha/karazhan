@@ -1,13 +1,24 @@
 # Third-party notices
 
-Karazhan itself is under the MIT license ([`LICENSE`](LICENSE)). This file lists what the repository holds
-that others wrote. A run-time dependency is not copied here; it carries its own licence.
+Karazhan itself is under the MIT license ([`LICENSE`](LICENSE)). This file lists what the repository holds,
+and what a command downloads, that others wrote. A run-time dependency is not copied here; it carries its own
+licence.
 
 ## In the published package
 
 The secret-redaction rules, `src/karazhan/_redaction/gitleaks.toml`, are the default configuration of
 [gitleaks](https://github.com/gitleaks/gitleaks) v8.30.1, unchanged, under the MIT license, which stands
 beside it as `LICENSE-gitleaks`.
+
+## Downloaded, not shipped
+
+The embedding model that `karazhan model pull` fetches is neither in the repository nor in the published
+package: it goes from its publisher to your cache.
+
+| What | By | Licence | Where |
+|---|---|---|---|
+| `granite-embedding-small-english-r2`, the model | IBM | Apache-2.0 | <https://huggingface.co/ibm-granite/granite-embedding-small-english-r2> |
+| Its ONNX conversion, which is what is downloaded, at commit `1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8`: the tokenizer and the int8 ONNX weights (about 55 MB) | Hugging Face (`onnx-community`) | Apache-2.0 | <https://huggingface.co/onnx-community/granite-embedding-small-english-r2-ONNX> |
 
 ## In the repository only
 

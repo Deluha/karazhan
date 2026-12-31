@@ -7,6 +7,7 @@ import hashlib
 import os
 import sys
 import tempfile
+from collections.abc import Callable
 from http.client import HTTPException, HTTPMessage  # noqa: TID251 - this module downloads
 from pathlib import Path
 from typing import IO
@@ -18,7 +19,7 @@ from urllib.request import (  # noqa: TID251 - this module is the one that downl
     build_opener,
 )
 
-from karazhan._errors import KarazhanError, printable
+from karazhan._errors import KarazhanError, printable, reason
 
 CACHE_ENV = "KARAZHAN_CACHE"
 CHUNK_BYTES = 1 << 16
@@ -49,6 +50,36 @@ def cache_directory() -> Path:
     except RuntimeError as error:  # Path.home() found none
         raise KarazhanError(f"no home directory for the cache; set {CACHE_ENV}") from error
     return base / "karazhan"
+
+
+def pull_into_place(
+    target: Path, is_whole: Callable[[Path], bool], what: str, build: Callable[[Path], Path]
+) -> Path:
+    """The folder ``target``, made by ``build`` unless it is already whole.
+
+    ``build`` is given an empty folder beside the target and returns the folder to move there. The
+    move comes last, so an interrupted pull leaves nothing that looks whole.
+    """
+    if is_whole(target):
+        return target
+    try:
+        if os.path.lexists(target):
+            if is_whole(target):  # another pull finished since the check above
+                return target
+            raise KarazhanError(f"{target} is not a whole {what}; remove it and pull again")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=f".{target.name}-", dir=target.parent, ignore_cleanup_errors=True
+        ) as scratch:
+            built = build(Path(scratch))
+            try:
+                os.replace(built, target)
+            except OSError:
+                if not is_whole(target):  # else another pull got there first
+                    raise
+    except OSError as error:
+        raise KarazhanError(f"cannot write {target}: {reason(error)}") from error
+    return target
 
 
 class _Redirects(HTTPRedirectHandler):

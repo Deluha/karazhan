@@ -6,8 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from karazhan import _moroes
-from karazhan._errors import KarazhanError
-from karazhan._parsers import PARSERS
+from karazhan._parsers import require_types
 
 # Phase 7's sweep confirmed it (ROADMAP.md, Phase 7). Migration 0004 spells the same text, and a
 # test pins the two together: a change of it ships as a migration that rebuilds the index.
@@ -42,11 +41,13 @@ class SearchResult:
     """A passage a search found, with where it is and which version of the content it came from.
 
     ``citation`` names it as ``SOURCE/PATH:START-END``, or ``SOURCE/PATH:N`` when it is one line;
-    the path is the document's in its source, with ``/`` between folders. ``score`` is the negated
-    BM25 (higher is better) and compares only between the results of one query. ``snippet`` is the
-    part of the text around the match, cut with ``...``. ``content_hash`` and ``synced_at`` are the
-    document's; ``revision`` and ``revision_dirty`` the source's as of its last sync, None for a
-    folder, so a surface can tell that the source has changed since.
+    the path is the document's in its source, with ``/`` between folders. ``score`` is higher for a
+    better result and compares only between the results of one query: the negated BM25 in a lexical
+    search, the cosine of the query's vector and the passage's in a vector search. ``snippet`` is
+    the part of the text around the match, or in a vector search its first words, cut with ``...``.
+    ``content_hash`` and ``synced_at`` are the document's; ``revision`` and ``revision_dirty`` the
+    source's as of its last sync, None for a folder, so a surface can tell that the source has
+    changed since.
     """
 
     source: str
@@ -88,6 +89,25 @@ class SearchResult:
             "revision": self.revision,
             "revision_dirty": self.revision_dirty,
         }
+
+
+def search_result(hit: _moroes.Hit) -> SearchResult:
+    """The result of a hit of the store, whichever search ranked it."""
+    return SearchResult(
+        source=hit.source,
+        path=hit.path,
+        title=hit.title,
+        heading_path=tuple(json.loads(hit.heading_path)),
+        start_line=hit.start_line,
+        end_line=hit.end_line,
+        text=hit.text,
+        snippet=hit.snippet,
+        score=hit.score,
+        content_hash=hit.content_hash,
+        synced_at=hit.synced_at,
+        revision=hit.revision,
+        revision_dirty=hit.revision_dirty,
+    )
 
 
 def tokenizer_fingerprint() -> dict[str, object]:
@@ -208,26 +228,7 @@ def search(
     narrows nothing. An unknown source raises ``SourceNotFoundError`` and an unknown type
     ``KarazhanError``.
     """
-    for name in types:
-        if name not in PARSERS:
-            raise KarazhanError(f"no file type named {name!r}; the types are {', '.join(PARSERS)}")
+    require_types(types)
     _moroes.require_sources(connection, sources)
     filters = _moroes.Filters(tuple(sources), tuple(paths), tuple(types))
-    return [
-        SearchResult(
-            source=hit.source,
-            path=hit.path,
-            title=hit.title,
-            heading_path=tuple(json.loads(hit.heading_path)),
-            start_line=hit.start_line,
-            end_line=hit.end_line,
-            text=hit.text,
-            snippet=hit.snippet,
-            score=hit.score,
-            content_hash=hit.content_hash,
-            synced_at=hit.synced_at,
-            revision=hit.revision,
-            revision_dirty=hit.revision_dirty,
-        )
-        for hit in _matches(connection, query, limit, filters)
-    ]
+    return [search_result(hit) for hit in _matches(connection, query, limit, filters)]

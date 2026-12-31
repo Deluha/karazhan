@@ -11,6 +11,35 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - The `karazhan` package and command: `karazhan --version` and `python -m karazhan`. Python 3.11 to 3.14 on
   Linux, macOS and Windows; SQLite 3.37.2 or later.
 - Karazhan needs click 8.2 or later (its one run-time dependency).
+- The optional extra `karazhan[embeddings]` (numpy 2.3.2 or later, onnxruntime 1.24.1 or later), and
+  `karazhan model pull [NAME] [--json]`, also `pull_model` in Python: it downloads the embedding model
+  `granite-embedding-small-english-r2` (IBM, Apache-2.0, English, about 55 MB), in Hugging Face's ONNX
+  conversion of it at a fixed commit, into `KARAZHAN_CACHE` or the platform's cache folder, each file checked
+  by size and SHA-256. Nothing downloads it implicitly, and only vector search uses its vectors. The extra
+  does not install on Intel macOS or musl Linux, for which onnxruntime publishes no wheel.
+- Vector search: `karazhan search --mode lexical|vector` and `Tower.search(..., mode=)`, by default
+  `lexical`. `vector` finds the passages nearest the query in meaning, by exact cosine over the stored
+  vectors, with the same filters and citations; its `score` is the cosine and its `snippet` the first 24
+  words of the passage, at most 400 characters. It says in one line what is missing (the extra, the model, the vectors, or
+  `sync --reembed` for vectors of another model or setting), and warns of passages without a vector. A
+  `Tower` keeps the model and the vectors in memory and loads them again after a change. Keyword search
+  needs neither numpy nor the model.
+- `karazhan eval --mode lexical|vector`, `Tower.evaluate(golden, mode=)` and `evaluate_set(where, mode=)`
+  score either way of searching; a `--baseline` of the other mode is compared, and a note names both. The
+  retrieval gate of `tools/verify.py` scores vector search too, with the hashing embedder and no download,
+  against `tests/evaluation/baseline-vector.json`.
+- Shade of Aran, embeddings: `karazhan sync` now embeds every passage that has no vector, after the
+  documents, when the model is pulled and the extra installed: its title, heading path and text together,
+  in resumable batches of 32. A renamed file and an unchanged passage are not embedded again; a passage
+  longer than the model reads is counted and reported. New: the configuration key `[embedding] model` and
+  `KARAZHAN_EMBEDDING_MODEL` (`auto`, the default, `none` or a model's name); `sync --reembed` and
+  `Tower.sync(reembed=True)`, for vectors made by another model or setting, which a plain sync leaves and
+  warns of and which are deleted only once the model has embedded a first text; `SyncReport.embedding` with the new `EmbeddingReport`, and `embedding` in `sync --json` (null
+  when nothing embeds); `vectors`, `truncated_vectors` and `stale_vectors` in `status`; a `vectors` check in
+  `doctor`.
+- Schema 5 (`0005_vectors.sql`): a `vectors` table, one vector per passage, which goes when its passage
+  does; `karazhan migrate` upgrades a tower made by an earlier build, after a backup. `meta.fingerprint`
+  records the `embedding` model and settings once a sync has embedded.
 - The stability policy in `README.md`: what is public, and how it may change while the version is 0.x.
 - The engineering base: a locked development environment set up by `tools/setup_dev_env.py`; lint, format,
   strict type and test gates with an offline guard and a 90 % branch-coverage floor, run together by
@@ -22,7 +51,7 @@ while the version is 0.x, a minor release may break a public item, and the entry
   MRR and nDCG at 10, per stratum and overall; `--baseline REPORT` compares with an earlier `--json` report
   and says, by a bootstrap interval, whether a difference is significant. `karazhan eval pull scifact` (or
   `nfcorpus`) downloads a public benchmark, pinned by checksum, into `KARAZHAN_CACHE` or the platform's
-  cache folder; it is the one command that uses the network. Python: `Tower.evaluate`, `evaluate_set`,
+  cache folder; it and `model pull` are the commands that use the network. Python: `Tower.evaluate`, `evaluate_set`,
   `compare`, `pull_benchmark`, `EvalReport`, `EvalComparison`, `Difference`, `QuestionScore` and `Scores`.
 - The regression gate: `tools/verify.py` scores the bundled evaluation set and fails when nDCG at 10 or
   recall at 10 drops significantly below the committed baseline.

@@ -44,6 +44,26 @@ def test_git_tests_leave_the_callers_repository_alone(tmp_path: Path) -> None:
     assert git(decoy, "for-each-ref") == before
 
 
+def test_onnxruntime_is_told_not_to_report_before_the_tests_are_collected() -> None:
+    """The offline guard cannot see what native code opens, so the set-up switches it off."""
+    code = (
+        "import os; from tests import conftest; conftest.pytest_configure(None);"
+        " print(os.environ['ORT_DISABLE_TELEMETRY'])"
+    )
+    environment = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+
+    done = subprocess.run(  # noqa: S603 - this interpreter, running the lines above
+        [sys.executable, "-c", code],
+        cwd=verify.ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert done.stdout == "1\n"
+
+
 def test_no_test_decodes_undecodable_bytes_outside_the_helper() -> None:
     """``os.fsdecode(b"\\xff")`` raises on Windows, at import when it sits at module level.
 

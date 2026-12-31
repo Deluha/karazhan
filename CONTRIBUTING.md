@@ -13,7 +13,8 @@ python tools/setup_dev_env.py
 
 This is the one documented path: it installs the locked development environment into `.venv` (from
 `uv.lock`) and the git hooks of `.pre-commit-config.yaml`. A dev container in `.devcontainer/` runs the same
-script.
+script. The environment holds the `embeddings` extra, so it needs a platform that onnxruntime has wheels for:
+there is none for Intel macOS or musl Linux.
 
 ## QA gates
 
@@ -31,29 +32,33 @@ It runs every gate with the development environment and prints one pass/fail tab
 | guidance | `tools/check_guidance_integrity.py`: the agent guidance's links, budget and routing |
 | docs-sync | `tools/check_docs_sync.py`: a change under `src/karazhan/` moves `README.md` |
 | types | `mypy` in strict mode, for Linux, Windows and macOS |
-| retrieval | `tools/check_retrieval.py`: search on the bundled evaluation set is not significantly worse than its baseline |
+| retrieval | `tools/check_retrieval.py`: each mode of search on the bundled evaluation set is not significantly worse than its baseline |
 | tests | `pytest` with branch coverage of at least 90 % |
 
-The `retrieval` gate fails when the overall nDCG at 10 or recall at 10 on `tests/evaluation/` is significantly
-worse than the committed `baseline-lexical.json` (a bootstrap interval, not a raw difference), or when that
-baseline was made from another set or mode.
+The `retrieval` gate fails when, for a mode of search, the overall nDCG at 10 or recall at 10 on
+`tests/evaluation/` is significantly worse than its committed `baseline-lexical.json` or `baseline-vector.json`
+(a bootstrap interval, not a raw difference), or when that baseline was made from another set or mode. It
+scores vector search with the hashing embedder, which needs no download: that guards the plumbing, the
+chunker and what is embedded, not the real model.
 
 Update the baseline only after a change to the set, a significant gain, or a drop the maintainer has signed
 off: run `python tools/check_retrieval.py --update` and commit the new file. After a drop that is not
 significant, leave it, so that losses add up against it. On the same set `--update` refuses to write a lower
-nDCG or recall at 10; `--accept-drop` overrides that, for a drop that is signed off.
+nDCG or recall at 10; `--accept-drop MODE` overrides that for one mode, whose drop is signed off, and is
+given once for each such mode. A baseline that is kept does not stop the others from being written, and the
+command then exits 1.
 
 Tests run offline: from start-up, `tests/conftest.py` makes any host name lookup, and any connection or
-datagram to an address other than this machine, fail (its docstring names the one known gap). The hooks scan
+datagram to an address other than this machine, fail (its docstring names the known gaps). The hooks scan
 staged changes for secrets and run ruff at commit, and run the fast tests at push. CI runs the gates on
 Linux, macOS and Windows with every supported Python version, on the lowest declared dependency versions
 and on the oldest supported SQLite, then scans the history for secrets and audits the workflows; on a
 pull request it also checks that the docs moved with the code (`[skip-docs]` on its own line in a commit
 body exempts that commit). A pull request merges only when the `CI gate` check passes.
 
-The latency check of the design envelope (lexical search over a generated tower of 100,000 passages, 95th
-percentile under 100 ms, failing at 200 ms) is not one of the gates of `tools/verify.py`: it builds the
-tower, which takes about half a minute, so `tests/test_latency.py` is skipped unless asked for, and CI runs
+The latency check of the design envelope (search over a generated tower of 100,000 passages, 95th percentile:
+lexical under 100 ms, failing at 200 ms; vector, on random vectors and without a model, failing at 250 ms) is
+not one of the gates of `tools/verify.py`: it builds the tower, which takes about a minute, so `tests/test_latency.py` is skipped unless asked for, and CI runs
 it as `ci-latency`. Run it with the figures shown:
 
 ```bash

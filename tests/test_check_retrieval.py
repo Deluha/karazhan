@@ -2,15 +2,17 @@
 
 import json
 import re
+import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from karazhan import Difference, EvalComparison, SearchResult, _attumen, _moroes
+from karazhan import Difference, EvalComparison, SearchResult, _aran, _attumen, _moroes
 from karazhan._benchmarks import set_digest
 from karazhan._chess import Question, load_golden, load_report
+from karazhan._embedders import NEEDS_EXTRA, HashingEmbedder
 from tests._sets import question as golden_question
 from tests._sets import write_set
 from tools import check_retrieval
@@ -54,6 +56,37 @@ def test_scores_equal_to_the_baseline_pass(root: Path, capsys: pytest.CaptureFix
     assert err == ""
 
 
+@pytest.mark.parametrize("model", ["none", "auto"])
+def test_the_vector_mode_is_scored_with_the_hashing_embedder_whatever_the_environment_says(
+    model: str, root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("KARAZHAN_EMBEDDING_MODEL", model)
+
+    assert run(root, "--update") == 0
+    assert run(root) == 0
+
+    baseline = load_report(check_retrieval.baseline_path(root, "vector"))
+    assert baseline.mode == "vector"
+    assert baseline.fingerprint["embedding"] == {
+        **HashingEmbedder().fingerprint(),
+        "template": _aran.TEMPLATE_VERSION,
+    }
+    assert "retrieval, vector: small 2" in capsys.readouterr().out
+
+
+def test_without_numpy_the_vector_mode_fails_with_the_remedy(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(root, "--update")
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    capsys.readouterr()
+
+    assert run(root) == 1
+    out = capsys.readouterr().out
+    assert f"retrieval: vector: {NEEDS_EXTRA}" in out
+    assert "overall  recall_at_10  1.0000  1.0000     +0.0000" in out  # the lexical mode ran
+
+
 def test_a_significant_drop_fails_and_names_the_remedy(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -91,24 +124,66 @@ def test_update_keeps_the_higher_baseline_until_the_drop_is_accepted(
     out = capsys.readouterr().out
     assert baseline.read_bytes() == higher
     assert "baseline not written, as ndcg_at_10 and recall_at_10 would go down" in out
-    assert check_retrieval.ACCEPT_DROP in out
+    assert f'{check_retrieval.ACCEPT_DROP} lexical"' in out
     assert ("needs the owner's sign-off" in out) == significant
 
-    assert run(root, "--update", "--accept-drop") == 0
+    assert run(root, "--update", "--accept-drop", "lexical") == 0
     out = capsys.readouterr().out
     assert baseline.read_bytes() != higher
     assert ("needs the owner's sign-off" in out) == significant
-    assert out.endswith(f"baseline written to {baseline}\n")
+    assert f"baseline written to {baseline}\n" in out
 
 
 def test_accepting_a_drop_goes_with_update_only(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit) as stopped:
-        run(root, "--accept-drop")
+        run(root, "--accept-drop", "lexical")
 
     assert stopped.value.code == 2
     assert "--accept-drop goes with --update" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--accept-drop"], "expected one argument"),
+        (["--accept-drop", "hybrid"], "invalid choice: 'hybrid'"),
+    ],
+)
+def test_accepting_a_drop_names_a_mode(
+    arguments: list[str], message: str, root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        run(root, "--update", *arguments)
+
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_a_drop_accepted_in_one_mode_keeps_the_baseline_of_the_other(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(root, "--update")
+    lexical = check_retrieval.baseline_path(root, "lexical")
+    vector = check_retrieval.baseline_path(root, "vector")
+    lexical_before, vector_before = lexical.read_bytes(), vector.read_bytes()
+    lose(monkeypatch, "otter")  # one question of three: not significant, so the gate passes
+    monkeypatch.setattr(_aran.Vectors, "nearest", lambda *args, **kwargs: [])
+    capsys.readouterr()
+
+    assert run(root) == 1
+    assert f'{check_retrieval.ACCEPT_DROP} vector"' in capsys.readouterr().out
+
+    assert run(root, "--update", "--accept-drop", "vector") == 1
+    out = capsys.readouterr().out
+    assert lexical.read_bytes() == lexical_before
+    assert vector.read_bytes() != vector_before
+    assert "lexical: baseline not written" in out
+    assert f"vector: baseline written to {vector}" in out
+
+    assert run(root, "--update", "--accept-drop", "vector", "--accept-drop", "lexical") == 0
+    assert lexical.read_bytes() != lexical_before
 
 
 def test_a_baseline_of_another_mode_fails_until_it_is_updated(
@@ -170,7 +245,7 @@ def test_a_gain_beside_a_lower_metric_warns_that_update_will_refuse(
     advice = capsys.readouterr().err
     assert "ndcg_at_10 significantly better than the baseline, but recall_at_10 is lower" in advice
     assert f'"{check_retrieval.UPDATE}" will refuse' in advice
-    assert f'"{check_retrieval.ACCEPT_DROP}" needs the maintainer\'s sign-off' in advice
+    assert f'"{check_retrieval.ACCEPT_DROP} lexical" needs the maintainer\'s sign-off' in advice
 
     assert run(root, "--update") == 1
     assert "baseline not written, as recall_at_10 would go down" in capsys.readouterr().out
@@ -184,7 +259,7 @@ def test_a_set_without_an_answered_question_is_a_problem_not_a_crash(
     run(tmp_path, "--update")  # there is no baseline yet to compare with
     capsys.readouterr()
 
-    for arguments in ((), ("--update",), ("--update", "--accept-drop")):
+    for arguments in ((), ("--update",), ("--update", "--accept-drop", "lexical")):
         assert run(tmp_path, *arguments) == 1
         assert "lexical: no question of the set has an answer" in capsys.readouterr().out
 

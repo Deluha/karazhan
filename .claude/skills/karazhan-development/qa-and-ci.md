@@ -12,7 +12,7 @@ the steps.
 | `lint`, `format` | `ruff check` and `ruff format --check` on the whole tree |
 | `conventions`, `guidance`, `docs-sync` | The repository's checkers, described in [checkers.md](checkers.md) |
 | `types`, `types-windows`, `types-macos` | `mypy --strict` for each platform's stubs |
-| `retrieval` | `tools/check_retrieval.py`: search scored on the bundled set against the committed baseline |
+| `retrieval` | `tools/check_retrieval.py`: each mode of search scored on the bundled set against its committed baseline, the vector mode with the hashing embedder |
 | `tests` | `pytest` with branch coverage of `src/karazhan`, floor 90 % |
 
 `/verify` runs it. A single test file: `uv run pytest tests/test_cli.py -q`.
@@ -26,7 +26,8 @@ commit; the fast tests (`pytest -x --no-cov`) at push. Never bypass them with `-
 
 | Workflow | Jobs |
 |---|---|
-| `.github/workflows/ci.yml` | `ci-tests` (Linux, macOS, Windows × every supported Python), `ci-tests-lowest`, `ci-tests-oldest-sqlite`, `ci-pre-commit` (every hook, then the pinned history and tree secret scan), `ci-workflows` (actionlint and zizmor), `ci-build`, `ci-build-rehearsal` (the TestPyPI rehearsal's build, nothing published), `ci-docs-sync` (`tools/check_docs_sync.py` against the pull request's base), `ci-latency` (the lexical search latency check on a generated 100,000-passage tower, `KARAZHAN_LATENCY=1`, p95 against the envelope with a 2x margin), all ending in `CI gate`, the one required check |
+| `.github/workflows/ci.yml` | `ci-tests` (Linux, macOS, Windows × every supported Python), `ci-tests-lowest`, `ci-tests-oldest-sqlite`, `ci-pre-commit` (every hook, then the pinned history and tree secret scan), `ci-workflows` (actionlint and zizmor), `ci-build`, `ci-build-rehearsal` (the TestPyPI rehearsal's build, nothing published), `ci-docs-sync` (`tools/check_docs_sync.py` against the pull request's base), `ci-latency` (the search latency check on a generated 100,000-passage tower, `KARAZHAN_LATENCY=1`: lexical p95 against the envelope with a 2x margin, vector p95 under 250 ms on random vectors), all ending in `CI gate`, the one required check |
+| `.github/workflows/retrieval.yml` | `scores` (vector search with the real embedding model against lexical search, on the bundled and the held-out sets) and `speed` (indexing throughput and one-shot search); weekly, by hand, and on a pull request labelled `real-model`; it downloads, reports on the run's summary and is not part of `CI gate` |
 | `.github/workflows/build.yml` | sdist and wheel, metadata check, install-from-wheel smoke test, the tests run from the unpacked sdist |
 | `.github/workflows/release.yml` | Publish by trusted publishing with attestations, in a protected environment |
 

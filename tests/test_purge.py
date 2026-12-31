@@ -404,6 +404,27 @@ def test_a_source_purged_is_gone_from_the_file_too(tower: Tower) -> None:
     assert rows(tower, "PRAGMA freelist_count") == [(0,)]
 
 
+def test_the_vector_of_a_purged_passage_is_gone_from_the_file_too(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KARAZHAN_EMBEDDING_MODEL", "hashing")
+    with Tower.open(home / "tower") as tower:
+        tower.sync()
+        found = rows(
+            tower, "SELECT p.text, v.vector FROM vectors v JOIN passages p ON p.id = v.passage_id"
+        )
+        [gone] = [vector for text, vector in found if GAMMA in str(text)]
+        assert any(cast(bytes, gone) in data for data in tower_files(tower).values())
+
+        tower.purge(text=GAMMA)
+
+        files = tower_files(tower)
+        assert not any(cast(bytes, gone) in data for data in files.values()), sorted(files)
+        assert rows(tower, "SELECT count(*) FROM vectors") == rows(
+            tower, "SELECT count(*) FROM passages"
+        )
+
+
 def test_a_reader_in_the_way_is_said_not_hidden(
     home: Path, journal: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

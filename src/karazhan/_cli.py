@@ -39,10 +39,12 @@ from karazhan import (
     compare,
     evaluate_set,
     pull_benchmark,
+    pull_model,
 )
 from karazhan._benchmarks import BENCHMARKS, benchmark_directory, is_pulled, pulled_to_dict
 from karazhan._chess import METRICS, OVERALL, load_report
 from karazhan._curator import progress
+from karazhan._embedders import EMBEDDERS, is_model_pulled, model_to_dict, pinned_model
 from karazhan._errors import printable, size_text
 from karazhan._parsers import PARSERS
 from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
@@ -50,6 +52,7 @@ from karazhan._tower import (
     BACKUPS_NAME,
     DIRECTORY_NAME,
     MAX_LIMIT,
+    SEARCH_MODES,
     CreateResult,
     results_to_dict,
     sources_to_dict,
@@ -152,6 +155,15 @@ def _sources_text(sources: list[SourceInfo]) -> str:
     )
 
 
+def _vectors_text(status: Status) -> str:
+    text = str(status.vectors)
+    if status.truncated_vectors:
+        text += f", {status.truncated_vectors} of the start of a passage only"
+    if status.stale_vectors:
+        text += f', {status.stale_vectors} stale: run "karazhan sync --reembed"'
+    return text
+
+
 def _status_text(status: Status) -> str:
     built = ", ".join(
         f"{part} {json.dumps(value) if value else '-'}"
@@ -165,6 +177,7 @@ def _status_text(status: Status) -> str:
             ("sources", str(status.sources)),
             ("documents", str(status.documents)),
             ("passages", str(status.passages)),
+            ("vectors", _vectors_text(status)),
             ("built with", built),
             ("stale", str(status.stale_documents) if status.stale_documents else "nothing"),
         ]
@@ -439,6 +452,12 @@ def _sync_text(report: SyncReport, verbose: bool) -> str:
         "revision",
     )
     text = _table(header, rows, right=frozenset(range(1, 9)))
+    if report.embedding is not None:
+        embedded = report.embedding
+        text += (
+            f"\nembedded {_count(embedded.embedded, 'passage')} with {embedded.model}"
+            f" ({_count(embedded.vectors, 'vector')})"
+        )
     if verbose:
         text += "\n\n" + "\n".join(
             f"{s.name}: {s.ignored} ignored, {s.unsupported} unsupported,"
@@ -472,15 +491,28 @@ def _echo_redactions(source_report: SourceSync) -> None:
     help="Also count the ignored files, unsupported types, symbolic links, fallback encodings and"
     " oversized passages of each source, and list the files with secrets redacted.",
 )
+@click.option(
+    "--reembed",
+    is_flag=True,
+    help="Delete every vector and embed all passages again, as after a change of model.",
+)
 def sync(
-    tower_path: Path | None, as_json: bool, names: tuple[str, ...], dry_run: bool, verbose: bool
+    tower_path: Path | None,
+    as_json: bool,
+    names: tuple[str, ...],
+    dry_run: bool,
+    verbose: bool,
+    reembed: bool,
 ) -> None:
     """Bring the index up to date with the sources: all of them, or the NAMEs given.
 
+    Then embed the passages that have no vector, when an embedding model is there to do it.
     Exits 1 if a whole source could not be read, after syncing the others.
     """
+    if reembed and dry_run:
+        raise click.UsageError("--reembed and --dry-run cannot be used together")
     with _progress_line(not as_json), Tower.open(tower_path) as tower:
-        report = tower.sync(names or None, dry_run=dry_run)
+        report = tower.sync(names or None, dry_run=dry_run, reembed=reembed)
     _show(report.to_dict(), as_json, _sync_text(report, verbose))
     if not as_json:
         for source_report in report.sources:
@@ -549,6 +581,13 @@ def _search_text(results: list[SearchResult]) -> str:
     type=click.Choice(sorted(PARSERS)),
     help="Only passages of documents of this file type; repeat for several.",
 )
+@click.option(
+    "--mode",
+    type=click.Choice(SEARCH_MODES),
+    default=SEARCH_MODES[0],
+    show_default=True,
+    help="lexical searches by the words of QUERY; vector by its meaning, with the embedding model.",
+)
 def search(
     tower_path: Path | None,
     as_json: bool,
@@ -557,17 +596,23 @@ def search(
     sources: tuple[str, ...],
     paths: tuple[str, ...],
     types: tuple[str, ...],
+    mode: str,
 ) -> None:
     """Find the passages that best answer QUERY, each with its citation.
 
-    A passage must hold every word of QUERY; when there are fewer than --limit, passages with some
-    of the words fill the rest. "Words in quotes" are a phrase and a word ending in * is a prefix.
+    In a lexical search a passage must hold every word of QUERY; when there are fewer than
+    --limit, passages with some of the words fill the rest. "Words in quotes" are a phrase and a
+    word ending in * is a prefix. With --mode vector the passages nearest QUERY in meaning are
+    found instead, among those that have a vector.
+
     The filters combine: a passage must match one value of each filter given. A QUERY that starts
     with - needs -- before it: karazhan search -- "-the".
     """
     with Tower.open(tower_path) as tower:
         started = time.perf_counter()
-        results = tower.search(query, limit=limit, sources=sources, paths=paths, types=types)
+        results = tower.search(
+            query, limit=limit, sources=sources, paths=paths, types=types, mode=mode
+        )
         milliseconds = int((time.perf_counter() - started) * 1000)
     if as_json:
         _show(results_to_dict(query, results), True, "")
@@ -577,8 +622,9 @@ def search(
         return
     click.echo(_search_text(results))
     if _is_terminal():
+        system = "Shade of Aran" if mode == "vector" else "Attumen"
         click.echo(
-            f"Attumen found {_count(len(results), 'passage')} in {milliseconds} ms", err=True
+            f"{system} found {_count(len(results), 'passage')} in {milliseconds} ms", err=True
         )
 
 
@@ -776,8 +822,15 @@ def _eval_text(
             f" {missing['empty']} returned nothing"
         )
     if earlier is not None and comparison is not None:
-        note = _fingerprint_note(earlier.fingerprint, report.fingerprint)
-        lines += ["", *([note] if note else []), _comparison_text(comparison)]
+        notes = []
+        if earlier.mode != report.mode:
+            notes.append(
+                f"note: the baseline is of {printable(earlier.mode)} search, this run of"
+                f" {printable(report.mode)} search"
+            )
+        if note := _fingerprint_note(earlier.fingerprint, report.fingerprint):
+            notes.append(note)
+        lines += ["", *notes, _comparison_text(comparison)]
     return "\n".join(lines)
 
 
@@ -800,6 +853,11 @@ def _eval_text(
     metavar="REPORT",
     help="Compare with an earlier --json report of the same questions.",
 )
+@click.option(
+    "--mode",
+    type=click.Choice(SEARCH_MODES),
+    help=f"The way of searching to score, as for search. Default: {SEARCH_MODES[0]}.",
+)
 @click.pass_context
 def evaluation(
     ctx: click.Context,
@@ -808,6 +866,7 @@ def evaluation(
     golden: Path | None,
     set_where: str | None,
     baseline: Path | None,
+    mode: str | None,
 ) -> None:
     """Score search against golden questions: --golden FILE or --set SET.
 
@@ -824,12 +883,13 @@ def evaluation(
     if set_where is not None and tower_path is not None:
         raise click.UsageError("--tower does not go with --set, which builds a tower of its own")
     earlier = None if baseline is None else load_report(baseline)
+    mode = mode or SEARCH_MODES[0]  # not the option's default: "eval pull" must see no option
     if golden is not None:
         with Tower.open(tower_path) as tower:
-            report = tower.evaluate(golden)
+            report = tower.evaluate(golden, mode=mode)
     else:
         with _progress_line(not as_json):
-            report = evaluate_set(str(set_where))
+            report = evaluate_set(str(set_where), mode=mode)
     document = report.to_dict()
     comparison = None
     if earlier is not None:
@@ -852,3 +912,23 @@ def eval_pull(as_json: bool, name: str) -> None:
     _show(pulled_to_dict(benchmark, path, downloading), as_json, str(path))
     if not (as_json or downloading):
         click.echo(f"karazhan: {name} is already there; nothing was downloaded", err=True)
+
+
+@main.group("model")
+def model_group() -> None:
+    """The embedding model that vector search uses."""
+
+
+@model_group.command("pull", cls=_TowerlessCommand)
+@click.argument("name", required=False, type=click.Choice(list(EMBEDDERS)))
+def model_pull(as_json: bool, name: str | None) -> None:
+    """Download the embedding model NAME, by default the default model, into the cache.
+
+    Nothing downloads a model implicitly. A model already there is not downloaded again.
+    """
+    model = pinned_model(name)
+    downloading = not is_model_pulled(model)
+    path = pull_model(model.name)  # which says what it downloads, once it is about to
+    _show(model_to_dict(model, path, downloading), as_json, str(path))
+    if not (as_json or downloading):
+        click.echo(f"karazhan: {model.name} is already there; nothing was downloaded", err=True)

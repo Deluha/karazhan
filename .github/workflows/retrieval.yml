@@ -1,0 +1,109 @@
+# Search scored with the real embedding model, which the offline gate of ci.yml cannot do: it downloads
+# the pinned model and the public sets. Weekly, by hand, and on a pull request labelled "real-model".
+# It reports, on the run's summary page, and is not part of "CI gate": it needs hosts CI does not control.
+name: Retrieval with the real model
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, reopened, synchronize]
+
+permissions: {}
+
+# Another label put on the pull request starts a run too, which skips every job: it gets a group of its
+# own, so that it does not cancel the scores.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'real-model' && github.run_id || 'scores' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UV_VERSION: "0.13.13"
+
+jobs:
+  scores:
+    name: scores (${{ matrix.set }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'real-model') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'real-model'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [tests/evaluation, scifact, nfcorpus]
+    env:
+      SET: ${{ matrix.set }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.11"
+      - name: Install the locked environment
+        run: uv sync --locked
+      - name: Fetch the model and the set
+        run: |
+          uv run --no-sync karazhan model pull
+          if [ "$SET" != "tests/evaluation" ]; then
+            uv run --no-sync karazhan eval pull "$SET"
+          fi
+      - name: Score vector search against lexical search
+        run: |
+          uv run --no-sync karazhan eval --set "$SET" --json > "$RUNNER_TEMP/lexical.json"
+          uv run --no-sync karazhan eval --set "$SET" --mode vector \
+            --baseline "$RUNNER_TEMP/lexical.json" | tee "$RUNNER_TEMP/scores.txt"
+          { echo "### $SET"; echo '```'; cat "$RUNNER_TEMP/scores.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # The figures of the design envelope that need the model, on its reference hardware.
+  speed:
+    name: indexing throughput and one-shot search
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'real-model') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'real-model'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      KARAZHAN_TOWER: /tmp/library
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.11"
+      - name: Install the locked environment
+        run: uv sync --locked
+      - name: Fetch the model and index the documents without it
+        run: |
+          uv run --no-sync karazhan model pull
+          mkdir "$KARAZHAN_TOWER"
+          uv run --no-sync karazhan init
+          uv run --no-sync karazhan source add tests/evaluation/corpus --kind directory
+          KARAZHAN_EMBEDDING_MODEL=none uv run --no-sync karazhan sync
+      - name: Time the embedding and one-shot searches
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH" TIMEFORMAT="%R s"
+          {
+            echo '```'
+            time karazhan sync
+            for mode in lexical vector vector vector; do
+              echo "search --mode $mode"
+              time karazhan search "how do I skip a test" --mode "$mode" --json > /dev/null
+            done
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

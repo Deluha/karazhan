@@ -40,6 +40,7 @@ from karazhan._benchmarks import BENCHMARKS, benchmark_directory
 from karazhan._cli import main
 from karazhan._sources import DirectorySource
 from tests._git import commit, git, write_files
+from tests._models import fake_model, model_files, put_model
 from tests._sets import answer, question, write_golden, write_set
 from tests.test_cli import COMMANDS, SOURCE_COMMANDS
 
@@ -66,7 +67,7 @@ class World(NamedTuple):
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     """Two sources and, apart from both, the tower's folder, a folder for the export, the golden
-    questions and a cache that holds a benchmark, so that nothing is downloaded."""
+    questions and a cache that holds a benchmark and a model, so that nothing is downloaded."""
     notes, repo = tmp_path / "sources" / "notes", tmp_path / "sources" / "repo"
     out = tmp_path / "out"
     for folder in (notes / "empty", repo, out):
@@ -97,6 +98,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     write_golden(out / "golden.jsonl", [question("one", "first note", answer("a.md"))])
     monkeypatch.setenv("KARAZHAN_CACHE", str(tmp_path / "cache"))
     write_set(benchmark_directory(BENCHMARKS["scifact"]))
+    files = model_files()
+    put_model(fake_model(monkeypatch, files), files)  # so that a sync embeds
     return World(tmp_path / "tower", notes, repo, out)
 
 
@@ -110,6 +113,7 @@ def steps(world: World) -> list[tuple[list[str], int]]:
         (["sync", "--dry-run"], 0),
         (["sync"], 0),
         (["sync", "--verbose", "repo"], 0),
+        (["sync", "--reembed"], 0),
         (["search", "note"], 0),
         (
             ["search", "second note", "--source", "notes", "--path", "sub/*", "--type", "markdown"],
@@ -118,6 +122,7 @@ def steps(world: World) -> list[tuple[list[str], int]]:
         (["eval", "--golden", str(world.out / "golden.jsonl")], 0),
         (["eval", "--set", "scifact"], 0),
         (["eval", "pull", "scifact"], 0),
+        (["model", "pull"], 0),
         (["status"], 0),
         (["doctor"], 0),
         (["export", str(world.out / "copy.db")], 0),
@@ -154,7 +159,7 @@ def run_every_command(world: World, watch: Sequence[str] = ()) -> None:
     """Run the scenario; ``watch`` is the guard's live list of writes, which must stay empty."""
     for arguments, expected in steps(world):
         # A set brings its own tower and a pull has none.
-        towerless = "--set" in arguments or arguments[:2] == ["eval", "pull"]
+        towerless = "--set" in arguments or arguments[1:2] == ["pull"]
         tower = [] if towerless else ["--tower", str(world.tower)]
         result = CliRunner().invoke(main, [*arguments, *tower])
         assert not watch, f"{arguments} wrote to a source: {list(watch)}"
@@ -192,7 +197,7 @@ def test_the_scenario_runs_every_command_of_the_command_line(world: World) -> No
 
     assert ran == command_paths(main)  # a command added without a step here fails this
     known = {(name,) for name in COMMANDS} | {tuple(command) for command in SOURCE_COMMANDS}
-    assert known | {("sync",), ("eval", "pull")} == ran
+    assert known | {("sync",), ("eval", "pull"), ("model", "pull")} == ran
 
 
 def test_commands_leave_the_sources_as_they_were(world: World) -> None:

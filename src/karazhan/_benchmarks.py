@@ -11,17 +11,17 @@ import textwrap
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from karazhan import _chess
+from karazhan import _aran, _chess
 from karazhan._chess import EvalReport
-from karazhan._download import cache_directory, download
+from karazhan._download import cache_directory, download, pull_into_place
 from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, reason
 from karazhan._ignore import IgnoreRules
 from karazhan._parsers import parser_for
 from karazhan._sources import DirectorySource
-from karazhan._tower import PathLike, SyncReport, Tower
+from karazhan._tower import PathLike, SyncReport, Tower, require_mode
 
 logger = logging.getLogger(__name__)
 
@@ -195,33 +195,18 @@ def pull_benchmark(name: str) -> Path:
     if benchmark is None:
         known = ", ".join(BENCHMARKS)
         raise KarazhanError(f"no benchmark named {name!r}; the benchmarks are {known}")
-    target = benchmark_directory(benchmark)
-    if is_pulled(target):
-        return target
-    try:
-        if os.path.lexists(target):
-            if is_pulled(target):  # another pull finished since the check above
-                return target
-            raise KarazhanError(f"{target} is not a whole benchmark; remove it and pull again")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix=f".{name}-", dir=target.parent, ignore_cleanup_errors=True
-        ) as scratch:
-            archive, built = Path(scratch, "archive.zip"), Path(scratch, "set")
-            # Warnings, so that a caller sees them without setting up logging: what is about to
-            # be fetched is others' data, under its own terms.
-            logger.warning("%s licence: %s (%s)", name, benchmark.license, benchmark.homepage)
-            logger.warning("downloading %s", benchmark.url)
-            download(benchmark.url, benchmark.sha256, benchmark.size, archive)
-            benchmark.convert(archive, benchmark, built)
-            try:
-                os.replace(built, target)
-            except OSError:
-                if not is_pulled(target):  # else another pull got there first
-                    raise
-    except OSError as error:
-        raise KarazhanError(f"cannot write {target}: {reason(error)}") from error
-    return target
+
+    def build(scratch: Path) -> Path:
+        archive, built = scratch / "archive.zip", scratch / "set"
+        # Warnings, so that a caller sees them without setting up logging: what is about to be
+        # fetched is others' data, under its own terms.
+        logger.warning("%s licence: %s (%s)", name, benchmark.license, benchmark.homepage)
+        logger.warning("downloading %s", benchmark.url)
+        download(benchmark.url, benchmark.sha256, benchmark.size, archive)
+        benchmark.convert(archive, benchmark, built)
+        return built
+
+    return pull_into_place(benchmark_directory(benchmark), is_pulled, "benchmark", build)
 
 
 def pulled_to_dict(benchmark: Benchmark, path: Path, downloaded: bool) -> dict[str, object]:
@@ -321,13 +306,27 @@ def _require_complete(report: SyncReport, corpus: Path) -> None:
     )
 
 
-def evaluate_set(where: PathLike) -> EvalReport:
-    """Score lexical search on a self-contained evaluation set.
+def evaluate_set(where: PathLike, *, mode: str = _chess.LexicalRetriever.mode) -> EvalReport:
+    """Score search on a self-contained evaluation set.
+
+    ``mode`` is the way of searching, as for ``Tower.search``. A lexical evaluation embeds nothing.
+    A vector one embeds the corpus and the questions with the model ``KARAZHAN_EMBEDDING_MODEL``
+    names, else the default one, which must be pulled; the ``config.toml`` of no tower counts. It
+    takes minutes for a public benchmark.
 
     ``where`` is a folder that holds ``set.json``, ``questions.jsonl`` and ``corpus/``, or the name
     of a pulled benchmark. The corpus is indexed into a tower of its own in a temporary folder,
     which is removed afterwards; the set is only read.
     """
+    return score_set(where, mode)
+
+
+def score_set(where: PathLike, mode: str, model: str | None = None) -> EvalReport:
+    """``evaluate_set``, with ``model`` instead of the configured embedding model when given.
+
+    For the offline retrieval gate, which scores vector search with the hashing embedder.
+    """
+    require_mode(mode)
     directory = _find_set(os.fspath(where))
     name, version = _read_manifest(directory / SET_FILE)
     golden = _chess.load_golden(directory / QUESTIONS_FILE)
@@ -338,9 +337,20 @@ def evaluate_set(where: PathLike) -> EvalReport:
         tempfile.TemporaryDirectory(prefix="karazhan-eval-", ignore_cleanup_errors=True) as scratch,
         Tower.create(scratch) as tower,
     ):
+        if mode == _chess.VectorRetriever.mode:
+            model = model or tower._config.embedding_model
+            _aran.require_embedder(model)  # before the corpus is indexed for nothing
+        else:  # lexical search uses no vector, whatever the environment says of a model
+            model = _aran.NONE
+        tower._config = replace(tower._config, embedding_model=model)
         # Not auto: a corpus that is the top of a git work tree is still read as a folder.
         tower.add_source(directory / CORPUS_NAME, name=CORPUS_NAME, kind=DirectorySource.kind)
         _require_complete(tower.sync(), directory / CORPUS_NAME)
         return tower._evaluate(
-            golden.questions, name=name, version=version, digest=digest, absent=_NOT_IN_CORPUS
+            golden.questions,
+            name=name,
+            version=version,
+            digest=digest,
+            absent=_NOT_IN_CORPUS,
+            mode=mode,
         )

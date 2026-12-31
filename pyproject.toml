@@ -30,6 +30,10 @@ classifiers = [
 ]
 dependencies = ["click>=8.2"]
 
+[project.optional-dependencies]
+# Embeddings and vector search. onnxruntime publishes no wheel for Intel macOS (README).
+embeddings = ["numpy>=2.3.2", "onnxruntime>=1.24.1"]
+
 [project.urls]
 Homepage = "https://github.com/Deluha/karazhan"
 Source = "https://github.com/Deluha/karazhan"
@@ -41,7 +45,8 @@ karazhan = "karazhan._cli:main"
 
 [dependency-groups]
 lint = ["mypy>=2.4", "ruff>=0.17"]
-test = ["hypothesis>=6.170", "pytest>=9.2", "pytest-cov>=7.1"]
+# The extra too, so that the tests run the embedder everywhere.
+test = ["hypothesis>=6.170", "karazhan[embeddings]", "pytest>=9.2", "pytest-cov>=7.1"]
 dev = [{ include-group = "lint" }, { include-group = "test" }, "pre-commit>=4.7"]
 
 [tool.uv]
@@ -113,6 +118,10 @@ exclude = ["^tests/evaluation/corpus/"]
 mypy_path = "src"
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+[[tool.mypy.overrides]]
+module = "onnxruntime"  # ships no types
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
