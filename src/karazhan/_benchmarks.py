@@ -50,12 +50,14 @@ class Benchmark:
     convert: Callable[[Path, "Benchmark", Path], None]
 
 
-def _lines(archive: zipfile.ZipFile, member: str) -> Iterator[str]:
-    """The lines of one member that are not blank, read by name: nothing is extracted."""
-    with archive.open(member) as raw:
-        for line in io.TextIOWrapper(raw, encoding="utf-8", newline="\n"):
-            if line.strip():
-                yield line.rstrip("\r\n")
+def _lines(archive: zipfile.ZipFile, member: str) -> list[str]:
+    """The lines of one member that are not blank, read by name: nothing is extracted.
+
+    A list: a generator left half-read by an error would hold the archive open, and Windows does
+    not delete an open file.
+    """
+    with archive.open(member) as raw, io.TextIOWrapper(raw, encoding="utf-8", newline="\n") as text:
+        return [line.rstrip("\r\n") for line in text if line.strip()]
 
 
 def _rows(archive: zipfile.ZipFile, member: str) -> Iterator[tuple[str, str, str]]:
@@ -96,9 +98,7 @@ def _judgements(
 ) -> dict[str, dict[str, int]]:
     """Each query's documents with a positive judgement, and their scores."""
     found: dict[str, dict[str, int]] = {}
-    lines = _lines(archive, member)
-    next(lines, None)  # the header
-    for line in lines:
+    for line in _lines(archive, member)[1:]:  # after the header
         query, document, score = line.split("\t")
         if int(score) > 0:
             if document not in documents:
