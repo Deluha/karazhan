@@ -7,8 +7,8 @@ agents can consult your library instead of guessing.
 **Status: pre-alpha.** The engineering base, the store, ingestion and keyword search are in place; the rest
 arrives phase by phase as planned in
 [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can create a tower, look
-at it, check it, copy it, migrate it, register the folders it will index, sync them into passages and search
-them by keyword; search by meaning is not there yet.
+at it, check it, copy it, migrate it, register the folders it will index, sync them into passages, search
+them by keyword and score that search against golden questions; search by meaning is not there yet.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -17,8 +17,8 @@ not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to
 
 - **One file, no services.** A library is a single SQLite database, a *tower*. No server, no vector database,
   no account.
-- **Offline by default.** Indexing and search make no network call. Nothing leaves the machine unless a
-  remote source or a model download is switched on explicitly.
+- **Offline by default.** Indexing, search and evaluation make no network call. Nothing leaves the machine,
+  and nothing is fetched, unless you pull a benchmark or switch on a remote source or a model download.
 - **Every result is cited.** A passage carries its document, heading path, line range and the version of the
   content it was read from.
 - **Retrieval quality is measured.** A built-in evaluation harness scores retrieval against golden questions,
@@ -54,10 +54,13 @@ karazhan sync              # read the sources and bring the index up to date
 karazhan sync docs --dry-run  # what a sync would do, without writing anything
 karazhan search "reset a password"  # the best passages, each with its citation
 karazhan search "reset password" --source docs --type markdown -n 5  # narrowed, at most five
+karazhan eval --golden questions.jsonl  # score search on your own questions
+karazhan eval --set my-set --baseline before.json  # score a set, compare with an earlier --json report
+karazhan eval pull scifact  # download a public benchmark, for "karazhan eval --set scifact"
 ```
 
-Every command takes `--tower DIR` (the directory that holds `.karazhan/`) and `--json` (one JSON document
-on standard output, carrying `schema_version`). Results go to standard output; messages and errors go to
+Every command takes `--json` (one JSON document on standard output, carrying `schema_version`), and every
+command but `eval pull` takes `--tower DIR` (the directory that holds `.karazhan/`). Results go to standard output; messages and errors go to
 standard error, as `karazhan: ...`. From Python:
 
 ```python
@@ -397,6 +400,90 @@ with Tower.open() as tower:
         print(found.citation, found.score)
 ```
 
+### Evaluating
+
+`karazhan eval` scores search against golden questions, each with the passages that answer it: on your own
+tower, to see how well it finds what you know is there, or on a self-contained set.
+
+```bash
+karazhan eval --golden FILE [--tower DIR] [--baseline REPORT] [--json]  # this tower, your questions
+karazhan eval --set SET [--baseline REPORT] [--json]                    # a set, in a tower of its own
+karazhan eval pull NAME [--json]                                        # download a public benchmark
+```
+
+**The golden file** is JSON Lines in UTF-8, one question a line; blank lines are skipped:
+
+```json
+{"id": "reset", "question": "how do I reset a password", "answers": [{"path": "guides/accounts.md", "lines": [12, 18], "grade": 2}, {"path": "faq.txt"}]}
+{"id": "fax", "question": "which fax number takes orders", "stratum": "none", "answers": []}
+```
+
+A question has `id` (not empty, unique), `question`, `answers` (empty when the corpus holds no answer) and
+optionally `stratum`, a group whose scores are reported apart (default `all`). An answer has `path` (the
+document's path in its source, with `/` between folders) and optionally `source` (the source's name),
+`lines` (`[first, last]`, 1-based and inclusive; without it the whole document answers) and `grade` (a whole
+number of at least 1, default 1: how well it answers). Any other key or type is an error that names the file
+and the line, and so is an answer that names a document the tower does not have: a mistyped path must not
+read as a bad score.
+
+**A set** is a folder of `set.json` (`name`, `version` and `license`, all strings), `questions.jsonl` (a
+golden file) and `corpus/` (the documents). `--set` indexes `corpus/` as the source `corpus` into a tower in
+a temporary folder, which is removed afterwards; a file that the sync skips stops the evaluation, as a corpus
+read in part would score wrong. A checkout of this repository has one in `tests/evaluation/`.
+
+`karazhan eval pull NAME` makes a set of a public benchmark in its BEIR packaging, `scifact` or `nfcorpus`,
+and `--set NAME` then scores it (a folder of that name that holds `set.json` wins). It is the only part of an
+evaluation that uses the network: the download is checked against a pinned size and SHA-256, its licence
+and home page are printed first, and a benchmark already there is not downloaded again. The data is not
+part of Karazhan and its licence is its own. It is kept in `KARAZHAN_CACHE`, or else in `karazhan/` under
+`~/.cache` (`XDG_CACHE_HOME`), `~/Library/Caches` on macOS or `%LOCALAPPDATA%` on Windows.
+
+**The metrics** are computed per question from the first ten passages of the search. A passage finds an
+answer when it is of that document (and source, if the answer names one) and its lines overlap the answer's;
+an answer counts once, at the first passage that finds it.
+
+- `recall@5`, `recall@10`: the share of the answers found in the first five and the first ten passages.
+- `mrr@10`: one over the rank of the first passage that finds an answer, 0 when none does.
+- `ndcg@10`: each rank gains the grades of the answers it newly finds, discounted by log2(rank + 1), over
+  what the best order would gain (the grades from high to low, one a rank); at most 1.
+
+A score is the mean over the questions of a stratum, or of all, that have an answer; the `questions` column
+counts every question. A question without an answer only counts towards the line that says how many of them
+returned nothing (keyword search, which falls back to passages with some of the words, rarely does). Scores
+of one set compare with each other, not with those of another set. Benchmark scores here are passage-based
+(ten passages can come from fewer than ten documents), so they are **not comparable** with published
+leaderboards, which rank documents.
+
+**Comparing.** `--baseline REPORT` takes an earlier `--json` document of the same questions (the same golden
+file or set, byte for byte) and pairs the two question by question. For every metric overall, and `ndcg@10`
+per stratum, it prints both means, the mean difference and its 95 % bootstrap interval (10,000 resamples with
+a fixed seed): `worse` when the whole interval is below zero, `better` when it is above, else `no significant
+change`. The exit code is 0 whatever the scores are.
+
+`--json` prints `schema_version`, `mode` (`lexical`), `set` (`name`, `version`, `digest`; for a golden file
+the name is the file's and the version null), `fingerprint` (what the tower was built with, as in `status`),
+`overall` (`questions`, `recall_at_5`, `recall_at_10`, `mrr_at_10`, `ndcg_at_10`), `strata` (the same for
+each), `no_answer` (`questions`, `empty`) and `questions` (`id`, `stratum`, `answered`, whether it has an
+answer, `returned`, the number of passages, and the four metrics). Metrics have six decimals and are null
+where no answer exists. With `--baseline` there is also `comparison`: `overall`, and `strata`, give each
+metric's `before`, `after`, `difference`, `low` and `high`. `eval pull --json` prints `schema_version`,
+`name`, `version`, `license`, `homepage`, `path` and `downloaded`.
+
+From Python, `Tower.evaluate(golden)` and `evaluate_set(folder_or_name)` return an `EvalReport` (with
+`overall` and `strata` of `Scores`, `questions` of `QuestionScore`, `no_answer`, `to_dict()` and
+`EvalReport.from_dict`), `compare(before, after)` returns an `EvalComparison` of `Difference`s, each with
+`worse` and `better`, and `pull_benchmark(name)` returns the folder of the set.
+
+```python
+from karazhan import Tower, compare
+
+with Tower.open() as tower:
+    before = tower.evaluate("questions.jsonl")
+    tower.sync()
+    after = tower.evaluate("questions.jsonl")
+print(after.overall.ndcg_at_10, compare(before, after).overall["ndcg_at_10"].worse)
+```
+
 ### Where a tower lives
 
 `karazhan init` makes `.karazhan/` in the directory `--tower DIR` names, else the one `KARAZHAN_TOWER`
@@ -471,7 +558,8 @@ the paths of the files, in one SQLite file that is not encrypted, and a full-tex
 keep the files. Secrets are replaced before they are stored (see *Syncing*), by pattern matching that
 misses what its rules do not know: it is not a security boundary. `karazhan purge` removes text from the
 tower and from its file, not from the copies made earlier. Karazhan never writes to, moves or deletes a
-file in a source, and it makes no network call unless you switch a remote source or a model download on.
+file in a source, and it makes no network call unless you run `karazhan eval pull` or switch a remote source
+or a model download on.
 [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) has the threat model, with what
 redaction misses and what a purge does not reach.
 
@@ -480,9 +568,9 @@ redaction misses and what a purge does not reach.
 | Code | Meaning |
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
-| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, or a failed `doctor` check |
-| 2 | Usage error (also an unknown `search --type`, or a `--limit` outside 1 to 2**63 - 1) |
-| 3 | The tower is of an older version: run `karazhan migrate` (every command but `migrate` stops with this) |
+| 1 | Failure: no tower found, a tower already there, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
+| 2 | Usage error (also an unknown `search --type`, a `--limit` outside 1 to 2**63 - 1, or `eval` without exactly one of `--golden` and `--set`) |
+| 3 | The tower is of an older version: run `karazhan migrate` (every command that opens it but `migrate` stops with this) |
 
 ## Codenames
 

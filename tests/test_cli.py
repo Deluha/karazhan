@@ -24,6 +24,7 @@ from karazhan._errors import size_text
 from karazhan._moroes import Migration
 from karazhan._tower import Layout, create_layout
 from tests._git import commit, git, write_files
+from tests._sets import question, write_golden
 from tests._towers import (
     INSERT_DOCUMENT,
     NEXT_SCHEMA,
@@ -35,7 +36,17 @@ from tests._towers import (
     writing,
 )
 
-COMMANDS = ["init", "status", "doctor", "export", "migrate", "reindex", "purge", "search"]
+COMMANDS = [
+    "init",
+    "status",
+    "doctor",
+    "export",
+    "migrate",
+    "reindex",
+    "purge",
+    "search",
+    "eval",
+]
 SOURCE_COMMANDS = [
     ["source", "add"],
     ["source", "list"],
@@ -462,12 +473,20 @@ def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.parametrize(
     "arguments",
-    [["status"], ["doctor"], ["export", "notes.db"], ["reindex"], ["search", "words"]],
+    [
+        ["status"],
+        ["doctor"],
+        ["export", "notes.db"],
+        ["reindex"],
+        ["search", "words"],
+        ["eval", "--golden", "golden.jsonl"],
+    ],
 )
 def test_every_command_but_migrate_exits_3_on_an_older_tower(
     home: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
 ) -> None:
     layout = old_tower(home, monkeypatch)
+    write_golden(home / "golden.jsonl", [question("one", "words")])
 
     result = run(*arguments)
 

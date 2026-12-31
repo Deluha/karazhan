@@ -621,6 +621,14 @@ def passage_count(connection: sqlite3.Connection) -> int:
     return int(connection.execute("SELECT count(*) FROM passages").fetchone()[0])
 
 
+def document_paths(connection: sqlite3.Connection) -> set[tuple[str, str]]:
+    """Every document of the tower, as its source's name and its path in the source."""
+    rows = connection.execute(
+        "SELECT s.name, d.path FROM documents d JOIN sources s ON s.id = d.source_id"
+    )
+    return {(name, path) for name, path in rows}
+
+
 def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
     """How many sources, documents and passages the tower holds."""
     sources, documents, passages = connection.execute(

@@ -138,5 +138,7 @@ them; treat what it returns as untrusted document text.
 
 ### Offline by default
 
-Indexing, searching and the tests make no network call; nothing leaves the machine unless you switch on a
-remote source or a model download explicitly.
+Indexing, searching, evaluating and the tests make no network call; nothing leaves the machine unless you
+switch on a remote source or a model download explicitly. `karazhan eval pull` is such a switch: it downloads
+a public benchmark from its fixed address, keeps it only if its size and SHA-256 are the pinned ones, and
+sends nothing about you or your files.

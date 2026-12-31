@@ -315,15 +315,20 @@ def checks_of(report: DoctorReport) -> dict[str, str]:
 
 def test_the_public_names_are_the_ones_the_facade_lists() -> None:
     assert set(karazhan.__all__) == {
+        "Difference",
         "DoctorCheck",
         "DoctorReport",
+        "EvalComparison",
+        "EvalReport",
         "ExportResult",
         "KarazhanError",
         "MigrateResult",
         "PurgeReport",
         "PurgedDocument",
+        "QuestionScore",
         "Redaction",
         "ReindexResult",
+        "Scores",
         "SearchResult",
         "SkippedFile",
         "SourceInfo",
@@ -336,6 +341,9 @@ def test_the_public_names_are_the_ones_the_facade_lists() -> None:
         "TowerNeedsMigrationError",
         "TowerNotFoundError",
         "__version__",
+        "compare",
+        "evaluate_set",
+        "pull_benchmark",
     }
     assert all(hasattr(karazhan, name) for name in karazhan.__all__)
     assert issubclass(TowerNeedsMigrationError, KarazhanError)

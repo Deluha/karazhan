@@ -17,6 +17,13 @@ while the version is 0.x, a minor release may break a public item, and the entry
   `tools/verify.py`; pre-commit hooks with a secret scan; CI on every supported platform and Python version;
   a release pipeline that publishes to PyPI by trusted publishing with attestations.
 - `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and `SECURITY.md`.
+- Chess Event, evaluation: `karazhan eval --golden FILE` scores a tower's search against your own golden
+  questions, `karazhan eval --set SET` a self-contained set in a tower of its own, with recall at 5 and 10,
+  MRR and nDCG at 10, per stratum and overall; `--baseline REPORT` compares with an earlier `--json` report
+  and says, by a bootstrap interval, whether a difference is significant. `karazhan eval pull scifact` (or
+  `nfcorpus`) downloads a public benchmark, pinned by checksum, into `KARAZHAN_CACHE` or the platform's
+  cache folder; it is the one command that uses the network. Python: `Tower.evaluate`, `evaluate_set`,
+  `compare`, `pull_benchmark`, `EvalReport`, `EvalComparison`, `Difference`, `QuestionScore` and `Scores`.
 - Guidance for coding agents: `AGENTS.md`, the contract every agent follows, imported by `CLAUDE.md`; for
   Claude Code, a development skill that routes each task to its detail, four agents (implementer, reader,
   reviewer, scribe), hooks that set up cloud sessions and check each edit, path rules, a workflow for

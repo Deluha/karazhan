@@ -1,8 +1,10 @@
-"""Moroes' and the tower's expected failures: typed errors the Opera renders as one line."""
+"""The leaf every engine module shares: the typed errors the Opera renders as one line, how text is
+made safe to show, and the version of the JSON documents."""
 
 import re
 from pathlib import Path
 
+JSON_SCHEMA_VERSION = 1  # of the --json documents and the to_dict() of every result
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 

@@ -18,7 +18,10 @@ from typing import Any, NoReturn
 import click
 
 from karazhan import (
+    Difference,
     DoctorReport,
+    EvalComparison,
+    EvalReport,
     ExportResult,
     KarazhanError,
     MigrateResult,
@@ -32,7 +35,12 @@ from karazhan import (
     Tower,
     TowerNeedsMigrationError,
     __version__,
+    compare,
+    evaluate_set,
+    pull_benchmark,
 )
+from karazhan._benchmarks import BENCHMARKS, benchmark_directory, is_pulled, pulled_to_dict
+from karazhan._chess import METRICS, load_report
 from karazhan._curator import progress
 from karazhan._errors import printable, size_text
 from karazhan._parsers import PARSERS
@@ -51,20 +59,25 @@ EXIT_NEEDS_MIGRATION = 3
 
 
 class _Command(click.Command):
-    """A command with the options every command takes and the one mapping of errors to exits."""
+    """A command with the options commands take and the one mapping of errors to exits."""
+
+    takes_tower = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.params += [
-            click.Option(
-                ["--tower", "tower_path"],
-                type=click.Path(file_okay=False, readable=False, path_type=Path),
-                metavar="DIR",
-                help="The directory that holds .karazhan/. Default: KARAZHAN_TOWER, else the"
-                " nearest tower above here; for init, KARAZHAN_TOWER, else here.",
-            ),
-            click.Option(["--json", "as_json"], is_flag=True, help="Print one JSON document."),
-        ]
+        if self.takes_tower:
+            self.params.append(
+                click.Option(
+                    ["--tower", "tower_path"],
+                    type=click.Path(file_okay=False, readable=False, path_type=Path),
+                    metavar="DIR",
+                    help="The directory that holds .karazhan/. Default: KARAZHAN_TOWER, else the"
+                    " nearest tower above here; for init, KARAZHAN_TOWER, else here.",
+                )
+            )
+        self.params.append(
+            click.Option(["--json", "as_json"], is_flag=True, help="Print one JSON document.")
+        )
 
     def invoke(self, ctx: click.Context) -> Any:
         try:
@@ -73,6 +86,16 @@ class _Command(click.Command):
             _fail(ctx, error, EXIT_NEEDS_MIGRATION)
         except KarazhanError as error:
             _fail(ctx, error, EXIT_FAILURE)
+
+
+class _TowerlessCommand(_Command):
+    """A command that works on no tower, so takes no --tower."""
+
+    takes_tower = False
+
+
+class _Group(_Command, click.Group):
+    """A group that is a command by itself too."""
 
 
 def _fail(ctx: click.Context, error: KarazhanError, code: int) -> NoReturn:
@@ -664,3 +687,149 @@ def purge(
         )
     if backups:
         click.echo(_backups_note(backups), err=True)
+
+
+def _label(metric: str) -> str:
+    return metric.replace("_at_", "@")
+
+
+def _value(value: float | None) -> str:
+    return "-" if value is None else f"{value:.3f}"
+
+
+def _verdict(difference: Difference) -> str:
+    if difference.worse:
+        return "worse"
+    return "better" if difference.better else "no significant change"
+
+
+def _comparison_row(stratum: str, metric: str, found: Difference) -> tuple[str, ...]:
+    return (
+        printable(stratum),
+        _label(metric),
+        _value(found.before),
+        _value(found.after),
+        f"{found.difference:+.3f}",
+        f"{found.low:+.3f} to {found.high:+.3f}",
+        _verdict(found),
+    )
+
+
+def _comparison_text(comparison: EvalComparison) -> str:
+    """Every metric overall, and before that the nDCG of each stratum when there are several."""
+    several = comparison.strata if len(comparison.strata) > 1 else {}
+    rows = [
+        _comparison_row(name, "ndcg_at_10", found["ndcg_at_10"]) for name, found in several.items()
+    ]
+    rows += [_comparison_row("all", metric, found) for metric, found in comparison.overall.items()]
+    header = ("stratum", "metric", "before", "after", "difference", "95% interval", "verdict")
+    return _table(header, rows, right=frozenset(range(2, 5)))
+
+
+def _eval_text(report: EvalReport, comparison: EvalComparison | None) -> str:
+    name = report.set_name
+    if report.set_version is not None:
+        name = f"{name} {report.set_version}"
+    strata = report.strata
+    groups = [*strata.items()] if len(strata) > 1 else []
+    groups.append(("all", report.overall))
+    header = ("stratum", "questions", *map(_label, METRICS))
+    rows = [
+        (
+            printable(stratum),
+            str(scores.questions),
+            *(_value(getattr(scores, metric)) for metric in METRICS),
+        )
+        for stratum, scores in groups
+    ]
+    lines = [
+        f"{printable(name)}, {printable(report.mode)} search",
+        _table(header, rows, right=frozenset(range(1, len(header)))),
+    ]
+    missing = report.no_answer
+    if missing["questions"]:
+        lines.append(
+            f"no answer: {_count(missing['questions'], 'question')},"
+            f" {missing['empty']} returned nothing"
+        )
+    if comparison is not None:
+        lines += ["", _comparison_text(comparison)]
+    return "\n".join(lines)
+
+
+@main.group("eval", cls=_Group, invoke_without_command=True)
+@click.option(
+    "--golden",
+    type=click.Path(dir_okay=False, readable=False, path_type=Path),
+    metavar="FILE",
+    help="Score the tower with the questions of this golden file.",
+)
+@click.option(
+    "--set",
+    "set_where",
+    metavar="SET",
+    help="Score an evaluation set in a tower of its own: a folder, or a pulled benchmark's name.",
+)
+@click.option(
+    "--baseline",
+    type=click.Path(dir_okay=False, readable=False, path_type=Path),
+    metavar="REPORT",
+    help="Compare with an earlier --json report of the same questions.",
+)
+@click.pass_context
+def evaluation(
+    ctx: click.Context,
+    tower_path: Path | None,
+    as_json: bool,
+    golden: Path | None,
+    set_where: str | None,
+    baseline: Path | None,
+) -> None:
+    """Score search against golden questions: --golden FILE or --set SET.
+
+    The exit code is 0 whatever the scores are.
+    """
+    if ctx.invoked_subcommand is not None:
+        if any(value not in (None, False) for value in ctx.params.values()):
+            raise click.UsageError(
+                f'the options of "eval" do not go before "{ctx.invoked_subcommand}"'
+            )
+        return
+    if (golden is None) == (set_where is None):
+        raise click.UsageError("eval needs --golden FILE or --set SET, and not both")
+    if set_where is not None and tower_path is not None:
+        raise click.UsageError("--tower does not go with --set, which builds a tower of its own")
+    earlier = None if baseline is None else load_report(baseline)
+    if golden is not None:
+        with Tower.open(tower_path) as tower:
+            report = tower.evaluate(golden)
+    else:
+        with _progress_line(not as_json):
+            report = evaluate_set(str(set_where))
+    document = report.to_dict()
+    comparison = None
+    if earlier is not None:
+        comparison = compare(earlier, report)
+        document["comparison"] = comparison._fields()
+    _show(document, as_json, _eval_text(report, comparison))
+
+
+@evaluation.command("pull", cls=_TowerlessCommand)
+@click.argument("name", type=click.Choice(list(BENCHMARKS)))
+def eval_pull(as_json: bool, name: str) -> None:
+    """Download the public benchmark NAME into the cache, for "eval --set NAME".
+
+    It is the one part of an evaluation that uses the network. A benchmark already there is not
+    downloaded again.
+    """
+    benchmark = BENCHMARKS[name]
+    downloading = not is_pulled(benchmark_directory(benchmark))
+    if downloading:
+        click.echo(
+            f"karazhan: {name} licence: {benchmark.license} ({benchmark.homepage})", err=True
+        )
+        click.echo(f"karazhan: downloading {benchmark.url}", err=True)
+    path = pull_benchmark(name)
+    _show(pulled_to_dict(benchmark, path, downloading), as_json, str(path))
+    if not (as_json or downloading):
+        click.echo(f"karazhan: {name} is already there; nothing was downloaded", err=True)

@@ -12,10 +12,12 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from karazhan import _attumen, _curator, _moroes, _sources
+from karazhan import _attumen, _chess, _curator, _moroes, _sources
 from karazhan._attumen import SearchResult
+from karazhan._chess import EvalReport
 from karazhan._curator import SourceSync
 from karazhan._errors import (
+    JSON_SCHEMA_VERSION,
     ConfigError,
     KarazhanError,
     TowerExistsError,
@@ -255,9 +257,6 @@ def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
             else from_file.max_file_size or DEFAULT_MAX_FILE_SIZE
         ),
     )
-
-
-JSON_SCHEMA_VERSION = 1  # of the --json documents and the to_dict() of every result
 
 
 @dataclass(frozen=True)
@@ -1009,6 +1008,38 @@ class Tower:
                 sources=_values(sources),
                 paths=_values(paths),
                 types=_values(types),
+            )
+
+    def evaluate(self, golden: PathLike) -> EvalReport:
+        """Score this tower's lexical search against the questions of the golden file ``golden``.
+
+        The file is JSON Lines (see ``README.md``); its name and checksum go into the report. An
+        answer that names a document the tower does not have is a ``KarazhanError``, as a mistyped
+        path must not read as a bad score. It reads the tower and writes nothing.
+        """
+        path = Path(golden)
+        loaded = _chess.load_golden(path)
+        return self._evaluate(loaded.questions, name=path.name, version=None, digest=loaded.digest)
+
+    def _evaluate(
+        self,
+        questions: Sequence[_chess.Question],
+        *,
+        name: str,
+        version: str | None,
+        digest: str,
+    ) -> EvalReport:
+        """Score the questions of a set of that name, version and digest against this tower."""
+        with self._working("evaluate") as connection:
+            _chess.require_documents(questions, _moroes.document_paths(connection))
+            retriever = _chess.LexicalRetriever(connection)
+            return EvalReport(
+                mode=retriever.mode,
+                set_name=name,
+                set_version=version,
+                set_digest=digest,
+                fingerprint=_moroes.read_fingerprint(connection, self._layout),
+                questions=_chess.score(retriever, questions),
             )
 
     def sync(self, names: Sequence[str] | None = None, *, dry_run: bool = False) -> SyncReport:

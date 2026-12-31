@@ -3,6 +3,15 @@
 from importlib.metadata import version as _distribution_version
 
 from karazhan._attumen import SearchResult
+from karazhan._benchmarks import evaluate_set, pull_benchmark
+from karazhan._chess import (
+    Difference,
+    EvalComparison,
+    EvalReport,
+    QuestionScore,
+    Scores,
+    compare,
+)
 from karazhan._curator import Redaction, SourceSync
 from karazhan._errors import (
     KarazhanError,
@@ -29,15 +38,20 @@ from karazhan._tower import (
 __version__: str = _distribution_version("karazhan")
 
 __all__ = [
+    "Difference",
     "DoctorCheck",
     "DoctorReport",
+    "EvalComparison",
+    "EvalReport",
     "ExportResult",
     "KarazhanError",
     "MigrateResult",
     "PurgeReport",
     "PurgedDocument",
+    "QuestionScore",
     "Redaction",
     "ReindexResult",
+    "Scores",
     "SearchResult",
     "SkippedFile",
     "SourceInfo",
@@ -50,4 +64,7 @@ __all__ = [
     "TowerNeedsMigrationError",
     "TowerNotFoundError",
     "__version__",
+    "compare",
+    "evaluate_set",
+    "pull_benchmark",
 ]
