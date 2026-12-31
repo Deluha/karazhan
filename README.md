@@ -519,7 +519,8 @@ and is skipped when there are none. From Python: `Tower.sync(reembed=True)`, `Sy
 `EmbeddingReport`, or None) and the `Status` fields of the same names.
 
 A vector of the default model is 1.5 KB and takes about 2 KB of the file, as two share a page, so 100,000
-passages add about 200 MB to the tower.
+passages add about 200 MB to the tower. Embedding ran at 24 passages a second on four virtual processors, so a
+tower of that size takes over an hour the first time; later syncs embed only what changed.
 
 ### Evaluating
 

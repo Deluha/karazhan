@@ -110,8 +110,8 @@ Phase 6 on, not first at release.
 | Tower size | up to 100,000 passages (roughly 10,000 documents) on a laptop |
 | Lexical search, 95th percentile, warm process | under 100 ms at the size above |
 | Hybrid search, 95th percentile, warm process (Python API, MCP server) | under 500 ms at the size above, exact vector search, no approximate index |
-| One-shot command (`karazhan search`, cold start) | set at the Phase 8 sign-off from measurement; it pays interpreter start, model load and vector load |
-| Indexing throughput with embeddings | set at the Phase 8 sign-off; embedding is resumable after an interruption |
+| One-shot command (`karazhan search`, cold start) | under 2 s at the size above; it pays interpreter start, model load and vector load (set in Phase 8) |
+| Indexing throughput with embeddings | at least 15 passages a second; embedding is resumable after an interruption (set in Phase 8) |
 | Re-sync of an unchanged source | no document re-parsed, no passage re-embedded; a renamed file and an unchanged passage of an edited file are not re-embedded either |
 | Platforms | Linux, macOS and Windows, tested in CI from Phase 1 |
 
@@ -816,6 +816,11 @@ Decided under the delegation (2026-12-31):
 - Storage: migration `0005`, one row per passage with its float32 vector. 100,000 vectors load in 0.25 s and are searched
   in 20 ms, so there is no packed layout and no quantisation. A tower holds the vectors of one model, named in its
   fingerprint; `sync --reembed` replaces them. A batch is 32 passages, one transaction.
+- The envelope's two open targets, from measurement on its reference hardware by `retrieval.yml` (2026-12-31): the 3,156
+  passages of the bundled corpus were embedded in 130 s, 24 a second, so 15 a second is the target and a full
+  tower takes over an hour, once. A one-shot vector search of that corpus took 0.53 to 0.57 s, a lexical one 0.11 s.
+  At 100,000 passages `ci-latency` loads the vectors in 0.34 s and searches them in 10 ms at p95; the whole command was
+  timed at that size on the development machine only, 1.0 s, so 2 s is the target.
 - `[embedding] model` (`auto`, `none` or a name; `KARAZHAN_EMBEDDING_MODEL`, no flag). `auto` embeds once the extra is installed
   and the model pulled, and says nothing before.
 - `karazhan model pull`, `karazhan search --mode lexical|vector` and `karazhan eval --mode` with their Python forms. Lexical stays
