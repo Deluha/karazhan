@@ -1043,7 +1043,7 @@
    "id": "sqlite-spread-01",
    "stratum": "spread",
    "answered": true,
-   "returned": 10,
+   "returned": 9,
    "recall_at_5": 1.0,
    "recall_at_10": 1.0,
    "mrr_at_10": 1.0,

@@ -37,6 +37,12 @@ while the version is 0.x, a minor release may break a public item, and the entry
   text joined, the headings they share and the score and snippet of the best; and a document fills at most
   three results unless the others do not fill the list, when its further ones follow at the end. `--limit`
   counts results, made from the best passages, twice the limit and 20 at least.
+- Context assembly: a search returns 3,000 words of passage text at most (`karazhan search --budget WORDS`,
+  `Tower.search(..., budget=)`), in every mode and layout. A result that does not fit is left out whole, the
+  best one always stays, and the citations of those left out are `SearchResults.omitted`, `omitted` in
+  `--json`, and counted on standard error otherwise. `karazhan search --markdown` and
+  `SearchResults.to_markdown()` give the passages in full as Markdown to paste into a prompt, each cited and
+  fenced, introduced as quoted text and not instructions.
 - `karazhan eval --mode auto|hybrid|lexical|vector`, `Tower.evaluate(golden, mode=)` and
   `evaluate_set(where, mode=)` score any way of searching, by default `auto`, which is settled once for the
   whole run; the report names the mode that ran, and a `--baseline` of another mode is compared, with a note

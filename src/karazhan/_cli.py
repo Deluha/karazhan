@@ -46,7 +46,7 @@ from karazhan._chess import METRICS, OVERALL, load_report
 from karazhan._curator import progress
 from karazhan._embedders import EMBEDDERS, is_model_pulled, model_to_dict, pinned_model
 from karazhan._errors import printable, size_text
-from karazhan._medivh import MAX_LIMIT, SEARCH_MODES
+from karazhan._medivh import BUDGET, MAX_LIMIT, SEARCH_MODES
 from karazhan._parsers import PARSERS
 from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
 from karazhan._tower import BACKUPS_NAME, DIRECTORY_NAME, CreateResult, sources_to_dict
@@ -589,6 +589,21 @@ def _search_text(results: Sequence[SearchResult]) -> str:
     " hybrid by both, their rankings fused; auto is hybrid when the tower's vectors can be used,"
     " else lexical.",
 )
+@click.option(
+    "--budget",
+    type=click.IntRange(min=1, max=MAX_LIMIT),
+    default=BUDGET,
+    show_default=True,
+    metavar="WORDS",
+    help="The most words of passage text in all the results; one that does not fit is left out"
+    " whole, and the best one always stays.",
+)
+@click.option(
+    "--markdown",
+    "as_markdown",
+    is_flag=True,
+    help="Print the passages in full as Markdown to paste into a prompt.",
+)
 def search(
     tower_path: Path | None,
     as_json: bool,
@@ -598,6 +613,8 @@ def search(
     paths: tuple[str, ...],
     types: tuple[str, ...],
     mode: str,
+    budget: int,
+    as_markdown: bool,
 ) -> None:
     """Find the passages that best answer QUERY, each with its citation.
 
@@ -616,10 +633,18 @@ def search(
     The filters combine: a passage must match one value of each filter given. A QUERY that starts
     with - needs -- before it: karazhan search -- "-the".
     """
+    if as_markdown and as_json:
+        raise click.UsageError("--markdown and --json cannot be used together")
     with Tower.open(tower_path) as tower:
         started = time.perf_counter()
         results = tower.search(
-            query, limit=limit, sources=sources, paths=paths, types=types, mode=mode
+            query,
+            limit=limit,
+            sources=sources,
+            paths=paths,
+            types=types,
+            mode=mode,
+            budget=budget,
         )
         milliseconds = int((time.perf_counter() - started) * 1000)
     if as_json:
@@ -628,7 +653,16 @@ def search(
     if not results:
         click.echo(f'karazhan: no passage matches "{printable(query)}"', err=True)
         return
-    click.echo(_search_text(results))
+    if as_markdown:
+        click.echo(results.to_markdown(), nl=False)
+    else:
+        click.echo(_search_text(results))
+    if results.omitted:
+        click.echo(
+            f"karazhan: {_count(len(results.omitted), 'result')} left out by the budget of"
+            f" {_count(budget, 'word')}; raise it with --budget",
+            err=True,
+        )
     if _is_terminal():
         found = f"Medivh found {_count(len(results), 'passage')} in {milliseconds} ms"
         click.echo(f"{found} ({results.mode})", err=True)

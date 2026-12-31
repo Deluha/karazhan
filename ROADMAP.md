@@ -864,7 +864,7 @@ Decided under the delegation (2026-12-31), from a sweep over the shipped passage
   0.786 → 0.818, SciFact 0.739 → 0.743 and 0.882 → 0.887, NFCorpus 0.357 → 0.371 and 0.175 → 0.180. Part of the gain in nDCG
   is that a merged passage finds several answers at one rank; the gain in recall is not. A cap of two results a document costs
   recall on the bundled set [−0.032, −0.006], five is no different from three.
-- Budget: 3,000 words of passage text (`--budget`, `budget=`), about 4,000 to 5,000 tokens. Ten results rarely reach it (9 of
+- Budget: 3,000 words of passage text (`--budget`, `budget=`), about 4,000 to 5,000 tokens. Ten results rarely reach it (4 of
   about 3,000 in the bundled set were left out). A passage that does not fit is left out whole and its citation reported, never cut;
   the best one always stays.
 - `Tower.search` returns `SearchResults`: a sequence of `SearchResult` with the mode that ran, `to_dict()` (`--json`) and

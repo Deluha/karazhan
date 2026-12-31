@@ -1196,7 +1196,7 @@ def test_search_with_json_prints_the_query_and_the_results(tower: Layout) -> Non
 
     document = json.loads(result.stdout)
     assert (result.exit_code, result.stderr) == (0, "")
-    assert list(document) == ["schema_version", "query", "mode", "results"]
+    assert list(document) == ["schema_version", "query", "mode", "results", "omitted"]
     assert (document["schema_version"], document["query"]) == (1, "zebra")
     assert document["mode"] == "lexical"  # no model, so auto searches by words
     [first] = [r for r in document["results"] if r["path"] == "guides/a.md"]
@@ -1214,7 +1214,13 @@ def test_search_with_json_and_no_match_has_an_empty_list_and_no_message(tower: L
     result = run("search", "nothing", "--json")
 
     assert (result.exit_code, result.stderr) == (0, "")
-    document = {"schema_version": 1, "query": "nothing", "mode": "lexical", "results": []}
+    document = {
+        "schema_version": 1,
+        "query": "nothing",
+        "mode": "lexical",
+        "results": [],
+        "omitted": [],
+    }
     assert json.loads(result.stdout) == document
 
 
@@ -1247,6 +1253,81 @@ def test_search_spells_out_an_argument_that_is_not_text_in_its_message(tower: La
 
     assert (result.exit_code, result.stdout) == (0, "")
     assert result.stderr == 'karazhan: no passage matches "\\udc80"\n'
+
+
+@pytest.mark.parametrize(
+    ("budget", "notice"),
+    [
+        ("1", "2 results left out by the budget of 1 word"),
+        ("10", "1 result left out by the budget of 10 words"),
+    ],
+)
+@pytest.mark.parametrize("layout", [[], ["--markdown"]])
+def test_search_says_on_standard_error_what_the_budget_left_out(
+    tower: Layout, budget: str, notice: str, layout: list[str]
+) -> None:
+    searchable(tower.root)  # the three passages with the word, of 4, 4 and 101 words
+
+    result = run("search", "zebra", "--budget", budget, *layout)
+    document = json.loads(run("search", "zebra", "--budget", budget, "--json").stdout)
+
+    assert result.exit_code == 0
+    assert result.stderr == f"karazhan: {notice}; raise it with --budget\n"
+    assert all(found["citation"] in result.stdout for found in document["results"])
+    assert not any(citation in result.stdout for citation in document["omitted"])
+    assert len(document["results"]) + len(document["omitted"]) == 3
+
+
+def test_search_with_json_reports_what_the_budget_left_out_in_the_document_alone(
+    tower: Layout,
+) -> None:
+    searchable(tower.root)
+
+    result = run("search", "zebra", "--budget", "1", "--json")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert len(json.loads(result.stdout)["omitted"]) == 2
+
+
+def test_search_markdown_prints_the_passages_to_paste_into_a_prompt(tower: Layout) -> None:
+    searchable(tower.root, {"guides/a.md": NOTES["guides/a.md"]})
+
+    result = run("search", "zebra", "--markdown")
+
+    with Tower.open(tower.root) as opened:
+        assert result.stdout == opened.search("zebra").to_markdown()
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert result.stdout.endswith("```text\n## Alpha\n\nzebra text\n```\n")
+
+
+def test_search_markdown_names_the_mode_only_at_a_terminal(
+    tower: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searchable(tower.root)
+    at_terminal(monkeypatch, 0.0, 0.012)
+
+    result = run("search", "zebra", "--markdown")
+
+    assert result.stderr == "Medivh found 3 passages in 12 ms (lexical)\n"
+    assert result.stdout.startswith("The passages below")
+
+
+def test_search_markdown_with_no_match_prints_only_the_message(tower: Layout) -> None:
+    searchable(tower.root)
+
+    result = run("search", "nothing", "--markdown")
+
+    assert (result.exit_code, result.stdout) == (0, "")
+    assert result.stderr == 'karazhan: no passage matches "nothing"\n'
+
+
+@pytest.mark.parametrize(
+    "options", [["--markdown", "--json"], ["--budget", "0"], ["--budget", str(2**63)]]
+)
+def test_search_refuses_these_options_as_a_usage_error(tower: Layout, options: list[str]) -> None:
+    result = run("search", "zebra", *options)
+
+    assert (result.exit_code, result.stdout) == (2, "")
 
 
 @pytest.mark.parametrize("flag", ["-n", "--limit"])

@@ -1053,6 +1053,7 @@ class Tower:
         paths: str | Sequence[str] | None = None,
         types: str | Sequence[str] | None = None,
         mode: str = _medivh.AUTO,
+        budget: int = _medivh.BUDGET,
     ) -> SearchResults:
         """The passages that best answer ``query``, best first, as at most ``limit`` (at least 1)
         results.
@@ -1068,6 +1069,11 @@ class Tower:
         lexical: silently when the configured model is ``none`` or the tower has no vector, and
         with a warning that says why when there are vectors that cannot be used. The result's
         ``mode`` says which one ran.
+
+        The texts of the results are ``budget`` words (whitespace-separated) at most in all, taken
+        best first: a result that does not fit in what is left is left out whole, never cut, and a
+        later smaller one may still fit. The best result stays even when it alone is over the
+        budget. The citations of those left out are the ``omitted`` of what is returned.
 
         Each search takes its best ``max(20, 2 * limit)`` passages to make the results from. In a
         lexical search, passages that hold every word come first; when there are fewer than that
@@ -1091,17 +1097,13 @@ class Tower:
         globs (``fnmatch``, case-sensitive) on the document's path in its source, ``types`` are
         parser names such as ``markdown``. A passage must match one value of each filter given; the
         limit applies after the filters. An unknown source raises ``SourceNotFoundError`` and an
-        unknown type ``KarazhanError``; a ``limit`` below 1 or above 9223372036854775807
-        (2**63 - 1) raises ``ValueError``, and one that is not an ``int`` (a ``bool`` included)
-        ``TypeError``. A blank query finds nothing. A ``SearchResult``'s score compares only
-        within one query. Nothing is written.
+        unknown type ``KarazhanError``; a ``limit`` or ``budget`` below 1 or above
+        9223372036854775807 (2**63 - 1) raises ``ValueError``, and one that is not an ``int`` (a
+        ``bool`` included) ``TypeError``. A blank query finds nothing. A ``SearchResult``'s score
+        compares only within one query. Nothing is written.
         """
-        if isinstance(limit, bool) or not isinstance(limit, int):
-            raise TypeError("limit must be an int")
-        if limit < 1:
-            raise ValueError("limit must be at least 1")
-        if limit > _medivh.MAX_LIMIT:
-            raise ValueError(f"limit must be at most {_medivh.MAX_LIMIT}")
+        _medivh.require_count("limit", limit)
+        _medivh.require_count("budget", budget)
         _medivh.require_mode(mode)
         with self._working("read") as connection:
             return _medivh.search(
@@ -1113,6 +1115,7 @@ class Tower:
                 paths=_values(paths),
                 types=_values(types),
                 mode=mode,
+                budget=budget,
             )
 
     def evaluate(self, golden: PathLike, *, mode: str = _medivh.AUTO) -> EvalReport:

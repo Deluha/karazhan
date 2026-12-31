@@ -22,14 +22,17 @@ def is_utf8(text: str) -> bool:
     return True
 
 
-def printable(text: str) -> str:
+def printable(text: str, *, keep: str = "") -> str:
     """``text`` as it is safe to show: lone surrogates and control characters spelled out.
 
     A control character (escape, the C1 range, delete) in indexed text could drive the terminal it
     is printed on, so it shows as ``\\x1b``, the way a character the console cannot encode does.
+    Those in ``keep`` stay as they are.
     """
     spelled = text.encode("utf-8", "backslashreplace").decode("utf-8")
-    return _CONTROLS.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), spelled)
+    return _CONTROLS.sub(
+        lambda m: m[0] if m[0] in keep else m[0].encode("unicode_escape").decode("ascii"), spelled
+    )
 
 
 def size_text(size_bytes: int) -> str:

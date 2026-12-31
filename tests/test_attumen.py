@@ -268,7 +268,7 @@ def test_a_sync_records_the_tokenizer_it_indexed_with(tower: Tower, tmp_path: Pa
     assert tower.status().stale_documents == 0
 
 
-def ask(tower: Tower, query: str, limit: int = 10, **filters: list[str]) -> list[SearchResult]:
+def ask(tower: Tower, query: str, limit: int = 10, **filters: Any) -> list[SearchResult]:
     return list(tower.search(query, limit=limit, mode="lexical", **filters))
 
 
@@ -1237,6 +1237,7 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
                 "revision_dirty": None,
             }
         ],
+        "omitted": [],
     }
     assert list(document["results"][0]) == [  # type: ignore[index]
         "citation",
@@ -1257,7 +1258,13 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
     ]
     assert json.loads(json.dumps(document)) == document
     empty = tower.search("none", mode="lexical").to_dict()
-    assert empty == {"schema_version": 1, "query": "none", "mode": "lexical", "results": []}
+    assert empty == {
+        "schema_version": 1,
+        "query": "none",
+        "mode": "lexical",
+        "results": [],
+        "omitted": [],
+    }
 
 
 FILES = {

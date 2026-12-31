@@ -1070,7 +1070,7 @@ def test_a_blank_query_finds_nothing_and_embeds_nothing(
     ],
 )
 def test_a_vector_search_takes_the_filters_before_the_limit(
-    notes: Tower, tmp_path: Path, filters: dict[str, str | list[str]], expected: list[str]
+    notes: Tower, tmp_path: Path, filters: dict[str, Any], expected: list[str]
 ) -> None:
     (tmp_path / "other").mkdir()
     notes.add_source(tmp_path / "other", name="other")
@@ -1350,7 +1350,7 @@ def test_search_mode_vector_json_is_the_document_of_search(notes: Tower) -> None
     result = run(notes, "search", "hammer nails", "--mode", "vector", "--json")
 
     document = json.loads(result.stdout)
-    assert list(document) == ["schema_version", "query", "mode", "results"]
+    assert list(document) == ["schema_version", "query", "mode", "results", "omitted"]
     assert document["mode"] == "vector"
     assert document["results"][0]["path"] == "hammer.txt"
     assert 0 < document["results"][0]["score"] <= 1.0001
