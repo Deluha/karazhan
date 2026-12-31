@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from karazhan import Difference, EvalComparison, SearchResult, _aran, _attumen, _moroes
+from karazhan import Difference, EvalComparison, _aran, _attumen, _moroes
 from karazhan._benchmarks import set_digest
 from karazhan._chess import Question, load_golden, load_report
 from karazhan._embedders import NEEDS_EXTRA, HashingEmbedder
@@ -38,8 +38,12 @@ def lose(monkeypatch: pytest.MonkeyPatch, *words: str) -> None:
     """Make search return nothing for a question that holds one of ``words``."""
     search = _attumen.search
 
-    def lossy(connection: _moroes.Connection, query: str, limit: int) -> list[SearchResult]:
-        return [] if any(word in query for word in words) else search(connection, query, limit)
+    def lossy(
+        connection: _moroes.Connection, query: str, limit: int, filters: _moroes.Filters
+    ) -> list[_moroes.Hit]:
+        if any(word in query for word in words):
+            return []
+        return search(connection, query, limit, filters)
 
     monkeypatch.setattr(_attumen, "search", lossy)
 
@@ -56,25 +60,30 @@ def test_scores_equal_to_the_baseline_pass(root: Path, capsys: pytest.CaptureFix
     assert err == ""
 
 
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
 @pytest.mark.parametrize("model", ["none", "auto"])
-def test_the_vector_mode_is_scored_with_the_hashing_embedder_whatever_the_environment_says(
-    model: str, root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_the_modes_with_vectors_are_scored_with_the_hashing_embedder_whatever_the_environment_says(
+    model: str,
+    mode: str,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("KARAZHAN_EMBEDDING_MODEL", model)
 
     assert run(root, "--update") == 0
     assert run(root) == 0
 
-    baseline = load_report(check_retrieval.baseline_path(root, "vector"))
-    assert baseline.mode == "vector"
+    baseline = load_report(check_retrieval.baseline_path(root, mode))
+    assert baseline.mode == mode
     assert baseline.fingerprint["embedding"] == {
         **HashingEmbedder().fingerprint(),
         "template": _aran.TEMPLATE_VERSION,
     }
-    assert "retrieval, vector: small 2" in capsys.readouterr().out
+    assert f"retrieval, {mode}: small 2" in capsys.readouterr().out
 
 
-def test_without_numpy_the_vector_mode_fails_with_the_remedy(
+def test_without_numpy_the_modes_with_vectors_fail_with_the_remedy(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run(root, "--update")
@@ -84,6 +93,7 @@ def test_without_numpy_the_vector_mode_fails_with_the_remedy(
     assert run(root) == 1
     out = capsys.readouterr().out
     assert f"retrieval: vector: {NEEDS_EXTRA}" in out
+    assert f"retrieval: hybrid: {NEEDS_EXTRA}" in out
     assert "overall  recall_at_10  1.0000  1.0000     +0.0000" in out  # the lexical mode ran
 
 
@@ -148,7 +158,7 @@ def test_accepting_a_drop_goes_with_update_only(
     ("arguments", "message"),
     [
         (["--accept-drop"], "expected one argument"),
-        (["--accept-drop", "hybrid"], "invalid choice: 'hybrid'"),
+        (["--accept-drop", "semantic"], "invalid choice: 'semantic'"),
     ],
 )
 def test_accepting_a_drop_names_a_mode(
@@ -181,8 +191,10 @@ def test_a_drop_accepted_in_one_mode_keeps_the_baseline_of_the_other(
     assert vector.read_bytes() != vector_before
     assert "lexical: baseline not written" in out
     assert f"vector: baseline written to {vector}" in out
+    assert "hybrid: baseline not written" in out  # it lost what either side of it lost
 
-    assert run(root, "--update", "--accept-drop", "vector", "--accept-drop", "lexical") == 0
+    every = [word for mode in check_retrieval.MODES for word in ("--accept-drop", mode)]
+    assert run(root, "--update", *every) == 0
     assert lexical.read_bytes() != lexical_before
 
 

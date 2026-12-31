@@ -21,12 +21,13 @@ Where code goes and what it is called. The systems and their codenames are defin
 | `src/karazhan/_curator.py` | The Curator's sync: reads each source, tells what changed by content hash and writes documents and passages through Moroes | Phase 4 |
 | `src/karazhan/_maiden.py` | Maiden of Virtue: finds credentials in a document's text and replaces them before it is parsed; the ruleset's identity (`RULESET`) that the fingerprint and each document record | Phase 5 |
 | `src/karazhan/_redaction/` | The vendored gitleaks ruleset (`gitleaks.toml`, unchanged, its hash pinned by a test) and its licence, shipped in the wheel | Phase 5 |
-| `src/karazhan/_attumen.py` | Attumen, lexical search: the full-text index's tokenizer (`TOKENIZER`), query building from a person's words, BM25 ranking with column weights, and the result model `SearchResult`; its SQL lives in Moroes | Phase 6 |
+| `src/karazhan/_attumen.py` | Attumen, lexical search: the full-text index's tokenizer (`TOKENIZER`), query building from a person's words, and BM25 ranking with column weights; its SQL lives in Moroes | Phase 6 |
 | `src/karazhan/_chess.py` | Chess Event, evaluation: the golden file, the `Retriever` protocol, the metrics, the report and the comparison of two reports | Phase 7 |
 | `src/karazhan/_benchmarks.py` | Chess Event's self-contained sets: scoring one in a throwaway tower, and the `BENCHMARKS` registry of public sets with their pull | Phase 7 |
 | `src/karazhan/_download.py` | The one module that opens a network connection: a download pinned by size and checksum, and the cache folder; called only by an explicit pull | Phase 7 |
 | `src/karazhan/_embedders.py` | Shade of Aran's embedders: the `Embedder` protocol with an entry point each for queries and documents, the `EMBEDDERS` registry, the pinned models and their pull, the tokenizer, and the hashing embedder of the tests | Phase 8 |
 | `src/karazhan/_aran.py` | Shade of Aran, vector search: the text a passage is embedded as (`TEMPLATE_VERSION`), embedding what has no vector, which embedder a tower uses, and exact cosine search; its SQL lives in Moroes | Phase 8 |
+| `src/karazhan/_medivh.py` | Medivh, the query engine: the search modes, the fusion of the two rankings, the shaping of what a search returns, and the result model `SearchResult` and `SearchResults` | Phase 9 |
 | `src/karazhan/_*.py` | Engine modules, one per system or concern, private | Phase 3 on |
 | `tests/` | Every test, and `conftest.py` with the offline guard | Phase 1 |
 | `tests/evaluation/` | The bundled evaluation set (`set.json`, `questions.jsonl`, `corpus/`) and the committed baselines; not in the published package | Phase 7 |

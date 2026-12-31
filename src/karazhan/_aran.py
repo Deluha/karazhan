@@ -14,10 +14,9 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, cast
 
 from karazhan import _moroes
-from karazhan._attumen import SearchResult, search_result
 from karazhan._embedders import DEFAULT_MODEL, EMBEDDERS, NEEDS_EXTRA, Embedder, unavailable
 from karazhan._errors import KarazhanError, printable
-from karazhan._parsers import require_types, stem
+from karazhan._parsers import stem
 
 if TYPE_CHECKING:
     import numpy as np
@@ -258,7 +257,7 @@ class Vectors:
         query: str,
         limit: int,
         filters: _moroes.Filters = EVERY_PASSAGE,
-    ) -> list[SearchResult]:
+    ) -> list[_moroes.Hit]:
         """The ``limit`` passages within ``filters`` whose vectors have the highest cosine with
         the query's, best first; equal ones in the order of their ids. None for a blank query.
 
@@ -286,7 +285,7 @@ class Vectors:
         best = near[np.lexsort((ids[near], -scores[near]))][:count]
         ranked = [(int(ids[row]), float(scores[row])) for row in best]
         return [
-            search_result(replace(hit, snippet=_snippet(hit.text)))
+            replace(hit, snippet=_snippet(hit.text))
             for hit in _moroes.passages_by_id(connection, ranked)
         ]
 
@@ -328,7 +327,7 @@ def _read_vectors(
 
 
 class VectorSearch:
-    """Shade of Aran's search over one open tower, for the configured ``model``.
+    """The vectors of one open tower, to be searched with the configured ``model``.
 
     It keeps the loaded model and the vectors in memory between searches, and loads the vectors
     again once the tower has changed.
@@ -336,7 +335,7 @@ class VectorSearch:
 
     def __init__(self, layout: "Layout", model: str) -> None:
         self._layout = layout
-        self._model = model
+        self.model = model
         self._embedder: Embedder | None = None
         self._vectors: Vectors | None = None
 
@@ -347,7 +346,7 @@ class VectorSearch:
         vector, or vectors of another model or setting. Passages without a vector are warned of.
         """
         if self._embedder is None:
-            self._embedder = require_embedder(self._model)
+            self._embedder = require_embedder(self.model)
         marker = _moroes.change_marker(connection)
         if self._vectors is None or self._vectors.marker != marker:
             self._vectors = None  # the old array must not stay in memory beside the new one
@@ -358,23 +357,3 @@ class VectorSearch:
         elif missing:
             logger.warning('%d passages have no vector yet; run "karazhan sync"', missing)
         return self._vectors
-
-    def search(
-        self,
-        connection: _moroes.Connection,
-        query: str,
-        limit: int,
-        *,
-        sources: Sequence[str] = (),
-        paths: Sequence[str] = (),
-        types: Sequence[str] = (),
-    ) -> list[SearchResult]:
-        """The ``limit`` passages nearest the query, narrowed by the filters as lexical search
-        narrows them, and with its errors for a source or a type that there is not.
-        """
-        require_types(types)
-        # One snapshot: the vectors, the filtered ids and the hits are of the same moment.
-        with _moroes.snapshot(connection):
-            _moroes.require_sources(connection, sources)
-            filters = _moroes.Filters(tuple(sources), tuple(paths), tuple(types))
-            return self.load(connection).nearest(connection, query, limit, filters)

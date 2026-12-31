@@ -363,6 +363,7 @@ def test_the_public_names_are_the_ones_the_facade_lists() -> None:
         "ReindexResult",
         "Scores",
         "SearchResult",
+        "SearchResults",
         "SkippedFile",
         "SourceInfo",
         "SourceNotFoundError",

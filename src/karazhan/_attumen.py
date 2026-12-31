@@ -1,12 +1,8 @@
 """Attumen, lexical search: the index's tokenizer, query building from words, and ranking."""
 
-import json
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass
 
 from karazhan import _moroes
-from karazhan._parsers import require_types
 
 # Phase 7's sweep confirmed it (ROADMAP.md, Phase 7). Migration 0004 spells the same text, and a
 # test pins the two together: a change of it ships as a migration that rebuilds the index.
@@ -34,80 +30,6 @@ _UNREADABLE = re.compile("[\x00\ud800-\udfff]")
 _PIECES = re.compile(r'"([^"]*)"|([^\s"]+)')
 # From the first letter or digit to the last; what is around them does not hide a stop word.
 _TRIMMED = re.compile(r"[^\W_](?:.*[^\W_])?", re.DOTALL)
-
-
-@dataclass(frozen=True)
-class SearchResult:
-    """A passage a search found, with where it is and which version of the content it came from.
-
-    ``citation`` names it as ``SOURCE/PATH:START-END``, or ``SOURCE/PATH:N`` when it is one line;
-    the path is the document's in its source, with ``/`` between folders. ``score`` is higher for a
-    better result and compares only between the results of one query: the negated BM25 in a lexical
-    search, the cosine of the query's vector and the passage's in a vector search. ``snippet`` is
-    the part of the text around the match, or in a vector search its first words, cut with ``...``.
-    ``content_hash`` and ``synced_at`` are the document's; ``revision`` and ``revision_dirty`` the
-    source's as of its last sync, None for a folder, so a surface can tell that the source has
-    changed since.
-    """
-
-    source: str
-    path: str
-    title: str
-    heading_path: tuple[str, ...]
-    start_line: int
-    end_line: int
-    text: str
-    snippet: str
-    score: float
-    content_hash: str
-    synced_at: str
-    revision: str | None
-    revision_dirty: bool | None
-
-    @property
-    def citation(self) -> str:
-        where = f"{self.source}/{self.path}"
-        if self.start_line == self.end_line:
-            return f"{where}:{self.start_line}"
-        return f"{where}:{self.start_line}-{self.end_line}"
-
-    def _fields(self) -> dict[str, object]:
-        """The result as the ``--json`` document holds it, without a version of its own."""
-        return {
-            "citation": self.citation,
-            "source": self.source,
-            "path": self.path,
-            "title": self.title,
-            "heading_path": list(self.heading_path),
-            "start_line": self.start_line,
-            "end_line": self.end_line,
-            "score": self.score,
-            "snippet": self.snippet,
-            "text": self.text,
-            "content_hash": self.content_hash,
-            "synced_at": self.synced_at,
-            "revision": self.revision,
-            "revision_dirty": self.revision_dirty,
-        }
-
-
-def search_result(hit: _moroes.Hit) -> SearchResult:
-    """The result of a hit of the store, whichever search ranked it."""
-    return SearchResult(
-        source=hit.source,
-        path=hit.path,
-        title=hit.title,
-        heading_path=tuple(json.loads(hit.heading_path)),
-        start_line=hit.start_line,
-        end_line=hit.end_line,
-        text=hit.text,
-        snippet=hit.snippet,
-        score=hit.score,
-        content_hash=hit.content_hash,
-        synced_at=hit.synced_at,
-        revision=hit.revision,
-        revision_dirty=hit.revision_dirty,
-    )
 
 
 def tokenizer_fingerprint() -> dict[str, object]:
@@ -182,38 +104,11 @@ def _is_stop_word(term: str) -> bool:
     return word is not None and word.group() in STOP_WORDS
 
 
-def _matches(
+def search(
     connection: _moroes.Connection, query: str, limit: int, filters: _moroes.Filters
 ) -> list[_moroes.Hit]:
-    terms = build_terms(query)
-    if not terms:
-        return []
-    # One snapshot for both tiers and the counts between them: a sync that commits meanwhile must
-    # not show a rewritten passage in its old and its new version.
-    with _moroes.snapshot(connection):
-        found = _moroes.search(connection, " AND ".join(terms), limit, COLUMN_WEIGHTS, filters)
-        if len(found) >= limit or len(terms) < 2:
-            return found
-        telling = [t for t in terms if not _is_stop_word(t)] or terms
-        total = _moroes.passage_count(connection)
-        rare = [t for t in telling if 2 * _moroes.term_passages(connection, t) <= total]
-        any_term = " OR ".join(rare or telling)
-        # ``limit`` is enough: at most the passages already found leave the list.
-        more = _moroes.search(connection, any_term, limit, COLUMN_WEIGHTS, filters)
-    taken = {hit.id for hit in found}
-    return found + [hit for hit in more if hit.id not in taken][: limit - len(found)]
-
-
-def search(
-    connection: _moroes.Connection,
-    query: str,
-    limit: int,
-    *,
-    sources: Sequence[str] = (),
-    paths: Sequence[str] = (),
-    types: Sequence[str] = (),
-) -> list[SearchResult]:
-    """The best ``limit`` passages for a question, best first; none when it holds no term.
+    """The best ``limit`` passages within ``filters`` for a question, best first; none when it
+    holds no term.
 
     Passages with every term come first. When there are fewer than ``limit`` and the question has
     two terms or more, passages with any term fill the rest. For that, the English ``STOP_WORDS``
@@ -222,13 +117,20 @@ def search(
     left out too, since BM25 gives it no weight and it makes the search slow, unless every one is
     that common. The count is of all passages, not of the ones a filter keeps.
 
-    The filters narrow the passages before the limit applies: a passage must be in one of the
-    ``sources`` (names), match one of the ``paths`` (``fnmatch`` globs, case-sensitive, on the
-    document's path in its source) and be of one of the ``types`` (parser names); an empty filter
-    narrows nothing. An unknown source raises ``SourceNotFoundError`` and an unknown type
-    ``KarazhanError``.
+    The caller holds the snapshot: a sync that commits between the two tiers must not show a
+    rewritten passage in its old and its new version.
     """
-    require_types(types)
-    _moroes.require_sources(connection, sources)
-    filters = _moroes.Filters(tuple(sources), tuple(paths), tuple(types))
-    return [search_result(hit) for hit in _matches(connection, query, limit, filters)]
+    terms = build_terms(query)
+    if not terms:
+        return []
+    found = _moroes.search(connection, " AND ".join(terms), limit, COLUMN_WEIGHTS, filters)
+    if len(found) >= limit or len(terms) < 2:
+        return found
+    telling = [t for t in terms if not _is_stop_word(t)] or terms
+    total = _moroes.passage_count(connection)
+    rare = [t for t in telling if 2 * _moroes.term_passages(connection, t) <= total]
+    any_term = " OR ".join(rare or telling)
+    # ``limit`` is enough: at most the passages already found leave the list.
+    more = _moroes.search(connection, any_term, limit, COLUMN_WEIGHTS, filters)
+    taken = {hit.id for hit in found}
+    return found + [hit for hit in more if hit.id not in taken][: limit - len(found)]

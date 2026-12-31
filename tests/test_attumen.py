@@ -21,6 +21,7 @@ from hypothesis import strategies as st
 from karazhan import (
     KarazhanError,
     SearchResult,
+    SearchResults,
     SourceNotFoundError,
     Tower,
     TowerNeedsMigrationError,
@@ -28,7 +29,6 @@ from karazhan import (
     _moroes,
 )
 from karazhan._parsers import PARSERS
-from karazhan._tower import results_to_dict
 from tests._documents import AWS
 from tests._git import commit, git, write_files
 from tests._towers import old_tower
@@ -269,8 +269,7 @@ def test_a_sync_records_the_tokenizer_it_indexed_with(tower: Tower, tmp_path: Pa
 
 
 def ask(tower: Tower, query: str, limit: int = 10, **filters: list[str]) -> list[SearchResult]:
-    with tower._working("read") as connection:
-        return _attumen.search(connection, query, limit, **filters)
+    return list(tower.search(query, limit=limit, mode="lexical", **filters))
 
 
 def named(hits: Sequence[SearchResult | _moroes.Hit]) -> list[str]:
@@ -1193,14 +1192,15 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
 ) -> None:
     add_source(tower, tmp_path, {"a.md": SECTIONS})
     tower.sync()
-    found = ask(tower, "beta")
+    found = tower.search("beta", mode="lexical")
 
-    document = results_to_dict("beta", found)
+    document = found.to_dict()
 
     [one] = found
     assert document == {
         "schema_version": 1,
         "query": "beta",
+        "mode": "lexical",
         "results": [
             {
                 "citation": one.citation,
@@ -1237,7 +1237,8 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
         "revision_dirty",
     ]
     assert json.loads(json.dumps(document)) == document
-    assert results_to_dict("none", []) == {"schema_version": 1, "query": "none", "results": []}
+    empty = tower.search("none", mode="lexical").to_dict()
+    assert empty == {"schema_version": 1, "query": "none", "mode": "lexical", "results": []}
 
 
 FILES = {
@@ -1260,7 +1261,7 @@ def two_sources(tower: Tower, tmp_path: Path) -> Tower:
     return tower
 
 
-def where(found: list[SearchResult]) -> list[str]:
+def where(found: Sequence[SearchResult]) -> list[str]:
     return sorted(f.citation.rsplit(":", 1)[0] for f in found)
 
 
@@ -1402,10 +1403,11 @@ def test_tower_search_returns_the_search_results_of_the_engine(
 
     found = tower.search("alpha")
 
-    assert isinstance(found, list)
+    assert isinstance(found, SearchResults)
+    assert (found.query, found.mode) == ("alpha", "lexical")  # no model, so auto is by words
     assert all(isinstance(result, SearchResult) for result in found)
-    assert named(found) == ["b.md", "a.md"]
-    assert found == ask(tower, "alpha")
+    assert named(list(found)) == ["b.md", "a.md"]
+    assert list(found) == ask(tower, "alpha")
 
 
 def test_tower_search_shows_ten_by_default_and_the_limit_caps_it(
@@ -1425,7 +1427,7 @@ def test_tower_search_refuses_a_limit_below_one(tower: Tower, limit: int) -> Non
 
 
 def test_tower_search_refuses_a_limit_no_integer_of_sqlite_holds(tower: Tower) -> None:
-    assert tower.search("alpha", limit=2**63 - 1) == []
+    assert list(tower.search("alpha", limit=2**63 - 1)) == []
     with pytest.raises(ValueError, match="limit must be at most 9223372036854775807"):
         tower.search("alpha", limit=2**63)
 

@@ -10,7 +10,7 @@ import logging
 import sys
 import textwrap
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -46,17 +46,10 @@ from karazhan._chess import METRICS, OVERALL, load_report
 from karazhan._curator import progress
 from karazhan._embedders import EMBEDDERS, is_model_pulled, model_to_dict, pinned_model
 from karazhan._errors import printable, size_text
+from karazhan._medivh import MAX_LIMIT, SEARCH_MODES
 from karazhan._parsers import PARSERS
 from karazhan._sources import AUTO, SOURCES, SYMLINK_OUTSIDE
-from karazhan._tower import (
-    BACKUPS_NAME,
-    DIRECTORY_NAME,
-    MAX_LIMIT,
-    SEARCH_MODES,
-    CreateResult,
-    results_to_dict,
-    sources_to_dict,
-)
+from karazhan._tower import BACKUPS_NAME, DIRECTORY_NAME, CreateResult, sources_to_dict
 
 EXIT_FAILURE = 1
 EXIT_NEEDS_MIGRATION = 3
@@ -533,7 +526,7 @@ def sync(
         raise click.exceptions.Exit(EXIT_FAILURE)
 
 
-def _search_text(results: list[SearchResult]) -> str:
+def _search_text(results: Sequence[SearchResult]) -> str:
     """Each result as its citation, heading path and indented snippet, a blank line apart.
 
     Control characters of the indexed text are spelled out, so a document cannot drive the terminal.
@@ -586,7 +579,9 @@ def _search_text(results: list[SearchResult]) -> str:
     type=click.Choice(SEARCH_MODES),
     default=SEARCH_MODES[0],
     show_default=True,
-    help="lexical searches by the words of QUERY; vector by its meaning, with the embedding model.",
+    help="lexical searches by the words of QUERY; vector by its meaning, with the embedding model;"
+    " hybrid by both, their rankings fused; auto is hybrid when the tower's vectors can be used,"
+    " else lexical.",
 )
 def search(
     tower_path: Path | None,
@@ -600,10 +595,13 @@ def search(
 ) -> None:
     """Find the passages that best answer QUERY, each with its citation.
 
-    In a lexical search a passage must hold every word of QUERY; when there are fewer than
-    --limit, passages with some of the words fill the rest. "Words in quotes" are a phrase and a
-    word ending in * is a prefix. With --mode vector the passages nearest QUERY in meaning are
-    found instead, among those that have a vector.
+    When the tower has vectors that can be used, QUERY is searched by its words and by its
+    meaning, and the two rankings are fused; else by its words. --mode picks one way.
+
+    By its words, a passage must hold every word of QUERY; when there are fewer than --limit,
+    passages with some of the words fill the rest. "Words in quotes" are a phrase and a word
+    ending in * is a prefix. By its meaning, the passages nearest QUERY are found, among those
+    that have a vector, whether they share a word with it or not.
 
     The filters combine: a passage must match one value of each filter given. A QUERY that starts
     with - needs -- before it: karazhan search -- "-the".
@@ -615,17 +613,15 @@ def search(
         )
         milliseconds = int((time.perf_counter() - started) * 1000)
     if as_json:
-        _show(results_to_dict(query, results), True, "")
+        _show(results.to_dict(), True, "")
         return
     if not results:
         click.echo(f'karazhan: no passage matches "{printable(query)}"', err=True)
         return
     click.echo(_search_text(results))
     if _is_terminal():
-        system = "Shade of Aran" if mode == "vector" else "Attumen"
-        click.echo(
-            f"{system} found {_count(len(results), 'passage')} in {milliseconds} ms", err=True
-        )
+        found = f"Medivh found {_count(len(results), 'passage')} in {milliseconds} ms"
+        click.echo(f"{found} ({results.mode})", err=True)
 
 
 def _purge_text(report: PurgeReport, verb: str) -> str:

@@ -271,7 +271,7 @@ def test_reindex_keeps_the_triggers_and_they_still_work(tower: Tower, home: Path
     (home.parent / "docs" / "notes.txt").unlink()
     tower.sync()
     assert [hit.path for hit in tower.search("moored")] == ["new.md"]
-    assert tower.search("gamma") == []
+    assert list(tower.search("gamma")) == []
     assert check(tower).status == "ok"
 
 
@@ -599,7 +599,7 @@ def test_doctor_reports_the_damage_and_reindex_repairs_it(
         (home.parent / "docs" / "notes.txt").unlink()
         tower.sync()
         assert [hit.path for hit in tower.search("moored")] == ["new.md"]
-        assert tower.search("gamma") == []
+        assert list(tower.search("gamma")) == []
         assert tower.doctor().ok
 
 

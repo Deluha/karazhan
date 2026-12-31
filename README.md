@@ -4,12 +4,12 @@ A local-first knowledge library: it indexes the documents you already have into 
 questions with ranked, cited passages, from a command line, a Python API and an MCP server, so that AI coding
 agents can consult your library instead of guessing.
 
-**Status: pre-alpha.** The engineering base, the store, ingestion and keyword search are in place; the rest
+**Status: pre-alpha.** The engineering base, the store, ingestion and search are in place; the rest
 arrives phase by phase as planned in
 [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can create a tower, look
 at it, check it, copy it, migrate it, register the folders it will index, sync them into passages, search
-them by keyword and score that search against golden questions. A sync can also embed the passages with a
-local model, and they can then be searched by meaning, apart from the keyword search.
+them and score that search against golden questions. A search goes by keyword; once a sync has also embedded
+the passages with a local model, it goes by meaning too, and the two rankings are fused.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -60,11 +60,11 @@ karazhan sync docs --dry-run  # what a sync would do, without writing anything
 karazhan sync --reembed    # embed every passage again, after a change of model
 karazhan search "reset a password"  # the best passages, each with its citation
 karazhan search "reset password" --source docs --type markdown -n 5  # narrowed, at most five
-karazhan search "I cannot get into my account" --mode vector  # by meaning; after "model pull" and "sync"
+karazhan search "I cannot get into my account" --mode vector  # by meaning alone
 karazhan eval --golden questions.jsonl  # score search on your own questions
 karazhan eval --set my-set --baseline before.json  # score a set, compare with an earlier --json report
 karazhan eval pull scifact  # download a public benchmark, for "karazhan eval --set scifact"
-karazhan model pull        # download the embedding model
+karazhan model pull        # download the embedding model; after a "sync", search goes by meaning too
 ```
 
 Every command takes `--json` (one JSON document on standard output, carrying `schema_version`), and every
@@ -326,11 +326,32 @@ is a file type, one of `html`, `markdown`, `python`, `rst` and `text`. The limit
 filters, so `-n 3 --source docs` shows the three best passages of `docs`. A query that starts with `-` is
 taken as an option; put `--` before it: `karazhan search -- "-the"`.
 
-`--mode` is how to search: `lexical`, the default, by the words of the query, or `vector`, by its meaning
-(see *Searching by meaning* below). The citation, the filters and the output are the same for both.
+`--mode` is how to search; the citation, the filters and the output are the same in every mode:
 
-**What the words of the query do.** Karazhan never reads a query as search syntax, so a question typed as
-it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only words.
+- `auto`, the default: `hybrid` when the tower's vectors can be used, else `lexical`. With `[embedding]
+  model` set to `none`, or no vector in the tower, it is `lexical` and says nothing about it: keyword search
+  needs neither the extra nor the model. When the tower has vectors that cannot be used (the extra or the
+  model is missing, another model or setting made them, the model or a vector is broken), it searches by
+  words and says why in one line on standard error: `karazhan: searched by words only: ...`, with the
+  remedy.
+- `hybrid`: by the words of the query and by its meaning, the two rankings fused.
+- `lexical`: by the words alone (see below).
+- `vector`: by the meaning alone (see *Searching by meaning* below).
+
+`hybrid` and `vector` never fall back: when they cannot run, they say what is missing and exit 1.
+
+**Hybrid search.** Each side gives its best passages, twice the limit and 20 at least, and the two rankings
+are fused by reciprocal rank fusion: a passage scores 1 / (60 + rank), its rank counted from 1, for each side
+that found it, and the two are added, so a passage that both sides find tends to come first. Passages that
+score the same come in the same order every time, and when one side finds nothing the order is the other's.
+The snippet is the text around the match, or for a passage that only its meaning found, its first words. A
+passage without a vector can still be found by its words; standard error then says `N passages have no vector
+yet; run "karazhan sync"`. As a search by meaning finds something whenever a passage passes the filters, a
+hybrid search shows passages also for a question your documents do not answer.
+
+**What the words of the query do.** This is the `lexical` mode, and the keyword side of `hybrid`. Karazhan
+never reads a query as search syntax, so a question typed as it comes to mind is safe: `AND`, `OR`, `NOT`,
+`-`, `:` and brackets are only words.
 
 - **All the words, then any of them.** Passages that hold every word come first. When that finds fewer
   than the limit and the query has two words or more, passages that hold some of the words fill the
@@ -349,7 +370,8 @@ it comes to mind is safe: `AND`, `OR`, `NOT`, `-`, `:` and brackets are only wor
   them: `run*` finds `running`, but `runn*` and `authenticat*` find nothing, as the stems are `run` and
   `authent`. A `"` with no partner is ignored.
 - **What is dropped.** A word or phrase with no letter or digit (`--`, `???`) is dropped; a repeated word
-  counts once, whatever its case; a query with nothing left finds nothing.
+  counts once, whatever its case; a query with nothing left finds nothing by its words. A blank query
+  finds nothing in any mode.
 - **At most 32 words.** A query uses 32 words in all, counting every word of a phrase and every word
   of a term as the index reads it (letters and digits, by SQLite's tokenizer; `parse_config` is two). The
   term that goes past the limit is cut after its last word within it (a prefix loses its `*`), and the
@@ -383,16 +405,17 @@ that cannot encode a character (a redirect on Windows uses the code page) every 
 
 With no match nothing goes to standard output; `karazhan: no passage matches "QUERY"` goes to standard
 error and the exit code is 0. At a terminal only, standard error also gets the line
-`Attumen found 3 passages in 12 ms` (`1 passage` for one), never with `--json` and never when nothing
-matches.
+`Medivh found 3 passages in 12 ms (hybrid)` (`1 passage` for one), which names the mode that ran, never with
+`--json` and never when nothing matches.
 
-`--json` prints one document: `schema_version`, `query` and `results` (an empty list for no match). Each
-result has, in this order, `citation`, `source`, `path`, `title`, `heading_path` (a list), `start_line`,
+`--json` prints one document: `schema_version`, `query`, `mode` (the one that ran: `hybrid`, `lexical` or
+`vector`) and `results` (an empty list for no match). Each result has, in this order, `citation`, `source`, `path`, `title`, `heading_path` (a list), `start_line`,
 `end_line`, `score`, `snippet`, `text` (the whole passage), `content_hash` and `synced_at` (the
 document's), and `revision` and `revision_dirty` (the source's as of its last sync, null for a folder), so
-that a surface can say "the source changed since this was indexed". `score` is the negated BM25 rank:
-higher is better, and it compares only between the results of one query. The order of the results is what
-counts. (In a vector search the score is another number; see below.)
+that a surface can say "the source changed since this was indexed". `score` is higher for a better result
+and compares only between the results of one query: the negated BM25 rank in a lexical search, the cosine in
+a vector search, and in a hybrid one the fused score above, which says how the passage ranked and not how
+well it matches. The order of the results is what counts.
 
 **Searching by meaning.** `karazhan search QUERY --mode vector` turns the query into a vector with the
 embedding model (see *The embedding model*) and finds the passages whose vectors are nearest to it, so a
@@ -405,52 +428,57 @@ Only the first 2048 tokens of a query are read, as of a passage.
 - `score` is the cosine of the two vectors, at most 1 (give or take rounding); passages that score the same
   come in the same order every time. The snippet is the first 24 words of the passage, at most 400
   characters, with `...` when it is cut.
-- It needs the `embeddings` extra, the model and the vectors, and says what is missing in one line, exit 1:
+- It needs the `embeddings` extra, the model and the vectors, as `hybrid` does, and says what is missing in
+  one line, exit 1:
   `vector search needs the embeddings extra; run "pip install 'karazhan[embeddings]'"`, `the model NAME is
   not here yet; run "karazhan model pull"`, `the tower has no vectors; run "karazhan model pull", then
   "karazhan sync"`, `the vectors were made by another model or setting; run "karazhan sync --reembed"`, or
   that `[embedding] model` is `"none"`. A vector of a wrong length names `sync --reembed` too.
 - A passage without a vector cannot be found this way; standard error then says `N passages have no vector
   yet; run "karazhan sync"`.
-- At a terminal the last line names `Shade of Aran` in place of `Attumen`.
 
 Keyword search needs none of this and works without the extra.
 
-**How fast it is.** The design envelope is a lexical search with a 95th percentile under 100 ms in a warm
-process on a tower of 100,000 passages (roughly 10,000 documents). The index ranks and cuts first, so the
-cost follows the passages a query matches rather than the size of the tower, with one exception: a short
-prefix such as `b*` is expanded over every word of the index that starts with it, and takes a second or
-more on a tower of that size. `ci-latency` checks it in CI on a
-generated tower of that size, with questions, keyword queries, an identifier, a prefix and a phrase, and
-fails at twice the envelope, 200 ms, to leave room for a shared runner. It times a vector search of a warm
-process on that tower too, with random vectors of the model's size and without the model, and fails above
-250 ms. The first vector search of a process also loads the model and every vector, which a warm process,
-such as a program that keeps a `Tower` open, pays once; it loads the vectors again after the tower changed.
-`CONTRIBUTING.md` says how to run it locally.
+**How fast it is.** The design envelope is, with a 95th percentile in a warm process on a tower of 100,000
+passages (roughly 10,000 documents), a lexical search under 100 ms and a hybrid one under 500 ms. The index
+ranks and cuts first, so the cost of the keyword side follows the passages a query matches rather than the
+size of the tower, with one exception: a short prefix such as `b*` is expanded over every word of the index
+that starts with it, and takes a second or more on a tower of that size. `ci-latency` checks it in CI on a
+generated tower of that size, with questions, keyword queries, an identifier, a prefix and a phrase: a
+lexical search fails at twice its envelope, 200 ms, to leave room for a shared runner. It times vector and
+hybrid searches of a warm process on that tower too, with random vectors of the model's size and without the
+model, and fails a vector search above 250 ms and a hybrid one above 500 ms. The first search by meaning of a
+process also loads the model and every vector, which a warm process, such as a program that keeps a `Tower`
+open, pays once; it loads the vectors again after the tower changed. `CONTRIBUTING.md` says how to run it
+locally.
 
-From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None, mode="lexical")`
-returns a list of `SearchResult`, each filter being a string (one value) or a sequence of strings. A `SearchResult` is a
-frozen dataclass with the fields `source`, `path`, `title`, `heading_path` (a tuple), `start_line`,
-`end_line`, `text`, `snippet`, `score`, `content_hash`, `synced_at`, `revision` and `revision_dirty` (in that
-order, which is not the JSON's) and the property `citation`; a `limit` below 1 or above 2**63 - 1 raises
-`ValueError`, one that is not an `int` `TypeError`, an unknown `mode` `ValueError`, an unknown source
-`SourceNotFoundError`, an unknown type and a vector search that cannot run `KarazhanError`. A `Tower` keeps
-the model and the vectors of its vector searches in memory until it is closed.
+From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None, mode="auto")` returns
+`SearchResults`, each filter being a string (one value) or a sequence of strings. `SearchResults` is a
+sequence of `SearchResult`s, best first (`len`, iteration and indexing; a slice is a tuple), with the fields
+`query`, `mode` (the one that ran) and `results` (a tuple), and `to_dict()`, the `--json` document. A
+`SearchResult` is a frozen dataclass with the fields `source`, `path`, `title`, `heading_path` (a tuple),
+`start_line`, `end_line`, `text`, `snippet`, `score`, `content_hash`, `synced_at`, `revision` and
+`revision_dirty` (in that order, which is not the JSON's) and the property `citation`; a `limit` below 1 or
+above 2**63 - 1 raises `ValueError`, one that is not an `int` `TypeError`, an unknown `mode` `ValueError`, an
+unknown source `SourceNotFoundError`, an unknown type and a `hybrid` or `vector` search that cannot run
+`KarazhanError`. A `Tower` keeps the model and the vectors of its searches in memory until it is closed.
 
 ```python
 from karazhan import Tower
 
 with Tower.open() as tower:
-    for found in tower.search("reset a password", limit=5, sources="docs", types=["markdown"]):
+    results = tower.search("reset a password", limit=5, sources="docs", types=["markdown"])
+    print(results.mode)  # "hybrid", or "lexical" without vectors
+    for found in results:
         print(found.citation, found.score)
 ```
 
 ### The embedding model
 
 A sync uses the model to turn each passage into a vector, a list of numbers that stands for its meaning,
-and keeps the vectors in the tower; `karazhan search --mode vector` searches them (see *Searching*). The
-default search is by keyword and needs no model. The model is optional, and it needs the `embeddings` extra
-to run (see *Install*).
+and keeps the vectors in the tower; `karazhan search` then finds passages by meaning as well as by keyword
+(see *Searching*). The model is optional: without it a search goes by keyword. It needs the `embeddings`
+extra to run (see *Install*).
 
 ```bash
 karazhan model pull [NAME] [--json]  # NAME: by default the model below, the one there is to pull
@@ -556,17 +584,18 @@ out, stops the evaluation, as a corpus read in part would score wrong (a `.git` 
 does not count); a file of an unsupported type is not scored. A checkout of this repository has a set in
 `tests/evaluation/`.
 
-**The mode.** `--mode lexical`, the default, scores keyword search; `--mode vector` scores search by meaning.
-In lexical mode a set is indexed without any embedding, whatever is configured. In vector mode its corpus is
-embedded with the model `KARAZHAN_EMBEDDING_MODEL` names, else the default one, which must be pulled; the
-`config.toml` of your tower does not count for a set. That takes minutes for a public benchmark. With
-`--golden`, vector mode searches your tower as `search --mode vector`
-does, and warns once of passages without a vector. To see what the model changes, score one mode and
-compare the other with it:
+**The mode.** `--mode` takes the modes of `search`, by default `auto`, which is settled once for all the
+questions: `hybrid` when the vectors can be used, else `lexical`, with the same one warning. The report names
+the mode that ran. In lexical mode a set is indexed without any embedding, whatever is configured. In
+`hybrid` and `vector` mode its corpus is embedded with the model `KARAZHAN_EMBEDDING_MODEL` names, else the
+default one, which must be pulled; `auto` embeds it when that can be done and scores it `lexical` otherwise.
+The `config.toml` of your tower does not count for a set. Embedding takes minutes for a public benchmark. With
+`--golden`, a mode searches your tower as `search` does in that mode, and warns once of passages without a
+vector. To see what the model changes, score one mode and compare another with it:
 
 ```bash
-karazhan eval --set scifact --json > lexical.json
-karazhan eval --set scifact --mode vector --baseline lexical.json
+karazhan eval --set scifact --mode lexical --json > lexical.json
+karazhan eval --set scifact --mode hybrid --baseline lexical.json
 ```
 
 The scores of the default model on the bundled set and two public ones are in `ROADMAP.md` (*Phase 8*).
@@ -593,10 +622,10 @@ an answer counts once, at the first passage that finds it.
 
 A score is the mean over the questions of a stratum, or of all, that have an answer; the `questions` column
 counts every question. A question without an answer only counts towards the line that says how many of them
-returned nothing (keyword search, which falls back to passages with some of the words, rarely does). Scores
-of one set compare with each other, not with those of another set. Benchmark scores here are passage-based
-(ten passages can come from fewer than ten documents), so they are **not comparable** with published
-leaderboards, which rank documents.
+returned nothing (keyword search, which falls back to passages with some of the words, rarely does, and a
+search by meaning not while a passage has a vector). Scores of one set compare with each other, not with
+those of another set. Benchmark scores here are passage-based (ten passages can come from fewer than ten
+documents), so they are **not comparable** with published leaderboards, which rank documents.
 
 The table names, under the set, a short `fingerprint` of what the tower was built with; `--json` has it
 whole.
@@ -611,7 +640,7 @@ resamples with a fixed seed): `worse` when the whole interval is below zero, `be
 When the two fingerprints differ, a note names the parts that do. The exit code is 0 whatever the scores
 are.
 
-`--json` prints `schema_version`, `mode` (`lexical` or `vector`), `set` (`name`, `version`, `digest`; for a
+`--json` prints `schema_version`, `mode` (the one that ran: `hybrid`, `lexical` or `vector`), `set` (`name`, `version`, `digest`; for a
 golden file the name is the file's and the version null), `fingerprint` (what the tower was built with, as in `status`),
 `overall` (`questions`, `recall_at_5`, `recall_at_10`, `mrr_at_10`, `ndcg_at_10`), `strata` (the same for
 each), `no_answer` (`questions`, `empty`) and `questions` (`id`, `stratum`, `answered`, whether it has an
@@ -620,8 +649,8 @@ where no answer exists. With `--baseline` there is also `comparison`: `overall`,
 metric's `before`, `after`, `difference`, `low` and `high`. `eval pull --json` prints `schema_version`,
 `name`, `version`, `license`, `homepage`, `path` and `downloaded`.
 
-From Python, `Tower.evaluate(golden, *, mode="lexical")` and
-`evaluate_set(folder_or_name, *, mode="lexical")` return an `EvalReport` (with
+From Python, `Tower.evaluate(golden, *, mode="auto")` and
+`evaluate_set(folder_or_name, *, mode="auto")` return an `EvalReport` (with
 `overall` and `strata` of `Scores`, `questions` of `QuestionScore`, `no_answer`, `to_dict()` and
 `EvalReport.from_dict`), `compare(before, after)` returns an `EvalComparison` of `Difference`s, each with
 `worse` and `better`, and `pull_benchmark(name)` returns the folder of the set.

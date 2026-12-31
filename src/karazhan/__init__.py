@@ -3,7 +3,6 @@
 from importlib.metadata import version as _distribution_version
 
 from karazhan._aran import EmbeddingReport
-from karazhan._attumen import SearchResult
 from karazhan._benchmarks import evaluate_set, pull_benchmark
 from karazhan._chess import (
     Difference,
@@ -22,6 +21,7 @@ from karazhan._errors import (
     TowerNeedsMigrationError,
     TowerNotFoundError,
 )
+from karazhan._medivh import SearchResult, SearchResults
 from karazhan._sources import SkippedFile
 from karazhan._tower import (
     DoctorCheck,
@@ -56,6 +56,7 @@ __all__ = [
     "ReindexResult",
     "Scores",
     "SearchResult",
+    "SearchResults",
     "SkippedFile",
     "SourceInfo",
     "SourceNotFoundError",

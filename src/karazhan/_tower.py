@@ -12,9 +12,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from karazhan import _aran, _attumen, _chess, _curator, _moroes, _sources
+from karazhan import _aran, _chess, _curator, _medivh, _moroes, _sources
 from karazhan._aran import EmbeddingReport
-from karazhan._attumen import SearchResult
 from karazhan._chess import EvalReport
 from karazhan._curator import SourceSync
 from karazhan._embedders import EMBEDDERS
@@ -28,6 +27,7 @@ from karazhan._errors import (
     printable,
     reason,
 )
+from karazhan._medivh import SearchResults
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +45,6 @@ DEFAULT_JOURNAL_MODE = "auto"
 MAX_FILE_SIZE_ENV = "KARAZHAN_MAX_FILE_SIZE"
 DEFAULT_MAX_FILE_SIZE = 1024**2
 EMBEDDING_MODEL_ENV = "KARAZHAN_EMBEDDING_MODEL"
-MAX_LIMIT = 2**63 - 1  # the largest integer SQLite binds, so the largest limit a search can take
-# The ways to search, the default first; each has its retriever in Chess Event.
-SEARCH_MODES = (_chess.LexicalRetriever.mode, _chess.VectorRetriever.mode)
 
 GITIGNORE = """\
 # A tower holds the text of the files it indexes, which can be private: never commit it.
@@ -576,25 +573,11 @@ def sources_to_dict(sources: list[SourceInfo]) -> dict[str, object]:
     return {"schema_version": JSON_SCHEMA_VERSION, "sources": [s._fields() for s in sources]}
 
 
-def results_to_dict(query: str, results: Sequence[SearchResult]) -> dict[str, object]:
-    """The ``--json`` document of ``search``: the query and the results, each without a version."""
-    return {
-        "schema_version": JSON_SCHEMA_VERSION,
-        "query": query,
-        "results": [result._fields() for result in results],
-    }
-
-
 def _values(chosen: str | Sequence[str] | None) -> tuple[str, ...]:
     """A filter's values: a single string is one value, never its characters."""
     if chosen is None:
         return ()
     return (chosen,) if isinstance(chosen, str) else tuple(chosen)
-
-
-def require_mode(mode: str) -> None:
-    if mode not in SEARCH_MODES:
-        raise ValueError(f"mode must be one of {', '.join(SEARCH_MODES)}, not {mode!r}")
 
 
 def _source_info(row: _moroes.SourceRow) -> SourceInfo:
@@ -1069,12 +1052,16 @@ class Tower:
         sources: str | Sequence[str] | None = None,
         paths: str | Sequence[str] | None = None,
         types: str | Sequence[str] | None = None,
-        mode: str = _chess.LexicalRetriever.mode,
-    ) -> list[SearchResult]:
+        mode: str = _medivh.AUTO,
+    ) -> SearchResults:
         """The passages that best answer ``query``, best first, at most ``limit`` (at least 1).
 
-        ``mode`` is ``"lexical"``, search by the words, or ``"vector"``, search by meaning; any
-        other is a ``ValueError``.
+        ``mode`` is ``"auto"``, ``"hybrid"``, ``"lexical"`` (search by the words) or ``"vector"``
+        (search by meaning); any other is a ``ValueError``. ``"hybrid"`` runs both searches and
+        fuses their rankings. ``"auto"`` is hybrid when the tower's vectors can be used, else
+        lexical: silently when the configured model is ``none`` or the tower has no vector, and
+        with a warning that says why when there are vectors that cannot be used. The result's
+        ``mode`` says which one ran.
 
         In a lexical search, passages that hold every word come first; when there are fewer than
         ``limit`` and the query has two words or more, passages that hold some of them fill the
@@ -1082,7 +1069,16 @@ class Tower:
         holds nothing else, and then a word found in more than half of all the passages, unless
         every word left is. Text between a pair of ``"`` is a phrase, and a word that ends in
         ``*`` is a prefix; neither a phrase of several words nor a prefix is a stop word. Nothing
-        else in the query is syntax, and a query with no letter or digit finds nothing.
+        else in the query is syntax.
+
+        A vector search embeds the query with the configured model and ranks every passage that
+        has a vector by exact cosine. A hybrid search takes the best ``max(20, 2 * limit)`` of
+        each of the two and scores a passage by the sum of 1 / (60 + rank) over its ranks.
+        ``"hybrid"`` and ``"vector"`` are a ``KarazhanError`` when nothing can embed the query
+        (``auto`` as a model with none pulled included), when the tower has no vectors and when
+        another model or setting made them. Passages without a vector cannot be found by meaning,
+        and are warned of. The tower keeps the model and the vectors in memory until it is closed,
+        and loads the vectors again after a change.
 
         Each filter is a string or a sequence of them: ``sources`` are source names, ``paths`` are
         globs (``fnmatch``, case-sensitive) on the document's path in its source, ``types`` are
@@ -1090,46 +1086,33 @@ class Tower:
         limit applies after the filters. An unknown source raises ``SourceNotFoundError`` and an
         unknown type ``KarazhanError``; a ``limit`` below 1 or above 9223372036854775807
         (2**63 - 1) raises ``ValueError``, and one that is not an ``int`` (a ``bool`` included)
-        ``TypeError``. A ``SearchResult``'s score compares only within one query. Nothing is
-        written.
-
-        A vector search embeds the query with the configured model and ranks every passage that
-        has a vector by exact cosine, the same filters first; a blank query finds nothing. It is a
-        ``KarazhanError`` when nothing can embed the query (``auto`` with no model pulled
-        included), when the tower has no vectors and when another model or setting made them.
-        Passages without a vector cannot be found, and are warned of. The tower keeps the model and
-        the vectors in memory until it is closed, and loads the vectors again after a change.
+        ``TypeError``. A blank query finds nothing. A ``SearchResult``'s score compares only
+        within one query. Nothing is written.
         """
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise TypeError("limit must be an int")
         if limit < 1:
             raise ValueError("limit must be at least 1")
-        if limit > MAX_LIMIT:
-            raise ValueError(f"limit must be at most {MAX_LIMIT}")
-        require_mode(mode)
+        if limit > _medivh.MAX_LIMIT:
+            raise ValueError(f"limit must be at most {_medivh.MAX_LIMIT}")
+        _medivh.require_mode(mode)
         with self._working("read") as connection:
-            if mode == _chess.VectorRetriever.mode:
-                return self._vector_search().search(
-                    connection,
-                    query,
-                    limit,
-                    sources=_values(sources),
-                    paths=_values(paths),
-                    types=_values(types),
-                )
-            return _attumen.search(
+            return _medivh.search(
                 connection,
+                self._vector_search(),
                 query,
                 limit,
                 sources=_values(sources),
                 paths=_values(paths),
                 types=_values(types),
+                mode=mode,
             )
 
-    def evaluate(self, golden: PathLike, *, mode: str = _chess.LexicalRetriever.mode) -> EvalReport:
+    def evaluate(self, golden: PathLike, *, mode: str = _medivh.AUTO) -> EvalReport:
         """Score this tower's search against the questions of the golden file ``golden``.
 
         ``mode`` is the way of searching, as for ``search``, with the errors of that search.
+        ``auto`` is settled once for all the questions, and the report says which mode ran.
 
         The file is JSON Lines (see ``README.md``); its name and checksum go into the report. An
         answer that names a document the tower does not have is a ``KarazhanError``, as a mistyped
@@ -1138,7 +1121,7 @@ class Tower:
         (``journal_mode = "delete"``) it holds off writers until it ends, so a sync meanwhile can
         fail as busy.
         """
-        require_mode(mode)
+        _medivh.require_mode(mode)
         path = Path(golden)
         loaded = _chess.load_golden(path)
         return self._evaluate(
@@ -1167,13 +1150,7 @@ class Tower:
         # One snapshot: the documents checked and the fingerprint are those the questions see.
         with self._working("evaluate") as connection, _moroes.snapshot(connection):
             _chess.require_documents(questions, _moroes.document_paths(connection), absent)
-            retriever: _chess.Retriever
-            if mode == _chess.VectorRetriever.mode:
-                # Loaded once, so passages without a vector are warned of once, not per question.
-                vectors = self._vector_search().load(connection)
-                retriever = _chess.VectorRetriever(connection, vectors)
-            else:
-                retriever = _chess.LexicalRetriever(connection)
+            retriever = _medivh.Retriever(connection, self._vector_search(), mode)
             return EvalReport(
                 mode=retriever.mode,
                 set_name=name,

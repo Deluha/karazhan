@@ -1196,8 +1196,9 @@ def test_search_with_json_prints_the_query_and_the_results(tower: Layout) -> Non
 
     document = json.loads(result.stdout)
     assert (result.exit_code, result.stderr) == (0, "")
-    assert list(document) == ["schema_version", "query", "results"]
+    assert list(document) == ["schema_version", "query", "mode", "results"]
     assert (document["schema_version"], document["query"]) == (1, "zebra")
+    assert document["mode"] == "lexical"  # no model, so auto searches by words
     [first] = [r for r in document["results"] if r["path"] == "guides/a.md"]
     assert first["citation"] == "docs/guides/a.md:3-5"
     assert first["heading_path"] == ["Guide", "Alpha"]
@@ -1213,7 +1214,8 @@ def test_search_with_json_and_no_match_has_an_empty_list_and_no_message(tower: L
     result = run("search", "nothing", "--json")
 
     assert (result.exit_code, result.stderr) == (0, "")
-    assert json.loads(result.stdout) == {"schema_version": 1, "query": "nothing", "results": []}
+    document = {"schema_version": 1, "query": "nothing", "mode": "lexical", "results": []}
+    assert json.loads(result.stdout) == document
 
 
 def test_search_with_no_match_says_so_on_standard_error_and_exits_0(tower: Layout) -> None:
@@ -1313,7 +1315,7 @@ def test_search_at_a_terminal_ends_with_the_banner_on_standard_error(
 
     result = run("search", "zebra")
 
-    assert result.stderr == "Attumen found 3 passages in 500 ms\n"
+    assert result.stderr == "Medivh found 3 passages in 500 ms (lexical)\n"
     assert result.stdout.startswith("docs/")
 
 
@@ -1323,7 +1325,7 @@ def test_the_banner_says_one_passage_in_the_singular(
     searchable(tower.root)
     at_terminal(monkeypatch, 3.0, 3.0079)
 
-    assert run("search", "alpha").stderr == "Attumen found 1 passage in 7 ms\n"
+    assert run("search", "alpha").stderr == "Medivh found 1 passage in 7 ms (lexical)\n"
 
 
 def test_no_banner_follows_the_no_match_message(
