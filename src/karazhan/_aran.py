@@ -146,9 +146,14 @@ def require_embedder(model: str) -> Embedder:
     """
     embedder = cast("Embedder", embedder_for(model, required=True))  # required: never None
     try:
-        import numpy  # noqa: F401 - only to see that it is there
-    except ImportError as error:
+        import numpy
+
+        numpy.empty(0)  # a folder left behind by an uninstall can be imported too, and is empty
+    except ModuleNotFoundError as error:
         raise KarazhanError(NEEDS_EXTRA) from error
+    except Exception as error:  # a broken install can raise anything
+        said = printable(" ".join(str(error).split()))
+        raise KarazhanError(f"cannot load the embeddings extra: {said}") from error
     return embedder
 
 

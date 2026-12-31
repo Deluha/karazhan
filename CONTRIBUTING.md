@@ -49,7 +49,7 @@ given once for each such mode. A baseline that is kept does not stop the others 
 command then exits 1.
 
 Tests run offline: from start-up, `tests/conftest.py` makes any host name lookup, and any connection or
-datagram to an address other than this machine, fail (its docstring names the one known gap). The hooks scan
+datagram to an address other than this machine, fail (its docstring names the known gaps). The hooks scan
 staged changes for secrets and run ruff at commit, and run the fast tests at push. CI runs the gates on
 Linux, macOS and Windows with every supported Python version, on the lowest declared dependency versions
 and on the oldest supported SQLite, then scans the history for secrets and audits the workflows; on a

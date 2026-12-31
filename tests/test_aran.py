@@ -10,6 +10,7 @@ import sqlite3  # noqa: TID251 - reads the vectors the API does not return, and 
 import struct
 import subprocess
 import sys
+import types
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
@@ -1297,6 +1298,16 @@ def test_without_numpy_everything_but_vector_search_works(
         with pytest.raises(KarazhanError) as error:
             core.search("otter", mode="vector")
     assert str(error.value) == NEEDS_EXTRA
+
+
+def test_a_broken_numpy_is_not_taken_for_a_missing_extra(
+    notes: Tower, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a folder left behind by an uninstall imports as: a module with nothing in it.
+    monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
+
+    with pytest.raises(KarazhanError, match=r"cannot load the embeddings extra: .*'empty'"):
+        notes.search("otter", mode="vector")
 
 
 def test_a_lexical_search_never_imports_numpy(notes: Tower) -> None:
