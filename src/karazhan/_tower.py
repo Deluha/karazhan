@@ -1197,10 +1197,26 @@ class Tower:
         9223372036854775807 (2**63 - 1) raises ``ValueError``, and one that is not an ``int``
         ``TypeError``. Nothing is written.
         """
-        _medivh.require_count("from_passage", from_passage)
         _medivh.require_count("budget", budget)
+        selected = self._selection(citation, from_passage)
+        return selected.first(selected.within(budget))
+
+    def _selection(self, citation: str, from_passage: int) -> _medivh.Selection:
+        """What ``read`` pages, from one snapshot; the MCP server pages it by size."""
+        _medivh.require_count("from_passage", from_passage)
         with self._working("read") as connection:
-            return _medivh.read(connection, citation, from_passage, budget)
+            return _medivh.select(connection, citation, from_passage)
+
+    def _interrupt(self) -> None:
+        """Stop the statement that the tower's thread runs; for the MCP server's other threads."""
+        connection = self._connection
+        if connection is not None:
+            _moroes.interrupt(connection)
+
+    def _recover(self) -> None:
+        """After an interrupted call, on the tower's thread."""
+        if self._connection is not None:
+            _moroes.recover(self._connection)
 
     def evaluate(self, golden: PathLike, *, mode: str = _medivh.AUTO) -> EvalReport:
         """Score this tower's search against the questions of the golden file ``golden``.

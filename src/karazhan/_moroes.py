@@ -354,6 +354,24 @@ def snapshot(connection: sqlite3.Connection) -> Iterator[None]:
         yield
 
 
+def interrupt(connection: sqlite3.Connection) -> None:
+    """Stop the statement that runs on ``connection``, which fails as "interrupted".
+
+    The one call that another thread than the connection's may make. It stops no statement that
+    starts when none is running.
+    """
+    connection.interrupt()
+
+
+def recover(connection: sqlite3.Connection) -> None:
+    """End the transaction that an interrupt left open: it can stop the ``ROLLBACK`` too, and every
+    later read would then see the tower as of that moment. For the connection's own thread, once
+    nothing interrupts it any more.
+    """
+    if connection.in_transaction:
+        connection.execute("ROLLBACK")
+
+
 def _statements(sql: str) -> Iterator[str]:
     """The statements of a script, one by one: ``executescript`` would commit the transaction."""
     pending = ""
@@ -1708,15 +1726,29 @@ class Filters:
     types: tuple[str, ...] = ()
 
 
+# A passage's first words, for a hit with no words of a match to show (a vector search's) or too
+# long to look for them.
+SNIPPET_WORDS = 24  # as many as FTS5's ``snippet`` is asked for, in tokens
+SNIPPET_CHARACTERS = 400  # at most: minified or unspaced text has few words and no end
+# FTS5's ``snippet`` takes far more than twice as long for twice the matches in a passage, and runs
+# for every match of a search: a longer passage than this is not given to it. With every word a
+# match, it took 25 ms at this length and 200 ms at 10,000 characters. Passages are about 2,000
+# characters, so one over this is a long code block or text on very few lines.
+SNIPPET_PASSAGE_CHARACTERS = 5_000
 # The index ranks and cuts first, so the joins for the fields of a hit run on the few passages that
 # stay and not on every passage a common word matches. The snippet is made in the same query as the
 # rank, where the index's cursor is. It is not free before the LIMIT: SQLite's sorter keeps it for
 # every match (measured on 100,000 passages, "the" took 96 ms with it here and 69 ms without). It
 # stays here because matching the query again for each top row, to snippet only those, was slower on
 # prefixes.
+# Characters are counted only for a text of more bytes than ``longest``, which is rare; ``length``
+# stops at a NUL, so one with a NUL counts as long.
 TOP_SELECT = (
     "SELECT passages_fts.rowid AS id, bm25(passages_fts, ?, ?, ?, ?) AS rank,"
-    " snippet(passages_fts, 0, '', '', '...', 24) AS excerpt FROM passages_fts{joins}"
+    " CASE WHEN length(CAST(passages_fts.text AS BLOB)) <= {longest}"
+    " OR (length(passages_fts.text) <= {longest} AND instr(passages_fts.text, char(0)) = 0)"
+    " THEN snippet(passages_fts, 0, '', '', '...', {words}) END AS excerpt"
+    " FROM passages_fts{joins}"
     " WHERE passages_fts MATCH ?{where} ORDER BY rank, passages_fts.rowid LIMIT ?"
 )
 HIT_SELECT = (
@@ -1728,7 +1760,7 @@ HIT_SELECT = (
 
 
 # The passages a vector search ranked, as the ``top`` of ``HIT_SELECT``; it has no excerpt.
-RANKED_SELECT = "SELECT column1 AS id, column2 AS rank, '' AS excerpt FROM (VALUES {rows})"
+RANKED_SELECT = "SELECT column1 AS id, column2 AS rank, NULL AS excerpt FROM (VALUES {rows})"
 HITS_PER_QUERY = 400  # two bound values each, below the 999 an SQLite may allow a statement
 
 
@@ -1784,7 +1816,12 @@ def search(
     filters apply before that.
     """
     where, values = _filter_clauses(filters)
-    top = TOP_SELECT.format(joins=_filter_joins(filters), where=where)
+    top = TOP_SELECT.format(
+        joins=_filter_joins(filters),
+        where=where,
+        longest=SNIPPET_PASSAGE_CHARACTERS,
+        words=SNIPPET_WORDS,
+    )
     rows = connection.execute(HIT_SELECT.format(top=top), (*weights, match, *values, limit))
     return [_hit(row) for row in rows]
 
@@ -1813,9 +1850,19 @@ def passages_by_id(
     return hits
 
 
+def _first_words(text: str) -> str:
+    words = text.split()
+    shown = " ".join(words[:SNIPPET_WORDS])[:SNIPPET_CHARACTERS]
+    return shown + ("..." if len(shown) < len(" ".join(words)) else "")
+
+
 def _hit(row: Sequence[Any]) -> Hit:
-    """A ``Hit`` of a row of ``HIT_SELECT``: its fields in order, with the rank as the score."""
+    """A ``Hit`` of a row of ``HIT_SELECT``: its fields in order, with the rank as the score and,
+    for a row without an excerpt, the passage's first words as the snippet.
+    """
     fields = list(row)
+    if fields[8] is None:
+        fields[8] = _first_words(fields[7])
     fields[9] = 0.0 - fields[9]  # not -x, which makes a cosine of zero "-0.0"
     fields[13] = None if fields[13] is None else bool(fields[13])
     return Hit(*fields)

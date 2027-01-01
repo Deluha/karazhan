@@ -7,16 +7,19 @@ description (ROADMAP.md, Phase 10). Importing this module needs the ``mcp`` extr
 """
 
 import asyncio
+import errno
 import logging
 import signal
+import sys
+import threading
 from bisect import bisect_right
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Generic, TypeVar
 
 from karazhan import __version__
 from karazhan._errors import KarazhanError, printable
@@ -49,6 +52,8 @@ except Exception as error:  # a broken install can raise anything
 
 CAP = 40_000  # bytes of a result's data as JSON, and of its text (ROADMAP.md, Phase 10)
 _QUERY_SHOWN = 200  # the characters of the question that the text of a search repeats
+_BETWEEN_INTERRUPTS = 0.01  # seconds, while a call that was given up still runs
+_T = TypeVar("_T")
 
 INSTRUCTIONS = (
     "Karazhan searches a library of documents that its user indexed on this machine. Search it"
@@ -444,33 +449,50 @@ def _read_result(
     return answer, _text(notes, found.to_markdown().rstrip("\n"), more)
 
 
+def _characters(found: DocumentText) -> int:
+    """The characters of the text and headings of ``found``. A result holds each of them as a byte
+    or more, so one of more than ``CAP`` of them cannot fit.
+    """
+    return sum(
+        len(section.text) + sum(map(len, section.heading_path)) for section in found.sections
+    )
+
+
 def _read(tower: Tower, citation: str, from_passage: int) -> tuple[ReadAnswer, str]:
     """A read under ``CAP``: as many whole passages as fit, and the first one, if it is too large
     by itself, cut. ``next_passage`` goes on from the first that was given back.
     """
 
-    def page(words: int) -> DocumentText:
-        found = tower.read(citation, from_passage=from_passage, budget=words)
-        return _edit_document(found, printable, _body)
-
     with _warnings() as notes:
-        found = page(BUDGET)
+        selected = tower._selection(citation, from_passage)  # one snapshot for the whole call
     notes += _stale_note(tower)
-    answer, text = _read_result(found, notes)
-    if _fits(answer, text):
-        return answer, text
-    # A smaller budget of words takes fewer passages, whole: the engine's own way to page.
-    words = 1 + _most(BUDGET - 1, lambda n: _fits(*_read_result(page(n + 1), notes)))
-    found = page(max(words, 1))
-    answer, text = _read_result(found, notes)
-    if _fits(answer, text):
-        return answer, text
+
+    def page(count: int) -> tuple[ReadAnswer, str] | None:
+        """The first ``count`` passages as a result, None when that is too large."""
+        found = selected.first(count)
+        if _characters(found) > CAP:  # not worth rendering to find that out
+            return None
+        result = _read_result(_edit_document(found, printable, _body), notes)
+        return result if _fits(*result) else None
+
+    most = selected.within(BUDGET)
+    if whole := page(most):
+        return whole
+    # Fewer passages, whole: the engine's own way to page.
+    count = _most(most - 1, lambda n: n == 0 or page(n) is not None)
+    if count and (fitted := page(count)):
+        return fitted
+    first = selected.first(1)
 
     def cut(length: int) -> tuple[ReadAnswer, str]:
-        def start(value: str) -> str:
-            return value[:length]
+        # Cut before it is spelled out, which only makes it longer: the rest is not read.
+        def line(value: str) -> str:
+            return printable(value[:length])[:length]
 
-        shortened = _edit_document(found, start, start, length)
+        def body(value: str) -> str:
+            return _body(value[:length])[:length]
+
+        shortened = _edit_document(first, line, body, length)
         return _read_result(shortened, [*notes, _CUT], truncated=True)
 
     return cut(max(_most(CAP, lambda n: _fits(*cut(n))), 0))
@@ -508,7 +530,7 @@ def _source_result(sources: Sequence[SourceInfo], notes: list[str]) -> tuple[Sou
 
 def _list_sources(tower: Tower) -> tuple[SourceList, str]:
     sources = tower.sources()
-    notes = _empty_note(sources)
+    notes = _empty_note(sources) + _stale_note(tower)
 
     def first(count: int) -> tuple[SourceList, str]:
         said = notes
@@ -517,6 +539,49 @@ def _list_sources(tower: Tower) -> tuple[SourceList, str]:
         return _source_result(sources[:count], said)
 
     return first(max(_most(len(sources), lambda n: _fits(*first(n))), 0))
+
+
+class _Job(Generic[_T]):
+    """The work of one call on the tower's thread, which another thread can stop."""
+
+    def __init__(self, tower: Tower, work: Callable[[], _T]) -> None:
+        self._tower = tower
+        self._work = work
+        self._lock = threading.Lock()  # held to start, to end and to interrupt the work
+        self._running = False
+        self._stopped = threading.Event()
+        self._done = threading.Event()
+
+    def run(self) -> _T:
+        """The work, unless it was stopped before it started; on the tower's thread."""
+        with self._lock:
+            if self._stopped.is_set():
+                raise CancelledError
+            self._running = True
+        try:
+            return self._work()
+        finally:
+            with self._lock:  # from here on nothing interrupts the tower for this call
+                self._running = False
+            self._done.set()
+            if self._stopped.is_set():
+                self._tower._recover()
+
+    def stop(self) -> None:
+        """Drop the work if it has not started, and else interrupt it until it ends."""
+        with self._lock:
+            self._stopped.set()
+            if not self._running:
+                return
+        threading.Thread(target=self._interrupt, name="karazhan-interrupt", daemon=True).start()
+
+    def _interrupt(self) -> None:
+        # Again and again: a statement that starts after an interrupt runs on.
+        while not self._done.is_set():
+            with self._lock:  # only while this work runs, so the next call's is never hit
+                if self._running:
+                    self._tower._interrupt()
+            self._done.wait(_BETWEEN_INTERRUPTS)
 
 
 def _server(tower: Tower, thread: ThreadPoolExecutor) -> MCPServer:
@@ -531,8 +596,12 @@ def _server(tower: Tower, thread: ThreadPoolExecutor) -> MCPServer:
     )
 
     async def run(work: Callable[[], tuple[BaseModel, str]]) -> CallToolResult:
+        job = _Job(tower, work)
         try:
-            answer, text = await asyncio.wrap_future(thread.submit(work))
+            answer, text = await asyncio.wrap_future(thread.submit(job.run))
+        except asyncio.CancelledError:  # the client gave the call up, or the server is ending
+            job.stop()
+            raise
         except (KarazhanError, ValueError) as error:  # what the engine expects: say it
             raise ToolError(str(error)) from error
         return CallToolResult(
@@ -638,14 +707,27 @@ def tower_server(path: Path | None) -> Iterator[MCPServer]:
             thread.submit(tower.close).result()
 
 
+def _client_gone(error: BaseException) -> bool:
+    """Whether writing failed because the client closed its end of the output."""
+    if isinstance(error, BrokenPipeError | ConnectionResetError):
+        return True
+    # Windows can report a closed pipe as an invalid argument.
+    return sys.platform == "win32" and isinstance(error, OSError) and error.errno == errno.EINVAL
+
+
 def serve_stdio(server: MCPServer) -> None:
     """Serve one client over standard input and output until the input ends.
 
-    An interrupt ends the process at once. The SDK reads the input on a thread that would else
+    A client that has closed its end of the output, with answers pending, is gone: no error. An
+    interrupt ends the process at once. The SDK reads the input on a thread that would else
     keep it running until the input closes, and a tower that cannot be written loses nothing.
     """
     before = signal.signal(signal.SIGINT, signal.SIG_DFL)
     try:
         server.run()
+    except* OSError as failed:  # in a group, as the SDK's tasks raise it
+        _, other = failed.split(_client_gone)
+        if other:
+            raise other from None
     finally:
         signal.signal(signal.SIGINT, before)

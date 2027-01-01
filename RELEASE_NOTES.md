@@ -16,7 +16,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   Python SDK, `mcp` 2.4 or later, below 3). Its tools `search`, `read` and `list_sources` are read-only and
   return typed data with a text fallback, 40,000 bytes at most each, with notes of what the engine warns of,
   of no match, of a search by words only and of documents to sync again. The tower is opened read-only, and
-  a sync that runs meanwhile is seen by the next call. The extra builds `cryptography` from source on Intel
+  a sync that runs meanwhile is seen by the next call. A call that the client cancels is stopped, and the
+  server ends without waiting for a running one. The extra builds `cryptography` from source on Intel
   macOS, which has no wheel of it.
 - The optional extra `karazhan[embeddings]` (numpy 2.3.2 or later, onnxruntime 1.24.1 or later), and
   `karazhan model pull [NAME] [--json]`, also `pull_model` in Python: it downloads the embedding model
@@ -51,7 +52,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   best one always stays, and the citations of those left out are `SearchResults.omitted`, `omitted` in
   `--json`, and counted on standard error otherwise. `karazhan search --markdown` and
   `SearchResults.to_markdown()` give the passages in full as Markdown to paste into a prompt, each cited and
-  fenced, introduced as quoted text and not instructions.
+  fenced, introduced as quoted text and not instructions, with each heading path after `Headings:` and each
+  citation exact.
 - A reranker protocol, with no reranking model bundled: the configuration key `[search] reranker` and
   `KARAZHAN_RERANKER` (`none`, the default, or a reranker's name; the one there is, `overlap`, is for tests).
   A reranker scores the best 50 passages at most of any mode, which are ordered by its scores before the
@@ -209,7 +211,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
   Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1); the
   order is the contract and `score`, the negated BM25, compares only within one query. Each result
   carries its citation (`SOURCE/PATH:START-END`, or `SOURCE/PATH:N` for one line), title, heading path,
-  line range, text, snippet, the document's content hash and sync time, and the source's revision and
+  line range, text, snippet (the text around the match, or the first 24 words of a passage of more than
+  5,000 characters, where looking for the match could take very long), the document's content hash and
+  sync time, and the source's revision and
   whether its work tree was dirty at the last sync. The filters are repeatable, any value of one and all
   of the three: a source by name (an unknown one is an error), a path by `fnmatch` glob on the path in the
   source, a type by parser name (`html`, `markdown`, `python`, `rst`, `text`); the limit applies after
@@ -266,7 +270,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   `--tower` and `--json`, and `Tower.read(citation, *, from_passage=1, budget=3000)`, which returns a
   `DocumentText` of `DocumentSection`s (new public names). `CITATION` is what a search result shows,
   `SOURCE/PATH`, optionally with `:LINE` or `:START-END`. The text is what the tower stores, under its
-  headings, and no file is opened. It reads whole passages within the budget and says where to go on.
+  headings, and no file is opened. It reads whole passages within the budget and says where to go on, and
+  lines that two neighbouring passages share come once.
 - `Tower.open(path, read_only=True)`: SQLite opens the tower for reading only, every method that writes
   raises `KarazhanError`, as `export` does, and each call sees what other processes have written by then.
 - A `Tower` held open while a newer Karazhan migrates its file now raises the error of a newer schema.

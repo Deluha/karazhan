@@ -1204,6 +1204,42 @@ def test_the_snippet_is_the_text_around_the_match_cut_with_dots_and_no_markers(
     assert 20 <= len(cut.snippet.split()) <= 26
 
 
+# A line with its match at the end, of so many characters.
+def ends_in_zebra(characters: int, word: str = "word ") -> str:
+    return (word * characters)[: characters - 6] + " zebra"
+
+
+# Of 5,000 characters, but more bytes; and a NUL, after the 8 KiB that tell a binary file, which
+# ends SQLite's count of characters early.
+ACCENTED = ends_in_zebra(5_000, "wörd ")
+WITH_NUL = "word\n" * 2_000 + "\n# \x00 " + ends_in_zebra(6_000)
+
+
+@pytest.mark.parametrize(
+    ("text", "around_the_match"),
+    [
+        (ends_in_zebra(5_000), True),
+        (ends_in_zebra(5_001), False),
+        (ACCENTED, True),
+        (WITH_NUL, False),
+    ],
+    ids=["5000-characters", "5001-characters", "accented", "nul"],
+)
+def test_a_passage_too_long_for_fts5s_snippet_is_shown_by_its_first_words(
+    tower: Tower, tmp_path: Path, text: str, around_the_match: bool
+) -> None:
+    add_source(tower, tmp_path, {"a.txt": text + "\n"})
+    tower.sync()
+
+    [found] = ask(tower, "zebra")
+
+    assert len(found.text) >= 5_000
+    assert ("zebra" in found.snippet) is around_the_match
+    if not around_the_match:
+        words = found.text.split()[:24]
+        assert found.snippet == " ".join(words) + "..."
+
+
 def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
     tower: Tower, tmp_path: Path
 ) -> None:

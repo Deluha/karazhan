@@ -4,12 +4,13 @@ import json
 import sqlite3  # noqa: TID251 - plants a path that no file on disk can give a document
 from collections.abc import Iterator
 from contextlib import closing
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner, Result
 
-from karazhan import DocumentSection, DocumentText, KarazhanError, Tower
+from karazhan import DocumentSection, DocumentText, KarazhanError, Tower, _medivh, _moroes
 from karazhan._cli import main
 from tests._git import write_files
 
@@ -135,6 +136,45 @@ def test_passages_under_one_heading_are_one_section_with_shared_lines_once(tower
 
     assert texts(found) == [LONG.rstrip("\n")]
     assert (found.start_line, found.end_line) == (1, 42)
+
+
+def test_lines_that_passages_under_different_headings_share_come_once(
+    root: Path, tmp_path: Path
+) -> None:
+    # A long paragraph is cut into passages that share lines. The first of them starts under the
+    # headings A > B and the next ones are under A > B > C: two sections of one read.
+    paragraph = "\n".join(f"l{i} " + " ".join(f"w{i}x{j}" for j in range(9)) for i in range(42))
+    text = f"# A\n\n## B\n\n### C\n\n{paragraph}\n\n### D\n\nend\n"
+    add(root, tmp_path / "nested", "nested", {"n.md": text})
+
+    with Tower.open(root) as tower:
+        found = tower.read("nested/n.md", budget=10_000)
+
+    rows = [row for section in found.sections for row in section.text.split("\n") if row]
+    assert rows == [row for row in text.split("\n") if row]
+    assert len({section.heading_path for section in found.sections}) > 1
+    for before, after in pairwise(found.sections):
+        assert after.start_line > before.end_line
+        assert after.text.split("\n")[0] == text.split("\n")[after.start_line - 1]
+
+
+def test_a_section_that_would_only_repeat_lines_is_not_returned() -> None:
+    document = _moroes.CitedDocument(1, "docs", "a.md", "A", "0" * 64, "now", None, None)
+    selected = _medivh.Selection(
+        document,
+        (
+            _moroes.ReadPassage(0, '["A"]', 1, 3, "a\nb\nc"),
+            _moroes.ReadPassage(1, '["A", "B"]', 3, 3, "c"),
+            _moroes.ReadPassage(2, '["A", "C"]', 3, 5, "c\n\nd"),
+        ),
+    )
+
+    found = selected.first(3)
+
+    assert [(s.heading_path, s.start_line, s.end_line, s.text) for s in found.sections] == [
+        (("A",), 1, 3, "a\nb\nc"),
+        (("A", "C"), 4, 5, "\nd"),
+    ]
 
 
 def test_passages_that_all_cite_one_line_are_paged_through_without_loss_or_repetition(
@@ -287,7 +327,7 @@ def test_the_markdown_quotes_the_text_in_a_fence_it_cannot_close(
         "`````\n"
     )
     assert headed.to_markdown().endswith(
-        "## docs/guide.md:3-5\n\nA > One\n\n```text\n## One\n\nalpha text\n```\n"
+        "## docs/guide.md:3-5\n\nHeadings: A > One\n\n```text\n## One\n\nalpha text\n```\n"
     )
 
 
