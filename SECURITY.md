@@ -154,15 +154,16 @@ Karazhan.
 
 ### Offline by default
 
-Indexing, searching, evaluating and the tests make no network call; nothing leaves the machine unless you
-switch on a remote source or a download explicitly. Two commands are such a switch, and the only ones that
-use the network: `karazhan eval pull` downloads a public benchmark from its fixed address, and
-`karazhan model pull` the embedding model from Hugging Face at a fixed commit: IBM's model in the ONNX
-conversion that Hugging Face publishes (also `pull_benchmark` and `pull_model` in Python). Each file is kept only if its size and SHA-256 are the pinned ones, and nothing
-about you or your files is sent. The model is data that onnxruntime, a native library, reads; the checksums
-say that it is the file that was pinned, not that the file is harmless. onnxruntime has telemetry that
-starts as it is imported, unless `ORT_DISABLE_TELEMETRY=1` is set by then: Karazhan sets that variable in its
-process (child processes inherit it) before it imports onnxruntime. A Python program that imports
-onnxruntime itself before Karazhan does must set the variable before that import. The MCP server makes no
-network call and speaks to its client over standard input and output only. The MCP SDK of the `mcp` extra
-brings `opentelemetry-api`, which exports nothing unless you install and configure an exporter.
+Indexing, searching, evaluating and the tests make no network call. Nothing leaves the machine, and nothing is
+fetched, unless you pull a benchmark or the embedding model. The two commands that do so are the only ones
+that use the network: `karazhan eval pull` downloads a public benchmark from its fixed address, and `karazhan
+model pull` the embedding model from Hugging Face at a fixed commit: IBM's model in the ONNX conversion that
+Hugging Face publishes (also `pull_benchmark` and `pull_model` in Python). Each file is kept only if its size
+and SHA-256 are the pinned ones, and nothing about you or your files is sent. The model is data that
+onnxruntime, a native library, reads; the checksums say that it is the file that was pinned, not that the file
+is harmless. onnxruntime has telemetry that starts as it is imported, unless `ORT_DISABLE_TELEMETRY=1` is set
+by then: Karazhan sets that variable in its process (child processes inherit it) before it imports
+onnxruntime. A Python program that imports onnxruntime itself before Karazhan does must set the variable
+before that import. The MCP server makes no network call and speaks to its client over standard input and
+output only. The MCP SDK of the `mcp` extra brings `opentelemetry-api`, which exports nothing unless you
+install and configure an exporter.

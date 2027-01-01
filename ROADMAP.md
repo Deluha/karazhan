@@ -19,8 +19,8 @@ What sets it apart from the retrieval projects that already exist:
 
 - **One file, no services.** A library is a single SQLite database (a *tower*). No server, no vector
   database, no account. `karazhan export` writes one self-contained file that moves the library.
-- **Offline by default.** Indexing and search make no network call. Nothing leaves the machine unless a
-  remote source or a model download is switched on explicitly.
+- **Offline by default.** Indexing and search make no network call. Nothing leaves the machine, and
+  nothing is fetched, unless a benchmark or the embedding model is pulled explicitly.
 - **Every result is cited.** A passage always carries its document, heading path, line range and the version
   of the content it was read from, so a person or an agent can check it at the source.
 - **Retrieval quality is measured, not asserted.** A built-in evaluation harness scores retrieval against
@@ -74,7 +74,7 @@ summoned on demand), **Terestian Illhoof** (the web crawler and its fetchers), *
 Set 2026-11-25; the owner delegated the scope to the planning session.
 Goal: a person points Karazhan at folders and repositories, and they or their AI agent get the right passage, with its
 citation, in well under a second, entirely on their own machine. Constraint: every CPython version from 3.11 that is
-not end-of-life, one SQLite file per tower, no service to run.
+not end-of-life (3.15: see *Engineering and agent guidance*), one SQLite file per tower, no service to run.
 
 - **Local and offline.** No network call at import, index, search or test time. A component that needs the network (a
   model download, a public evaluation set) runs only on an explicit command, and what it downloads is pinned to a
@@ -132,9 +132,10 @@ Unless an item says otherwise, the owner decided *Engineering* on 2026-12-09 and
 ### Engineering and agent guidance
 
 - **Platforms and tools.** Python 3.11 to 3.14 on Linux, macOS and Windows; 3.15 joins once it is final
-  (owner, 2026-12-09) and `onnxruntime` has a wheel for it: on 2027-01-01 it had none, while every test that does not
-  need it passed on 3.15.2 (decided under the delegation, 2027-01-01). The minimum SQLite is 3.37.2, that of Ubuntu
-  22.04, tested in CI. `hatchling` builds; `mypy --strict` and 90 % coverage gate.
+  (owner, 2026-12-09). It is final, and is not in CI yet, as `onnxruntime` has no wheel for it (1.32.0, 2027-01-01) and
+  the test environment needs it; on 3.15.2 every test that does not need it passed. For the owner to confirm (see
+  *Release v0.1.0*). The minimum SQLite is 3.37.2, that of Ubuntu 22.04, tested in CI. `hatchling` builds;
+  `mypy --strict` and 90 % coverage gate.
 - **Dependencies.** The core needs `click` alone (*confirmed 2026-11-25*), `click>=8.2` (owner, 2026-12-16). A change
   that calls a dependency API for the first time first runs the suite at the lowest versions (owner, 2026-12-17).
 - **O1, the homage** (owner, 2026-11-25). The owner's wording is kept, though "nothing to do with" a game whose raid
@@ -399,13 +400,17 @@ Built in eleven phases, pull requests #3 to #9 and from #12 on; the eleventh is 
 the owner's, in this order (owner, 2026-12-31). The first pull request after the release removes this section.
 
 1. Check the trademark registers (O1).
-2. Tag the alpha, `v0.1.0a1`, on the commit that the eleventh pull request names, and approve its publish in the environment `pypi`. Both tags need
-   the repository settings for it in place: PyPI's trusted publisher, and a required reviewer on `pypi`.
-3. Review the golden questions, `tests/evaluation/questions.jsonl`, and change `set.json`, which says that no person has.
-   Both belong to the set's digest, so the retrieval gate fails until `python tools/check_retrieval.py --update` has made
-   the three baselines again. Against a changed set it refuses no drop, so compare the old and new scores in the diff.
-   Merge that change.
-4. Tag `v0.1.0` on `main`, and approve its publish.
+2. Tag the alpha, `v0.1.0a1`, on the commit that the eleventh pull request names, and approve its publish in the
+   environment `pypi`. Both tags need the repository settings for it in place: PyPI's trusted publisher, and a required
+   reviewer on `pypi`.
+3. Review the golden questions, `tests/evaluation/questions.jsonl`. Correct or replace a question rather than only
+   delete it, as a test holds 60 in each stratum. Then change `set.json` and *Chess Event* above, which say that no
+   person has reviewed them. `set.json` and the questions belong to the set's digest, so the retrieval gate fails until
+   `python tools/check_retrieval.py --update` has made the three baselines again. Against a changed set it refuses no
+   drop, so compare the old and new scores in the diff. Merge that change.
+4. Confirm that v0.1.0 ships with Python 3.11 to 3.14 in CI, or ask for a CI job on 3.15 of the core and the `mcp` extra
+   (*Engineering and agent guidance*).
+5. Tag `v0.1.0` on `main`, and approve its publish.
 
 Decided under the delegation (2027-01-01):
 
@@ -418,9 +423,9 @@ Decided under the delegation (2027-01-01):
 - **The quick start runs** from top to bottom, and the end-to-end test runs it as it stands. A test holds every command
   and flag that the README lists against the real ones. The build runs the wheel alone and with each extra.
 - **Maturity.** The classifier and the README say alpha, since a 0.x release may break a public item.
-
-- **The envelope holds.** Every target was met on the reference hardware (2027-01-01); the figures are in `README.md`,
-  *Performance*. Lexical search is the closest to its own, 56 to 87 ms of 100 at the 95th percentile.
+- **The envelope holds.** Its times and rates were measured on the reference hardware and met their targets
+  (2027-01-01), and `ci-latency` is pinned to that hardware in this phase. The figures are in `README.md`,
+  *Performance*. Lexical search is the closest to its own.
 
 ## Not in v0.1
 
@@ -432,7 +437,7 @@ Decided under the delegation (2027-01-01):
   fusion; structure-aware chunking of source code in several languages.
 - **Deferred:** PDF and office documents; a watch mode that syncs on file change; an approximate or
   quantised vector index for towers beyond the design envelope; searching several towers at once; remote git
-  cloning; MCP resources.
+  cloning; MCP resources; redaction patterns of the user's own (a v0.2 candidate; owner, 2026-12-16).
 - **Out of scope:** a hosted service, telemetry of any kind, editing documents.
 
 ## After v0.1 — review before v0.2 is scoped

@@ -1,8 +1,10 @@
-"""The README's quick start, run as it stands on the bundled corpus, and its lists of commands held
-against the command line: a documented line that stops working, or that names a command or an option
-that is not there, fails here, and so does a command that is not documented.
+"""The README's quick start and restore, run as they stand on the bundled corpus, and every
+``karazhan`` line of its ``bash`` blocks held against the command line: a documented line that stops
+working, or that names a command or an option that is not there, fails here, and so does a command
+that is not documented.
 """
 
+import itertools
 import json
 import re
 import shlex
@@ -17,6 +19,7 @@ import pytest
 
 from karazhan import Tower
 from karazhan._cli import main
+from karazhan._embedders import DEFAULT_MODEL
 from karazhan._parsers import parser_for
 from tests._git import write_files
 from tests._pipes import INITIALIZE, TIMEOUT, send, serving
@@ -63,6 +66,47 @@ def documented() -> tuple[list[list[str]], list[list[str]], list[list[str]]]:
     return first, meaning, bash_blocks(rest)[0]
 
 
+# What stands for each placeholder of a synopsis; what NAME is depends on the command.
+PLACEHOLDERS = {
+    "DIR": ".",
+    "FILE": "questions.jsonl",
+    "MODE": "auto",
+    "REPORT": "report.json",
+    "SET": "my-set",
+}
+NAMES = {"eval": "scifact", "model": DEFAULT_MODEL}
+
+
+def written_out(words: list[str]) -> list[list[str]]:
+    """The lines that a synopsis stands for: every option in brackets given, each placeholder
+    filled in, each side of ``a|b`` in turn; a redirection is left out.
+    """
+    if ">" in words:
+        at = words.index(">")
+        words = words[:at] + words[at + 2 :]
+    words = [word.removeprefix("[").removesuffix("]") for word in words]
+    values = PLACEHOLDERS | {"NAME": NAMES.get(words[1], "docs")}
+    return [list(line) for line in itertools.product(*(values.get(w, w).split("|") for w in words))]
+
+
+def karazhan_lines(text: str) -> list[list[str]]:
+    """Every ``karazhan`` command in the ``bash`` blocks of Markdown, synopses written out."""
+    found = []
+    for words in itertools.chain.from_iterable(bash_blocks(text)):
+        if words[0] == "claude":  # "claude mcp add NAME -- karazhan ...": what the client runs
+            words = words[words.index("--") + 1 :]
+        if words[0] == "karazhan":
+            found += written_out(words)
+    return found
+
+
+def restore_steps() -> list[list[str]]:
+    """The README's lines that restore an export."""
+    _, after = README.read_text(encoding="utf-8").split("\n### Where a tower lives\n")
+    [block] = bash_blocks(after.split("\n### ")[0])
+    return block
+
+
 def commands(group: click.Group, path: tuple[str, ...] = ()) -> Iterator[tuple[str, ...]]:
     """The names that lead to each command of ``group``, groups that run by themselves too."""
     for name, command in group.commands.items():
@@ -74,7 +118,7 @@ def commands(group: click.Group, path: tuple[str, ...] = ()) -> Iterator[tuple[s
 
 def named(line: list[str]) -> tuple[str, ...]:
     """The command a ``karazhan`` line names, once that command's own parser took the rest of the
-    line; nothing is run.
+    line; nothing is run. A line that is only an option of the group, as ``--version``, names none.
     """
     program, *rest = line
     assert program == "karazhan", line
@@ -83,6 +127,9 @@ def named(line: list[str]) -> tuple[str, ...]:
     while isinstance(command, click.Group) and rest and rest[0] in command.commands:
         path.append(rest[0])
         command = command.commands[rest.pop(0)]
+    alone = [option for parameter in main.params for option in parameter.opts]
+    if command is main and len(rest) == 1 and rest[0] in alone:
+        return ()
     with click.Context(command) as context:
         # A group hands back what it did not take; any other command raises for it.
         assert click.Command.parse_args(command, context, rest) == [], line
@@ -101,12 +148,24 @@ def test_every_documented_line_names_a_command_and_options_that_exist(
         if line[0] != "pip":
             named(line)
 
-    assert found == set(commands(main))
+    assert found == {(), *commands(main)}  # () is "--version"
+    # Every other block too: the synopses, the client's set-up and the restore.
+    for line in karazhan_lines(README.read_text(encoding="utf-8")):
+        named(line)
 
 
 @pytest.mark.parametrize(
     "line",
-    ["sarch words", "search", "search words --all", "serve --json", "eval bogus", "source"],
+    [
+        "sarch words",
+        "search",
+        "search words --all",
+        "serve --json",
+        "eval bogus",
+        "source",
+        "--json",
+        "--versio",
+    ],
 )
 def test_a_line_that_would_not_run_is_not_taken(line: str) -> None:
     with pytest.raises((AssertionError, click.UsageError)):
@@ -197,13 +256,16 @@ def test_the_quick_start_runs_as_the_readme_has_it(
     assert 0.5 < float(overall.split()[-1]) <= 1.0  # nDCG@10, the last column
 
     run(export, library)
-    # Restored by the steps of the README: init, copy the export over, migrate, doctor.
-    restored = tmp_path / "restored"
+    # Restored by the lines of the README; the folder is made and the export copied from here.
+    made, *steps = restore_steps()
+    assert made == ["mkdir", "restored", "&&", "cd", "restored"]
+    restored = library / "restored"
     restored.mkdir()
-    run(["karazhan", "init"], restored)
-    shutil.copyfile(library / export[-1], restored / ".karazhan" / "tower.db")
-    run(["karazhan", "migrate"], restored)
-    run(["karazhan", "doctor"], restored)
+    for line in steps:
+        if line[0] == "cp":
+            shutil.copyfile(restored / line[1], restored / line[2])
+        else:
+            run(line, restored)
     with Tower.open(restored) as tower:
         assert tower.status().documents == documents
 

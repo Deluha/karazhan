@@ -55,3 +55,31 @@ def test_an_install_that_has_what_it_should_lack_fails(tmp_path: Path) -> None:
 def test_another_version_than_the_one_asked_for_fails(capsys: pytest.CaptureFixture[str]) -> None:
     assert smoke_wheel.main(["mcp", "--version", "0.0.0"]) == 1
     assert "not karazhan 0.0.0" in capsys.readouterr().err
+
+
+def test_a_command_that_does_not_end_fails_with_its_limit_and_what_it_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(smoke_wheel, "TIMEOUT", 5)
+    waits = "import sys, time; print('still waiting', file=sys.stderr, flush=True); time.sleep(60)"
+    library = smoke_wheel._Library(tmp_path, "core")
+
+    with pytest.raises(smoke_wheel.SmokeError, match=r"did not end within 5 s: still waiting"):
+        library.run([sys.executable, "-c", waits])
+
+
+def test_an_answer_that_is_not_json_fails_with_its_command(tmp_path: Path) -> None:
+    says = "import sys; print('oops'); print('why', file=sys.stderr)"
+    library = smoke_wheel._Library(tmp_path, "core")
+
+    with pytest.raises(smoke_wheel.SmokeError, match=r"not JSON, 'oops\\n': why"):
+        library.json([sys.executable, "-c", says])
+
+
+def test_an_answer_of_another_shape_fails_with_one_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(smoke_wheel._Library, "json", lambda self, command: {})
+
+    assert smoke_wheel.main(["mcp", "--version", __version__]) == 1
+    assert "another shape than expected: KeyError('results')" in capsys.readouterr().err

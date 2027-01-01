@@ -95,8 +95,9 @@ For the maintainer:
 
 1. Set the version with `uv version X`, which writes `pyproject.toml` and `uv.lock`.
 2. In `RELEASE_NOTES.md`, turn what stands under "Unreleased" into the entry of that version, leave an empty
-   "Unreleased" above it and move the links at the foot. A pre-release has no entry of its own;
-   `tests/test_release.py` holds the package version to its entry.
+   "Unreleased" above it and move the links at the foot. A pre-release (`0.2.0a1`) has no entry of its own: before
+   it, write the entry of its final version (`0.2.0`). `tests/test_release.py` holds the package version to that
+   entry.
 3. Merge, then tag that commit of `main` as `vX` and push the tag. `release.yml` refuses a tag that is not the
    package version or not on `main`.
 4. Approve the publish in the environment `pypi`.

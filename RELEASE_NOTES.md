@@ -20,6 +20,7 @@ A tower made by a build of `main` before this release is upgraded by `karazhan m
 
 **The store**
 
+- The `karazhan` command, run as `karazhan` or `python -m karazhan`; `karazhan --version` names the version.
 - A tower is `.karazhan/` in the directory where `karazhan init` ran (owner-only where the system allows it, and ignored
   by git), found from a subdirectory too, or named by `--tower DIR` or `KARAZHAN_TOWER`. A command takes `--tower` and
   `--json` wherever it has a tower or data to show.

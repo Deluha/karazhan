@@ -80,6 +80,7 @@ karazhan sync                       # embed the passages; a search then goes by 
 ### All commands
 
 ```bash
+karazhan --version         # the version installed
 karazhan init              # create a tower in the current directory
 karazhan status            # what it holds: counts, size, how it was built, what is stale
 karazhan doctor            # integrity, orphan rows, search index, vectors, meta rows, journal, permissions
@@ -1028,8 +1029,8 @@ redaction misses and what a purge does not reach.
 
 Karazhan is designed for up to 100,000 passages. The table sets each target of that design envelope
 (`ROADMAP.md`, *Design envelope*) beside what was measured. Unless it says otherwise, a figure is from CI runs
-on 2027-01-01 on GitHub's standard Linux runner (4 virtual CPUs, 16 GB), over a generated tower of 100,000
-passages (342 MB, without vectors). "p95" is the 95th percentile in a warm process.
+on 2027-01-01 on GitHub's standard Linux runner, `ubuntu-24.04` (4 virtual CPUs, 16 GB), with Python 3.11, over
+a generated tower of 100,000 passages (342 MB, without vectors). "p95" is the 95th percentile in a warm process.
 
 | Measure | Target | Measured |
 |---|---|---|

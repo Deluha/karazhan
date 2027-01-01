@@ -42,6 +42,16 @@ def expect(held: bool, what: str) -> None:
         raise SmokeError(what)
 
 
+def parsed(answer: str, command: str, errors: str) -> Any:
+    """``answer`` of ``command``, which must be JSON."""
+    try:
+        return json.loads(answer)
+    except ValueError as error:
+        raise SmokeError(
+            f"{command} answered with what is not JSON, {answer[:200]!r}: {errors}"
+        ) from error
+
+
 class _Library:
     """The temporary folder the commands run in, and the environment they run with."""
 
@@ -57,23 +67,30 @@ class _Library:
 
     def run(self, command: Sequence[str], *, code: int = 0, given: str = "") -> tuple[str, str]:
         """Standard output and standard error of ``command``, which must exit with ``code``."""
-        done = subprocess.run(
-            command,
-            cwd=self.folder,
-            env=self.environment,
-            input=given,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=TIMEOUT,
-        )
         shown = " ".join(command)
+        try:
+            done = subprocess.run(
+                command,
+                cwd=self.folder,
+                env=self.environment,
+                input=given,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as error:
+            said = error.stderr or ""  # bytes on POSIX, whatever the encoding asked for
+            if isinstance(said, bytes):
+                said = said.decode("utf-8", "replace")
+            raise SmokeError(f"{shown} did not end within {TIMEOUT} s: {said}") from error
         expect(done.returncode == code, f"{shown} exited {done.returncode}: {done.stderr}")
         expect("Traceback" not in done.stderr, f"{shown}: {done.stderr}")
         return done.stdout, done.stderr
 
     def json(self, command: Sequence[str]) -> dict[str, Any]:
-        document: dict[str, Any] = json.loads(self.run([*command, "--json"])[0])
+        output, errors = self.run([*command, "--json"])
+        document: dict[str, Any] = parsed(output, " ".join(command), errors)
         return document
 
 
@@ -109,8 +126,8 @@ def smoke(install: str, version: str, karazhan: Sequence[str], folder: Path) -> 
         expect(mode == "hybrid", f"a hybrid search ran as {mode}")
     else:
         # The input ends after the one request, and the server with it.
-        output = library.run([*karazhan, "serve"], given=json.dumps(INITIALIZE) + "\n")[0]
-        answers = [json.loads(line) for line in output.splitlines()]
+        output, errors = library.run([*karazhan, "serve"], given=json.dumps(INITIALIZE) + "\n")
+        answers = [parsed(line, "serve", errors) for line in output.splitlines()]
         expect(len(answers) == 1, f"serve answered one request with {len(answers)} lines")
         name = answers[0].get("result", {}).get("serverInfo", {}).get("name")
         expect(name == "karazhan", f"serve answered {answers[0]}")
@@ -129,6 +146,10 @@ def main(arguments: Sequence[str] = ()) -> int:
             smoke(options.install, options.version, [str(karazhan)], Path(folder))
     except SmokeError as error:
         sys.stderr.write(f"smoke test of the {options.install} install failed: {error}\n")
+        return 1
+    except (AttributeError, IndexError, KeyError, TypeError) as error:
+        what = f"an answer has another shape than expected: {error!r}"
+        sys.stderr.write(f"smoke test of the {options.install} install failed: {what}\n")
         return 1
     sys.stdout.write(f"smoke test of the {options.install} install passed\n")
     return 0
