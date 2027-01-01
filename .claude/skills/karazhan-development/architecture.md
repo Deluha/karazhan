@@ -27,8 +27,9 @@ Where code goes and what it is called. The systems and their codenames are defin
 | `src/karazhan/_download.py` | The one module that opens a network connection: a download pinned by size and checksum, and the cache folder; called only by an explicit pull | Phase 7 |
 | `src/karazhan/_embedders.py` | Shade of Aran's embedders: the `Embedder` protocol with an entry point each for queries and documents, the `EMBEDDERS` registry, the pinned models and their pull, the tokenizer, and the hashing embedder of the tests | Phase 8 |
 | `src/karazhan/_aran.py` | Shade of Aran, vector search: the text a passage is embedded as (`TEMPLATE_VERSION`), embedding what has no vector, which embedder a tower uses, and exact cosine search; its SQL lives in Moroes | Phase 8 |
-| `src/karazhan/_medivh.py` | Medivh, the query engine: the search modes, the fusion of the two rankings, the shaping of what a search returns, its budget and Markdown, and the result model `SearchResult` and `SearchResults` | Phase 9 |
+| `src/karazhan/_medivh.py` | Medivh, the query engine: the search modes, the fusion of the two rankings, the shaping of what a search returns, its budget and Markdown, and the result model `SearchResult` and `SearchResults`; reading a cited document (`DocumentText`) | Phase 9 |
 | `src/karazhan/_rerankers.py` | Medivh's rerankers: the `Reranker` protocol and the `RERANKERS` registry; no model is bundled, `overlap` is for the tests | Phase 9 |
+| `src/karazhan/_netherspite.py` | Netherspite, the MCP server: its tools, their result models, notes and size cap, and the one thread that owns the tower; imported only by `serve`, as it needs the `mcp` extra | Phase 10 |
 | `src/karazhan/_*.py` | Engine modules, one per system or concern, private | Phase 3 on |
 | `tests/` | Every test, and `conftest.py` with the offline guard | Phase 1 |
 | `tests/evaluation/` | The bundled evaluation set (`set.json`, `questions.jsonl`, `corpus/`) and the committed baselines; not in the published package | Phase 7 |
@@ -40,7 +41,7 @@ When a phase adds a module, it adds its row here in the same commit.
 
 ## Dependencies between modules
 
-- The Opera and, from Phase 10, Netherspite depend on the engine; the engine never imports them.
+- The Opera and Netherspite depend on the engine; the engine never imports them.
 - Only Moroes opens a SQLite connection. Every other system asks Moroes.
 - Medivh composes Attumen and Shade of Aran; neither knows about the other.
 - `tools/` and `tests/` may import the package; the package never imports them.

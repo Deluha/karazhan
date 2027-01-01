@@ -41,8 +41,8 @@ area's docs → simplicity audit, and the `reviewer` agent on every non-trivial 
 7. Docs move with the code.
 8. Entry points hold only their flow: a command parses, calls the engine and renders; logic lives in
    private `_*.py` engine modules behind the package facade.
-9. One engine, every surface: a capability ships on the Python API and the command line together, and on
-   the MCP server once it exists.
+9. One engine, every surface: a capability ships on the Python API and the command line together, and a
+   retrieval capability on the MCP server too, which never writes.
 
 Never read, print or commit secret values (`.env*` files, keys, tokens, certificates).
 
