@@ -396,12 +396,12 @@ was decided under the delegation stands, and the owner may revisit any of it.
 
 ## Release v0.1.0
 
-Built in eleven phases, pull requests #3 to #9 and from #12 on; the eleventh,
-[#16](https://github.com/Deluha/karazhan/pull/16), is in review. What is left after it is the owner's, in this order
-(owner, 2026-12-31). The first pull request after the release removes this section.
+Built in eleven phases, pull requests #3 to #9 and #12 to
+[#16](https://github.com/Deluha/karazhan/pull/16). What is left is the owner's, in this order (owner, 2026-12-31). The
+first pull request after the release removes this section.
 
 1. Check the trademark registers (O1).
-2. Tag the alpha, `v0.1.0a1`, on the commit that the eleventh pull request names, and approve its publish in the
+2. Tag the alpha, `v0.1.0a1`, on commit `e9c2995c64e4ce3c1450cc7ebda37128dcf33a25`, and approve its publish in the
    environment `pypi`. Both tags need the repository settings for it in place: PyPI's trusted publisher, and a required
    reviewer on `pypi`.
 3. Review the golden questions, `tests/evaluation/questions.jsonl`. Correct or replace a question rather than only

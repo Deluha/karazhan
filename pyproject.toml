@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "karazhan"
-version = "0.1.0a1"
+version = "0.1.0"
 description = "A local-first knowledge library: one SQLite file, ranked and cited passages, offline by default."
 readme = "README.md"
 license = "MIT"
