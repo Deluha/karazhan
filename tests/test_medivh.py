@@ -959,7 +959,8 @@ VARIANTS = st.tuples(
 
 @given(st.lists(VARIANTS, max_size=16))
 @example([numbered(*range(30)), numbered(*range(3, 30)), numbered(*range(1, 30))])  # the best one
-@example([numbered(*range(21)), numbered(*range(20))])  # one order for all the sequences
+# One order for all the sequences. Many pairs, as one can agree by chance of the hash seed.
+@example([numbered(*range(s, s + n)) for s in range(0, 2000, 100) for n in (21, 20)])
 def test_the_duplicates_found_are_those_of_comparing_every_pair(texts: list[str]) -> None:
     hits = [candidate(path=f"{number}.md", text=text) for number, text in enumerate(texts)]
     taken, kept = _medivh._Taken(hits), list[tuple[int, set[int]]]()

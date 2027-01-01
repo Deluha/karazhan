@@ -335,7 +335,8 @@ class _Taken:
     near duplicates (t) of ``n`` and ``m`` sequences have ``ceil(t * n)`` or more in common, so
     the first ``n - ceil(t * n) + 1`` of the one and as many of the other, counted alike, share
     one. The order is rarest first among the candidates, so what many passages hold, such as a
-    licence header, is in no prefix and does not bring them together.
+    licence header, brings them together only where it is nearly all of them (nine tenths or so,
+    which leaves a prefix too few sequences of their own): those are compared pair by pair.
     """
 
     def __init__(self, hits: Sequence[_moroes.Hit]) -> None:
@@ -416,11 +417,13 @@ def _results(hits: Sequence[_moroes.Hit], limit: int) -> tuple[SearchResult, ...
     1. A neighbour of a result's passage in its document joins that result, which holds
        ``MERGED_PASSAGES`` at most; one that lies between two results makes them one if they fit.
     2. Any other founds a result, unless its document has ``RESULTS_PER_DOCUMENT``: it then waits.
-    3. A near duplicate of a passage that a result holds is not placed: that result cites it.
+    3. A near duplicate of a passage that a result holds, or of one that it took the place of
+       (rule 4), is not placed: that result cites it.
     4. A near duplicate of a waiting passage is tried in its place. If it can be placed, it
        cites the waiting one, which waits no longer; if not, the waiting one cites it.
     5. After a passage is placed, the waiting ones of its document are tried again, best first:
-       it can have made room for one, or made one a neighbour.
+       it can have made room for one, or made one a neighbour. A result founded so stands after
+       those already in the list.
 
     Those still waiting fill a list that is short at the end, in their order.
     """

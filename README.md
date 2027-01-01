@@ -362,7 +362,8 @@ limit:
   into a result with room once a neighbour of it is there, or as a result of its own once two results of the
   document have become one, so a worse passage of the document does not get there first. When the other
   documents do not fill the list, those still waiting follow at its end, in their order, so a search narrowed
-  to one document still fills its list. Such a result can have a higher score than one above it.
+  to one document is not held to three. A passage that waited and becomes a result of its own stands after the
+  results already in the list, so it can have a higher score than one above it.
 
 A list can be shorter than the limit: a search looks only among the passages it ranked, and some of those
 were merged or left out, by the rules above or by the budget.
