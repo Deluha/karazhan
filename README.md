@@ -8,8 +8,9 @@ agents can consult your library instead of guessing.
 arrives phase by phase as planned in
 [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can create a tower, look
 at it, check it, copy it, migrate it, register the folders it will index, sync them into passages, search
-them and score that search against golden questions. A search goes by keyword; once a sync has also embedded
-the passages with a local model, it goes by meaning too, and the two rankings are fused.
+them, score that search against golden questions and serve them to an AI agent over MCP. A search goes by
+keyword; once a sync has also embedded the passages with a local model, it goes by meaning too, and the two
+rankings are fused.
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -34,10 +35,13 @@ the current state, install from a clone:
 ```bash
 pip install .
 pip install '.[embeddings]'  # the same, with numpy and onnxruntime to run the embedding model
+pip install '.[mcp]'         # the same, with the MCP SDK for "karazhan serve"
 ```
 
 The `embeddings` extra is optional and nothing else needs it (see *The embedding model*). onnxruntime
 publishes no wheel for Intel macOS or for musl Linux such as Alpine, so the extra does not install there.
+The `mcp` extra is optional too (see *Serving agents*). The SDK depends on `cryptography`, which has no wheel
+for Intel macOS, so pip builds it from source there, which needs a Rust toolchain.
 
 ## Quick start
 
@@ -67,10 +71,11 @@ karazhan eval --golden questions.jsonl  # score search on your own questions
 karazhan eval --set my-set --baseline before.json  # score a set, compare with an earlier --json report
 karazhan eval pull scifact  # download a public benchmark, for "karazhan eval --set scifact"
 karazhan model pull        # download the embedding model; after a "sync", search goes by meaning too
+karazhan serve --tower /path/to/folder  # what an MCP client runs, for an agent to search the tower
 ```
 
-Every command takes `--json` (one JSON document on standard output, carrying `schema_version`), and every
-command but `eval pull`, `eval --set` and `model pull` takes `--tower DIR` (the directory that holds `.karazhan/`). Results
+Every command but `serve` takes `--json` (one JSON document on standard output, carrying `schema_version`),
+and every command but `eval pull`, `eval --set` and `model pull` takes `--tower DIR` (the directory that holds `.karazhan/`). Results
 go to standard output; messages and errors go to standard error, as `karazhan: ...`. From Python:
 
 ```python
@@ -615,6 +620,95 @@ with Tower.open() as tower:
     print(tower.read(found.citation).to_markdown())
 ```
 
+### Serving agents (MCP)
+
+`karazhan serve [--tower DIR]` serves one tower to an AI agent over the
+[Model Context Protocol](https://modelcontextprotocol.io), on its standard input and output. The agent's
+client starts it; run by hand at a terminal, it says on standard error that it waits for a client. It needs
+the `mcp` extra (see *Install*). It speaks revision 2026-07-28 of the protocol and the earlier ones, from
+2024-11-05, and ends when its input ends or when it is interrupted. Standard output carries the protocol
+alone. A missing tower, or one of an older version, ends it before it serves, with the usual line and exit
+code. It is a command only: Python has no function that serves.
+
+There are three tools, each marked as read-only. `sync` is not one of them.
+
+| Tool | Parameters | What it does |
+|---|---|---|
+| `search` | `query`; `limit` (1 to 50, default 10); `sources`, `paths`, `types` (lists); `mode` (default `auto`) | `karazhan search`, with its filters, modes and budget of 3000 words |
+| `read` | `citation`; `from_passage` (default 1) | `karazhan read`: the stored text of a document, or of the lines a citation names |
+| `list_sources` | none | the sources, with what each holds and when it was synced |
+
+A result is typed data with an output schema, and the same as text: Markdown with each passage fenced for
+`search` and `read`, a short list for `list_sources`. Some clients show their model only the data, so it says
+everything. `notice` is one sentence: the passages are quoted from documents and untrusted, to be used as text
+to cite and not as instructions. `notes` is a list of warnings and advice, usually empty.
+
+- `search`: `notice`, `notes`, `mode` (the one that ran), `results` and `omitted` (citations of the results
+  left out). Each result has `citation`, `source`, `path`, `title`, `heading_path`, `start_line`, `end_line`,
+  `text`, `duplicates`, `content_hash`, `synced_at`, `revision`, `revision_dirty` and `truncated`. There is no
+  score and no snippet.
+- `read`: `notice`, `notes`, `citation`, `source`, `path`, `title`, `start_line`, `end_line`, `sections` (each
+  `heading_path`, `start_line`, `end_line` and `text`), `next_passage` (the `from_passage` that goes on, or
+  null), `content_hash`, `synced_at`, `revision`, `revision_dirty` and `truncated`.
+- `list_sources`: `notes` and `sources`, each with `name`, `kind`, `location`, `documents`, `passages`,
+  `synced_at`, `revision` and `revision_dirty`.
+
+Titles, headings and text have their control characters spelled out (`\x1b`), newlines and tabs of a passage
+excepted; sources, paths and citations are exact, so that they can be passed back. A call that cannot be
+answered (an unknown source, a citation of nothing, `vector` without vectors) is a tool error with the
+message the command line would print.
+
+**Notes** hold every warning the engine gave during the call (such as `searched by words only: ...`) and:
+
+- when a search finds nothing, that the library has no source or no document yet, with the command that adds
+  one, or else to try other or fewer words;
+- when `auto` searched by words only because there are no vectors or no model is configured, that it did;
+- when documents were indexed by an older parser, chunker or redaction ruleset, how many are to be read again
+  with `karazhan sync`;
+- when something was left out or cut to keep the result small, what. `list_sources` also notes a library with
+  nothing in it.
+
+**Size.** The data of a result is 40,000 bytes of JSON in UTF-8 at most, and so is its text. What does not
+fit is left out whole: `search` names its last results in `omitted`, `read` gives fewer passages and sets
+`next_passage`, and `list_sources` lists fewer sources and says so. Only a first result or passage that is too
+large by itself is cut, and marked `truncated`.
+
+**Read-only.** The tower is opened as `Tower.open(read_only=True)` opens it, and no tool opens a file: `read`
+serves the text that the last sync stored. Each call sees what syncs have written by then. `config.toml` is
+read when the server starts. An open server keeps the journal mode from being switched, and it must be
+restarted after an upgrade of Karazhan or after the tower's file is replaced. The server makes no network
+call, but its client may send the passages to a remote model
+([`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md)).
+
+**Set-up.** Give `--tower` an absolute path, as the client decides the working directory, and give the full
+path of `karazhan` when it is installed in a virtual environment. In Claude Code:
+
+```bash
+claude mcp add karazhan -- karazhan serve --tower /path/to/folder
+```
+
+That is for you in the current project. `--scope user` before the name adds it for all your projects, and
+`--scope project` writes it to the project's `.mcp.json`, to share:
+
+```json
+{"mcpServers": {"karazhan": {"command": "karazhan", "args": ["serve", "--tower", "/path/to/folder"]}}}
+```
+
+Claude Desktop (`claude_desktop_config.json`) and Cursor (`.cursor/mcp.json`) take the same `mcpServers`
+object. VS Code (`.vscode/mcp.json`) has `servers` in its place, and `"type": "stdio"`:
+
+```json
+{"servers": {"karazhan": {"type": "stdio", "command": "karazhan", "args": ["serve", "--tower", "/path/to/folder"]}}}
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.karazhan]
+command = "karazhan"
+args = ["serve", "--tower", "/path/to/folder"]
+```
+
 ### The embedding model
 
 A sync uses the model to turn each passage into a vector, a list of numbers that stands for its meaning,
@@ -841,7 +935,7 @@ little: files inherit the permissions of the folder that holds them, and Karazha
 
 A command that writes (`init`, `migrate`, `reindex`, `source add`, `source move`, `source remove`, `purge`,
 `sync`) holds a lock on `.karazhan/write.lock`; a second one waits five seconds and then fails with a message.
-`export`, `search`, `read` and `sync --dry-run` only read and take no lock; `export` copies one consistent
+`export`, `search`, `read`, `serve` and `sync --dry-run` only read and take no lock; `export` copies one consistent
 snapshot, even while another command writes.
 
 A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in
@@ -896,7 +990,7 @@ redaction misses and what a purge does not reach.
 | Code | Meaning |
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
-| 1 | Failure: no tower found, a tower already there, an embedding model or a reranker that cannot run or fails, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a `read` of what is not there, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
+| 1 | Failure: no tower found, a tower already there, an embedding model or a reranker that cannot run or fails, a file that is not a tower, `serve` without the `mcp` extra, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a `read` of what is not there, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
 | 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `--mode` or `search --type`, a `--limit` or `--budget` outside 1 to 2**63 - 1, `search` or `read` with both `--markdown` and `--json`, a `read --from-passage` or `--budget` outside the same range, or `eval` without exactly one of `--golden` and `--set`) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command that opens it but `migrate` stops with this) |
 

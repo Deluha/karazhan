@@ -61,6 +61,7 @@ class _Command(click.Command):
     """A command with the options commands take and the one mapping of errors to exits."""
 
     takes_tower = True
+    takes_json = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -74,9 +75,10 @@ class _Command(click.Command):
                     " nearest tower above here; for init, KARAZHAN_TOWER, else here.",
                 )
             )
-        self.params.append(
-            click.Option(["--json", "as_json"], is_flag=True, help="Print one JSON document.")
-        )
+        if self.takes_json:
+            self.params.append(
+                click.Option(["--json", "as_json"], is_flag=True, help="Print one JSON document.")
+            )
 
     def invoke(self, ctx: click.Context) -> Any:
         try:
@@ -91,6 +93,12 @@ class _TowerlessCommand(_Command):
     """A command that works on no tower, so takes no --tower."""
 
     takes_tower = False
+
+
+class _ServingCommand(_Command):
+    """A command that serves until it is stopped and returns no data, so takes no --json."""
+
+    takes_json = False
 
 
 class _Group(_Command, click.Group):
@@ -732,6 +740,24 @@ def read(
         click.echo(
             f"karazhan: there is more; go on with --from-passage {found.next_passage}", err=True
         )
+
+
+@main.command(cls=_ServingCommand)
+def serve(tower_path: Path | None) -> None:
+    """Serve the tower to an MCP client over standard input and output, until the input ends.
+
+    The client gets three tools: search, read and list_sources. The tower is opened for reading
+    only. It needs the mcp extra: pip install 'karazhan[mcp]'.
+    """
+    from karazhan import _netherspite  # only here: it imports the SDK of the extra
+
+    with _netherspite.tower_server(tower_path) as server:
+        if _is_terminal():
+            banner = "Netherspite serves the tower over MCP, read-only"
+            if _input_is_terminal():
+                banner += "; it waits for an MCP client on standard input"
+            click.echo(banner, err=True)
+        _netherspite.serve_stdio(server)
 
 
 def _purge_text(report: PurgeReport, verb: str) -> str:

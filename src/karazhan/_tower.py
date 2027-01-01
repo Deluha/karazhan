@@ -848,6 +848,11 @@ class Tower:
                 ),
             )
 
+    def _stale_documents(self) -> int:
+        """``status``'s ``stale_documents`` alone, which the MCP server asks for at each search."""
+        with self._working("read") as connection:
+            return _curator.stale_documents(connection)
+
     def doctor(self) -> DoctorReport:
         """Check the tower, in the order of the report.
 

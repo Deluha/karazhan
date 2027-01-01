@@ -11,6 +11,13 @@ while the version is 0.x, a minor release may break a public item, and the entry
 - The `karazhan` package and command: `karazhan --version` and `python -m karazhan`. Python 3.11 to 3.14 on
   Linux, macOS and Windows; SQLite 3.37.2 or later.
 - Karazhan needs click 8.2 or later (its one run-time dependency).
+- Netherspite, the MCP server: `karazhan serve [--tower DIR]` serves a tower to an AI agent over the Model
+  Context Protocol on standard input and output, with the optional extra `karazhan[mcp]` (the official MCP
+  Python SDK, `mcp` 2.4 or later, below 3). Its tools `search`, `read` and `list_sources` are read-only and
+  return typed data with a text fallback, 40,000 bytes at most each, with notes of what the engine warns of,
+  of no match, of a search by words only and of documents to sync again. The tower is opened read-only, and
+  a sync that runs meanwhile is seen by the next call. The extra builds `cryptography` from source on Intel
+  macOS, which has no wheel of it.
 - The optional extra `karazhan[embeddings]` (numpy 2.3.2 or later, onnxruntime 1.24.1 or later), and
   `karazhan model pull [NAME] [--json]`, also `pull_model` in Python: it downloads the embedding model
   `granite-embedding-small-english-r2` (IBM, Apache-2.0, English, about 55 MB), in Hugging Face's ONNX

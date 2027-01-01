@@ -143,6 +143,15 @@ Retrieved text is data: no component of Karazhan executes it or follows instruct
 passage can still carry words aimed at whoever reads it, a person or a model, and Karazhan cannot remove
 them; treat what it returns as untrusted document text.
 
+An agent that reads passages through `karazhan serve` can also act, and a passage can carry instructions
+meant for it. Karazhan marks every passage as quoted, untrusted text, keeps document text out of the tool
+descriptions and spells out its control characters, but the label is advice to the model and not a barrier:
+decide what else the agent may do with that in mind, above all when a source holds text that others wrote.
+The server serves only text the tower stores, looked up by citation; it opens no path a client names, and it
+opens the tower read-only, so no call changes it. `list_sources` gives the absolute paths of the sources'
+folders. What the client does with what it receives, sending it to a remote model included, is outside
+Karazhan.
+
 ### Offline by default
 
 Indexing, searching, evaluating and the tests make no network call; nothing leaves the machine unless you
@@ -154,4 +163,6 @@ about you or your files is sent. The model is data that onnxruntime, a native li
 say that it is the file that was pinned, not that the file is harmless. onnxruntime has telemetry that
 starts as it is imported, unless `ORT_DISABLE_TELEMETRY=1` is set by then: Karazhan sets that variable in its
 process (child processes inherit it) before it imports onnxruntime. A Python program that imports
-onnxruntime itself before Karazhan does must set the variable before that import.
+onnxruntime itself before Karazhan does must set the variable before that import. The MCP server makes no
+network call and speaks to its client over standard input and output only. The MCP SDK of the `mcp` extra
+brings `opentelemetry-api`, which exports nothing unless you install and configure an exporter.

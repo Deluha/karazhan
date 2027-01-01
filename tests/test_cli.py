@@ -47,6 +47,7 @@ COMMANDS = [
     "search",
     "read",
     "eval",
+    "serve",
 ]
 SOURCE_COMMANDS = [
     ["source", "add"],
@@ -90,7 +91,8 @@ def test_python_dash_m_runs_the_command_line(monkeypatch: pytest.MonkeyPatch) ->
     assert exit_info.value.code == 0
 
 
-@pytest.mark.parametrize("command", COMMANDS)
+# ``serve`` returns no data, so it takes no --json (tests/test_netherspite.py).
+@pytest.mark.parametrize("command", [name for name in COMMANDS if name != "serve"])
 def test_every_command_takes_the_tower_and_json_options(command: str) -> None:
     result = run(command, "--help")
 

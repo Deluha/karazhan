@@ -33,6 +33,8 @@ dependencies = ["click>=8.2"]
 [project.optional-dependencies]
 # Embeddings and vector search. onnxruntime publishes no wheel for Intel macOS (README).
 embeddings = ["numpy>=2.3.2", "onnxruntime>=1.24.1"]
+# The MCP server. The one upper bound: a major of the SDK has broken its servers once (ROADMAP.md).
+mcp = ["mcp>=2.4,<3"]
 
 [project.urls]
 Homepage = "https://github.com/Deluha/karazhan"
@@ -45,8 +47,8 @@ karazhan = "karazhan._cli:main"
 
 [dependency-groups]
 lint = ["mypy>=2.4", "ruff>=0.17"]
-# The extra too, so that the tests run the embedder everywhere.
-test = ["hypothesis>=6.170", "karazhan[embeddings]", "pytest>=9.2", "pytest-cov>=7.1"]
+# The extras too, so that the tests run the embedder and the server everywhere.
+test = ["hypothesis>=6.170", "karazhan[embeddings,mcp]", "pytest>=9.2", "pytest-cov>=7.1"]
 dev = [{ include-group = "lint" }, { include-group = "test" }, "pre-commit>=4.7"]
 
 [tool.uv]
