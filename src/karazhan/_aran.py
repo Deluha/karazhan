@@ -7,17 +7,16 @@ does not have it.
 
 import json
 import logging
-from collections.abc import Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, cast
 
 from karazhan import _moroes
-from karazhan._attumen import SearchResult, search_result
 from karazhan._embedders import DEFAULT_MODEL, EMBEDDERS, NEEDS_EXTRA, Embedder, unavailable
-from karazhan._errors import KarazhanError, printable
-from karazhan._parsers import require_types, stem
+from karazhan._errors import KarazhanError, printable, running
+from karazhan._parsers import stem
 
 if TYPE_CHECKING:
     import numpy as np
@@ -27,7 +26,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# The values of [embedding] model that are not the name of an embedder.
+# The values of [embedding] model that are not the name of an embedder; [search] reranker takes
+# NONE too.
 AUTO = "auto"  # the default model when it can run, else nothing
 NONE = "none"
 TEMPLATE_VERSION = 1  # of ``passage_text``: it goes into the fingerprint beside the model
@@ -123,6 +123,12 @@ def embedder_for(model: str, *, required: bool = False) -> Embedder | None:
     return EMBEDDERS[name]()
 
 
+def embed_query(embedder: Embedder, query: str) -> bytes:
+    """``embedder``'s vector of a query; a model that fails is an error that names the way on."""
+    with running(f"embed with {embedder.name}", "--mode lexical searches without the model"):
+        return embedder.embed_query(query)
+
+
 def _fingerprint(embedder: Embedder) -> dict[str, object]:
     """What decides the vectors an embedder makes of a tower's passages."""
     return {**embedder.fingerprint(), "template": TEMPLATE_VERSION}
@@ -155,18 +161,6 @@ def require_embedder(model: str) -> Embedder:
         said = printable(" ".join(str(error).split()))
         raise KarazhanError(f"cannot load the embeddings extra: {said}") from error
     return embedder
-
-
-@contextmanager
-def _running(embedder: Embedder) -> Iterator[None]:
-    """Whatever the model raises in the block, as an error of one line that names it."""
-    try:
-        yield
-    except KarazhanError:
-        raise
-    except Exception as error:  # onnxruntime's errors share no narrower base
-        said = printable(" ".join(str(error).split()))
-        raise KarazhanError(f"cannot embed with {embedder.name}: {said}") from error
 
 
 def _warn_truncated(embedder: Embedder, truncated: int) -> None:
@@ -202,7 +196,7 @@ def embed(
     wanted = _fingerprint(embedder)
     current = {**fingerprint, "embedding": wanted}
     if reembed:
-        with _running(embedder):
+        with running(f"embed with {embedder.name}"):
             embedder.embed_query(PROBE)  # a model that cannot run leaves the old vectors
         _moroes.drop_vectors(connection, current)
         fingerprint = current
@@ -214,7 +208,7 @@ def embed(
     done = truncated = after = 0
     while pending := _moroes.unembedded_passages(connection, after, BATCH_SIZE):
         texts = [passage_text(p.title, p.path, json.loads(p.heading_path), p.text) for p in pending]
-        with _running(embedder):
+        with running(f"embed with {embedder.name}"):
             embedded = embedder.embed_documents(texts)
         rows = [
             (passage.id, cut, vector)
@@ -252,13 +246,20 @@ class Vectors:
     matrix: "NDArray[np.float32]"
     unembedded: int
 
+    def warn_unembedded(self) -> None:
+        """Warn of the passages that a search by meaning cannot find, if there are any."""
+        if self.unembedded == 1:
+            logger.warning('1 passage has no vector yet; run "karazhan sync"')
+        elif self.unembedded:
+            logger.warning('%d passages have no vector yet; run "karazhan sync"', self.unembedded)
+
     def nearest(
         self,
         connection: _moroes.Connection,
         query: str,
         limit: int,
         filters: _moroes.Filters = EVERY_PASSAGE,
-    ) -> list[SearchResult]:
+    ) -> list[_moroes.Hit]:
         """The ``limit`` passages within ``filters`` whose vectors have the highest cosine with
         the query's, best first; equal ones in the order of their ids. None for a blank query.
 
@@ -268,8 +269,7 @@ class Vectors:
             return []
         import numpy as np
 
-        with _running(self.embedder):
-            vector = np.frombuffer(self.embedder.embed_query(query), "<f4")
+        vector = np.frombuffer(embed_query(self.embedder, query), "<f4")
         # Both are unit vectors, so the dot product is the cosine. Not ``matrix @ vector``: BLAS
         # rounds a row by where it stands, and equal vectors must tie.
         scores = np.einsum("ij,j->i", self.matrix, vector)
@@ -286,7 +286,7 @@ class Vectors:
         best = near[np.lexsort((ids[near], -scores[near]))][:count]
         ranked = [(int(ids[row]), float(scores[row])) for row in best]
         return [
-            search_result(replace(hit, snippet=_snippet(hit.text)))
+            replace(hit, snippet=_snippet(hit.text))
             for hit in _moroes.passages_by_id(connection, ranked)
         ]
 
@@ -328,7 +328,7 @@ def _read_vectors(
 
 
 class VectorSearch:
-    """Shade of Aran's search over one open tower, for the configured ``model``.
+    """The vectors of one open tower, to be searched with the configured ``model``.
 
     It keeps the loaded model and the vectors in memory between searches, and loads the vectors
     again once the tower has changed.
@@ -336,7 +336,7 @@ class VectorSearch:
 
     def __init__(self, layout: "Layout", model: str) -> None:
         self._layout = layout
-        self._model = model
+        self.model = model
         self._embedder: Embedder | None = None
         self._vectors: Vectors | None = None
 
@@ -344,37 +344,12 @@ class VectorSearch:
         """The vectors as the caller's snapshot sees them, to search within that snapshot.
 
         A ``KarazhanError`` that names the remedy when there is nothing to embed a query with, no
-        vector, or vectors of another model or setting. Passages without a vector are warned of.
+        vector, or vectors of another model or setting.
         """
         if self._embedder is None:
-            self._embedder = require_embedder(self._model)
+            self._embedder = require_embedder(self.model)
         marker = _moroes.change_marker(connection)
         if self._vectors is None or self._vectors.marker != marker:
             self._vectors = None  # the old array must not stay in memory beside the new one
             self._vectors = _read_vectors(connection, self._layout, self._embedder, marker)
-        missing = self._vectors.unembedded
-        if missing == 1:
-            logger.warning('1 passage has no vector yet; run "karazhan sync"')
-        elif missing:
-            logger.warning('%d passages have no vector yet; run "karazhan sync"', missing)
         return self._vectors
-
-    def search(
-        self,
-        connection: _moroes.Connection,
-        query: str,
-        limit: int,
-        *,
-        sources: Sequence[str] = (),
-        paths: Sequence[str] = (),
-        types: Sequence[str] = (),
-    ) -> list[SearchResult]:
-        """The ``limit`` passages nearest the query, narrowed by the filters as lexical search
-        narrows them, and with its errors for a source or a type that there is not.
-        """
-        require_types(types)
-        # One snapshot: the vectors, the filtered ids and the hits are of the same moment.
-        with _moroes.snapshot(connection):
-            _moroes.require_sources(connection, sources)
-            filters = _moroes.Filters(tuple(sources), tuple(paths), tuple(types))
-            return self.load(connection).nearest(connection, query, limit, filters)

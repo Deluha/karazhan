@@ -583,11 +583,11 @@ def test_an_evaluation_set_is_scored_without_embedding(
 ) -> None:
     where = write_set(tmp_path / "set")
 
-    evaluate_set(where)
+    evaluate_set(where, mode="lexical")
 
     assert spy.taken() == []
     monkeypatch.setenv(EMBEDDING_MODEL_ENV, DEFAULT_MODEL)  # not pulled: it does not matter
-    assert evaluate_set(where).fingerprint["embedding"] is None
+    assert evaluate_set(where, mode="lexical").fingerprint["embedding"] is None
 
 
 # The pinned model, as the tiny one of the tests.
@@ -998,7 +998,7 @@ def test_a_vector_search_ranks_by_cosine_and_cites_as_lexical_search_does(notes:
     best = found[0]
     text = _aran.passage_text(best.title, best.path, best.heading_path, best.text)
     assert best.score == pytest.approx(cosine(query, text), abs=1e-6)
-    lexical = notes.search("otter")[0]
+    lexical = notes.search("otter", mode="lexical")[0]
     assert best.citation == lexical.citation
     assert (best.content_hash, best.synced_at, best.heading_path, best.revision) == (
         lexical.content_hash,
@@ -1040,11 +1040,14 @@ def test_equal_passages_come_in_the_order_of_their_ids_also_at_the_limit(
     tower.sync()
     monkeypatch.setattr(_moroes, "HITS_PER_QUERY", 3)  # the hits are fetched in several queries
 
-    everything = tower.search("same words", limit=2**63 - 1, mode="vector")
-    some = tower.search("same words", limit=5, mode="vector")
+    # The vectors themselves: a search would show equal passages once.
+    with tower._working("read") as connection:
+        vectors = tower._vector_search().load(connection)
+        everything = vectors.nearest(connection, "same words", 2**63 - 1)
+        some = vectors.nearest(connection, "same words", 5)
 
-    assert paths(everything) == [f"doc{number:02d}.txt" for number in range(12)]
-    assert len({result.score for result in everything[:11]}) == 1
+    assert [hit.path for hit in everything] == [f"doc{number:02d}.txt" for number in range(12)]
+    assert len({hit.score for hit in everything[:11]}) == 1
     assert some == everything[:5]
 
 
@@ -1053,7 +1056,7 @@ def test_a_blank_query_finds_nothing_and_embeds_nothing(
 ) -> None:
     monkeypatch.setattr(spy, "embed_query", None)  # a call would fail
 
-    assert notes.search("  \n\t ", mode="vector") == []
+    assert list(notes.search("  \n\t ", mode="vector")) == []
 
 
 @pytest.mark.parametrize(
@@ -1067,14 +1070,18 @@ def test_a_blank_query_finds_nothing_and_embeds_nothing(
     ],
 )
 def test_a_vector_search_takes_the_filters_before_the_limit(
-    notes: Tower, tmp_path: Path, filters: dict[str, str | list[str]], expected: list[str]
+    notes: Tower, tmp_path: Path, filters: dict[str, Any], expected: list[str]
 ) -> None:
     (tmp_path / "other").mkdir()
     notes.add_source(tmp_path / "other", name="other")
 
-    found = notes.search("otter", limit=2, mode="vector", **filters)
+    # The vectors themselves, asked for two: a search takes more candidates than there are notes.
+    with notes._working("read") as connection:
+        narrowed = {k: (v,) if isinstance(v, str) else tuple(v) for k, v in filters.items()}
+        vectors = notes._vector_search().load(connection)
+        found = vectors.nearest(connection, "otter", 2, _moroes.Filters(**narrowed))
 
-    assert sorted(paths(found)) == expected
+    assert sorted(hit.path for hit in found) == expected
 
 
 @pytest.mark.parametrize("model", [_aran.NONE, _aran.AUTO], ids=["none", "nothing-pulled"])
@@ -1262,13 +1269,13 @@ def test_a_query_the_model_cannot_embed_is_one_error(
 
 
 def test_an_unknown_mode_of_search_is_a_value_error(tower: Tower, tmp_path: Path) -> None:
-    message = "mode must be one of lexical, vector, not 'hybrid'"
+    message = "mode must be one of auto, hybrid, lexical, vector, not 'semantic'"
     with pytest.raises(ValueError, match=message):
-        tower.search("otter", mode="hybrid")
+        tower.search("otter", mode="semantic")
     with pytest.raises(ValueError, match=message):
-        tower.evaluate(tmp_path / "golden.jsonl", mode="hybrid")
+        tower.evaluate(tmp_path / "golden.jsonl", mode="semantic")
     with pytest.raises(ValueError, match=message):
-        evaluate_set(tmp_path, mode="hybrid")
+        evaluate_set(tmp_path, mode="semantic")
 
 
 def test_the_mode_of_an_evaluation_is_given_by_name(tower: Tower, tmp_path: Path) -> None:
@@ -1331,7 +1338,7 @@ def test_a_lexical_search_never_imports_numpy(notes: Tower) -> None:
 # Vector search on the command line.
 
 
-def test_search_mode_vector_prints_the_results_and_names_its_system(
+def test_search_mode_vector_prints_the_results_and_names_its_mode(
     notes: Tower, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("karazhan._cli._is_terminal", lambda: True)
@@ -1340,14 +1347,16 @@ def test_search_mode_vector_prints_the_results_and_names_its_system(
 
     assert result.exit_code == 0
     assert result.stdout == "docs/hammer.txt:1\n  A hammer drives nails into wood.\n"
-    assert re.fullmatch("Shade of Aran found 1 passage in \\d+ ms\n", result.stderr)
+    assert re.fullmatch("Medivh found 1 result in \\d+ ms \\(vector\\)\n", result.stderr)
 
 
 def test_search_mode_vector_json_is_the_document_of_search(notes: Tower) -> None:
     result = run(notes, "search", "hammer nails", "--mode", "vector", "--json")
 
     document = json.loads(result.stdout)
-    assert list(document) == ["schema_version", "query", "results"]
+    keys = ["schema_version", "query", "mode", "reranker", "results", "omitted"]
+    assert list(document) == keys
+    assert document["mode"] == "vector"
     assert document["results"][0]["path"] == "hammer.txt"
     assert 0 < document["results"][0]["score"] <= 1.0001
 
@@ -1356,7 +1365,12 @@ def test_search_mode_vector_json_is_the_document_of_search(notes: Tower) -> None
     ("arguments", "code", "message"),
     [
         (["--mode", "vector"], 1, f"karazhan: {_aran.STALE_VECTORS}\n"),
-        (["--mode", "hybrid"], 2, "'hybrid' is not one of 'lexical', 'vector'"),
+        (["--mode", "hybrid"], 1, f"karazhan: {_aran.STALE_VECTORS}\n"),
+        (
+            ["--mode", "semantic"],
+            2,
+            "'semantic' is not one of 'auto', 'hybrid', 'lexical', 'vector'",
+        ),
     ],
 )
 def test_search_that_cannot_run_exits_with_a_message(
@@ -1441,7 +1455,7 @@ def test_eval_compares_vector_search_with_a_lexical_baseline_and_says_so(
             [question("otter", "otter river", answer("guides/otter.md"))],
         )
     )
-    lexical = run(notes, "eval", "--golden", golden, "--json").stdout
+    lexical = run(notes, "eval", "--golden", golden, "--mode", "lexical", "--json").stdout
     write_files(tmp_path, {"lexical.json": lexical})
 
     against = str(tmp_path / "lexical.json")

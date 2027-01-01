@@ -1194,6 +1194,11 @@ def vector_counts(connection: sqlite3.Connection) -> tuple[int, int]:
     return int(vectors), int(truncated)
 
 
+def has_vectors(connection: sqlite3.Connection) -> bool:
+    """Whether the tower holds any vector; unlike ``vector_counts`` it reads one row at most."""
+    return bool(connection.execute("SELECT EXISTS (SELECT 1 FROM vectors)").fetchone()[0])
+
+
 def change_marker(connection: sqlite3.Connection) -> tuple[int, int]:
     """A mark that is another one after the tower was written to: what another connection
     committed shows in ``PRAGMA data_version``, what this one wrote in its count of changed rows.
@@ -1535,9 +1540,10 @@ def compile_options(connection: sqlite3.Connection) -> list[str]:
 class Hit:
     """A passage a search found, as stored with its document and source.
 
-    ``heading_path`` is the JSON text the passage is stored with, and ``score`` the negated BM25
-    or the cosine of a vector search (higher is better). ``synced_at`` and ``content_hash`` are
-    the document's, ``revision`` and ``revision_dirty`` the source's.
+    ``heading_path`` is the JSON text the passage is stored with, and ``score`` the negated BM25,
+    the cosine of a vector search or the fused score of a hybrid one (higher is better).
+    ``synced_at`` and ``content_hash`` are the document's, ``revision`` and ``revision_dirty`` the
+    source's. ``ordinal`` is the passage's place in its document, counted from 0.
     """
 
     id: int
@@ -1554,6 +1560,7 @@ class Hit:
     synced_at: str
     revision: str | None
     revision_dirty: bool | None
+    ordinal: int
 
 
 @dataclass(frozen=True)
@@ -1582,7 +1589,7 @@ TOP_SELECT = (
 )
 HIT_SELECT = (
     "SELECT p.id, s.name, d.path, d.title, p.heading_path, p.start_line, p.end_line, p.text,"
-    " top.excerpt, top.rank, d.content_hash, d.synced_at, s.revision, s.revision_dirty"
+    " top.excerpt, top.rank, d.content_hash, d.synced_at, s.revision, s.revision_dirty, p.ordinal"
     " FROM ({top}) top JOIN passages p ON p.id = top.id JOIN documents d ON d.id = p.document_id"
     " JOIN sources s ON s.id = d.source_id ORDER BY top.rank, top.id"
 )

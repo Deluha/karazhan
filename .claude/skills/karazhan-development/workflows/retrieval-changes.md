@@ -1,22 +1,26 @@
 # Workflow: changing retrieval
 
 For a change to what a search returns or in which order: query building, the tokenizer, ranking and its
-weights, chunking, what is embedded, fusion, result shaping. A parser change that alters passages counts too.
+weights, chunking, what is embedded, fusion, reranking, result shaping, the budget. A parser change that alters
+passages counts too.
 
 **Ask first.** Every default named above, the golden questions, the baseline after a significant drop, and
 the rule that decides what is significant.
 
-1. **Score before.** On the unchanged code, for the bundled set and each held-out set:
-   `karazhan eval --set tests/evaluation --json > <scratch>/before-<set>.json`, then the same with
-   `--set scifact` and `--set nfcorpus`, one file per set (`karazhan eval pull NAME` fetches each once; it
-   needs the network). A change that touches what a vector is made of (chunking, the embedded text, the
-   model) also scores `--mode vector` with the real model (`karazhan model pull`): the offline gate's hashing
-   embedder says nothing of its quality. The label `real-model` has CI score the changed code
-   only, vector against lexical: it does not replace the scores before and after.
+1. **Score before.** On the unchanged code, with the real model (`karazhan model pull`), for the bundled set
+   and each held-out set:
+   `karazhan eval --set tests/evaluation --mode hybrid --json > <scratch>/before-<set>-hybrid.json`, then the
+   same with `--set scifact` and `--set nfcorpus` (`karazhan eval pull NAME` fetches each once; both pulls need
+   the network). Score `lexical` or `vector` too when the change is in that side, and every mode when it is in
+   chunking or result shaping. Always name the mode: without it an evaluation is lexical where the model
+   is missing. The offline gate's hashing embedder says nothing of a model's quality. The label `real-model` has
+   CI score the changed code only, hybrid against lexical and vector: it does not replace the scores before and
+   after.
 2. **State the hypothesis.** Which stratum should move, and why. Try variants outside the repository; keep one.
-3. **Score after.** The same commands with `--baseline <scratch>/before-<set>.json`. A difference counts
-   only when its interval leaves out zero. One passage can satisfy several answers, so nDCG can reach 1.0
-   while an answer is missing: read recall beside it, above all when chunk sizes change.
+3. **Score after.** The same commands with `--baseline <scratch>/before-<set>-<mode>.json`. A difference
+   counts only when its interval leaves out zero. One result can satisfy several answers, so nDCG rises when
+   results get longer and can reach 1.0 while an answer is missing: read recall beside it, above all when
+   chunk sizes or merging change.
 4. **Decide on held-out evidence.** A default changes only when the bundled set gets better and no held-out
    set gets significantly worse. A gain on the bundled set alone is tuning to it. No measurable difference
    means no change: keep the simpler form.

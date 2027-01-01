@@ -9,8 +9,9 @@ hook passes the file it just saw edited). Rules, each named in its message:
   ``.github/``; the evaluation corpus holds other projects' files, which no rule reads;
 - path-separator (a lesson of Phase 3): a test does not build expected text with ``{value}/`` in an
   f-string, as a path renders with the platform's separator; it builds the text from ``Path``;
-- registry (hard rule 1): a module under ``src/karazhan/`` never compares a ``kind``, ``parser`` or
-  ``embedder`` with a literal name a registry holds; it looks the name up in its registry;
+- registry (hard rule 1): a module under ``src/karazhan/`` never compares a ``kind``, ``parser``,
+  ``embedder`` or ``reranker`` with a literal name a registry holds; it looks the name up in its
+  registry;
 - engine-output (hard rule 2): a module under ``src/karazhan/`` other than the Opera (``_cli.py``)
   never touches ``sys.stdout`` or ``sys.stderr``.
 
@@ -28,6 +29,7 @@ from pathlib import Path, PurePosixPath
 
 from karazhan._embedders import EMBEDDERS
 from karazhan._parsers import PARSERS
+from karazhan._rerankers import RERANKERS
 from karazhan._sources import SOURCES
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,9 +52,10 @@ GUIDANCE_DIRS = (".claude", ".github")
 EVALUATION_CORPUS = PurePosixPath("tests/evaluation/corpus")
 OPERA = PACKAGE / "_cli.py"
 STANDARD_STREAMS = frozenset({"stdout", "stderr", "__stdout__", "__stderr__"})
-REGISTERED_NAMES = frozenset({"kind", "parser", "embedder"})  # each has a registry (hard rule 1)
+# Each has a registry (hard rule 1).
+REGISTERED_NAMES = frozenset({"kind", "parser", "embedder", "reranker"})
 # The names the registries hold; another literal (a parsed block's kind, "table") is not a lookup.
-REGISTRY_KEYS = frozenset(SOURCES) | frozenset(PARSERS) | frozenset(EMBEDDERS)
+REGISTRY_KEYS = frozenset().union(SOURCES, PARSERS, EMBEDDERS, RERANKERS)
 
 
 def stream_uses(source: str) -> list[int]:
@@ -97,7 +100,7 @@ def _is_literal_text(node: ast.expr) -> bool:
 
 
 def literal_registry_names(source: str) -> list[int]:
-    """The line of every comparison of a ``kind``, ``parser`` or ``embedder`` with a registry name.
+    """The line of every comparison of a ``REGISTERED_NAMES`` value with a registry name.
 
     ``kind == "git"`` and ``parser in ("markdown", "text")`` are chains the registry replaces;
     comparing with a constant defined elsewhere, or looking the name up in the registry, passes.
@@ -164,8 +167,8 @@ def problems_of(path: PurePosixPath, source: str = "") -> list[str]:
         ]
     if path.suffix == ".py" and path.is_relative_to(PACKAGE):
         problems += [
-            f"{path}:{line}: registry: a kind, parser or embedder is looked up in its registry,"
-            " never compared with a literal name (hard rule 1)"
+            f"{path}:{line}: registry: a kind, parser, embedder or reranker is looked up in its"
+            " registry, never compared with a literal name (hard rule 1)"
             for line in literal_registry_names(source)
         ]
     if path.suffix == ".py" and path.parts[0] == "tests":

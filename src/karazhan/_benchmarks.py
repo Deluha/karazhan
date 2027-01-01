@@ -14,14 +14,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from karazhan import _aran, _chess
+from karazhan import _aran, _chess, _medivh
 from karazhan._chess import EvalReport
 from karazhan._download import cache_directory, download, pull_into_place
 from karazhan._errors import JSON_SCHEMA_VERSION, KarazhanError, printable, reason
 from karazhan._ignore import IgnoreRules
 from karazhan._parsers import parser_for
 from karazhan._sources import DirectorySource
-from karazhan._tower import PathLike, SyncReport, Tower, require_mode
+from karazhan._tower import PathLike, SyncReport, Tower
 
 logger = logging.getLogger(__name__)
 
@@ -306,13 +306,15 @@ def _require_complete(report: SyncReport, corpus: Path) -> None:
     )
 
 
-def evaluate_set(where: PathLike, *, mode: str = _chess.LexicalRetriever.mode) -> EvalReport:
+def evaluate_set(where: PathLike, *, mode: str = _medivh.AUTO) -> EvalReport:
     """Score search on a self-contained evaluation set.
 
-    ``mode`` is the way of searching, as for ``Tower.search``. A lexical evaluation embeds nothing.
-    A vector one embeds the corpus and the questions with the model ``KARAZHAN_EMBEDDING_MODEL``
-    names, else the default one, which must be pulled; the ``config.toml`` of no tower counts. It
-    takes minutes for a public benchmark.
+    ``mode`` is the way of searching, as for ``Tower.search``, and the report says which one ran.
+    A lexical evaluation embeds nothing. A hybrid or vector one embeds the corpus and the
+    questions with the model ``KARAZHAN_EMBEDDING_MODEL`` names, else the default one, which must
+    be pulled; the ``config.toml`` of no tower counts. ``auto`` embeds when a sync would, and is
+    hybrid then, else lexical. Embedding a public benchmark takes minutes. The reranker
+    ``KARAZHAN_RERANKER`` names, if any, reorders the passages of every mode.
 
     ``where`` is a folder that holds ``set.json``, ``questions.jsonl`` and ``corpus/``, or the name
     of a pulled benchmark. The corpus is indexed into a tower of its own in a temporary folder,
@@ -321,12 +323,16 @@ def evaluate_set(where: PathLike, *, mode: str = _chess.LexicalRetriever.mode) -
     return score_set(where, mode)
 
 
-def score_set(where: PathLike, mode: str, model: str | None = None) -> EvalReport:
-    """``evaluate_set``, with ``model`` instead of the configured embedding model when given.
+def score_set(
+    where: PathLike, mode: str, model: str | None = None, reranker: str | None = None
+) -> EvalReport:
+    """``evaluate_set``, with ``model`` instead of the configured embedding model and ``reranker``
+    instead of the configured reranker when given.
 
-    For the offline retrieval gate, which scores vector search with the hashing embedder.
+    For the offline retrieval gate, which scores hybrid and vector search with the hashing
+    embedder, and every mode with no reranker.
     """
-    require_mode(mode)
+    _medivh.require_mode(mode)
     directory = _find_set(os.fspath(where))
     name, version = _read_manifest(directory / SET_FILE)
     golden = _chess.load_golden(directory / QUESTIONS_FILE)
@@ -337,12 +343,22 @@ def score_set(where: PathLike, mode: str, model: str | None = None) -> EvalRepor
         tempfile.TemporaryDirectory(prefix="karazhan-eval-", ignore_cleanup_errors=True) as scratch,
         Tower.create(scratch) as tower,
     ):
-        if mode == _chess.VectorRetriever.mode:
-            model = model or tower._config.embedding_model
-            _aran.require_embedder(model)  # before the corpus is indexed for nothing
-        else:  # lexical search uses no vector, whatever the environment says of a model
+        if mode == _medivh.LEXICAL:  # it uses no vector, whatever the environment says of a model
             model = _aran.NONE
-        tower._config = replace(tower._config, embedding_model=model)
+        else:
+            model = model or tower._config.embedding_model
+            if mode != _medivh.AUTO:
+                _aran.require_embedder(model)  # before the corpus is indexed for nothing
+            else:
+                try:
+                    if embedder := _aran.embedder_for(model):
+                        _aran.embed_query(embedder, _aran.PROBE)
+                except KarazhanError as error:  # the sync would refuse it, auto does without
+                    logger.warning("searched by words only: %s", error)
+                    model = _aran.NONE
+        tower._config = replace(
+            tower._config, embedding_model=model, reranker=reranker or tower._config.reranker
+        )
         # Not auto: a corpus that is the top of a git work tree is still read as a folder.
         tower.add_source(directory / CORPUS_NAME, name=CORPUS_NAME, kind=DirectorySource.kind)
         _require_complete(tower.sync(), directory / CORPUS_NAME)

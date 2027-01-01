@@ -2,6 +2,8 @@
 made safe to show, and the version of the JSON documents."""
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 JSON_SCHEMA_VERSION = 1  # of the --json documents and the to_dict() of every result
@@ -22,14 +24,33 @@ def is_utf8(text: str) -> bool:
     return True
 
 
-def printable(text: str) -> str:
+def printable(text: str, *, keep: str = "") -> str:
     """``text`` as it is safe to show: lone surrogates and control characters spelled out.
 
     A control character (escape, the C1 range, delete) in indexed text could drive the terminal it
     is printed on, so it shows as ``\\x1b``, the way a character the console cannot encode does.
+    Those in ``keep`` stay as they are.
     """
     spelled = text.encode("utf-8", "backslashreplace").decode("utf-8")
-    return _CONTROLS.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), spelled)
+    return _CONTROLS.sub(
+        lambda m: m[0] if m[0] in keep else m[0].encode("unicode_escape").decode("ascii"), spelled
+    )
+
+
+@contextmanager
+def running(doing: str, remedy: str = "") -> Iterator[None]:
+    """Whatever a model raises in the block, as an error of one line: ``cannot {doing}: ...``,
+    followed by ``remedy``. A ``KarazhanError`` passes: it names its own.
+    """
+    try:
+        yield
+    except KarazhanError:
+        raise
+    except Exception as error:  # onnxruntime's errors share no narrower base
+        said = printable(" ".join(str(error).split()))
+        if remedy:
+            said = f"{said}; {remedy}"
+        raise KarazhanError(f"cannot {doing}: {said}") from error
 
 
 def size_text(size_bytes: int) -> str:

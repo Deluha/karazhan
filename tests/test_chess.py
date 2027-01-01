@@ -266,9 +266,9 @@ def test_a_sync_during_an_evaluation_does_not_show_in_its_report(
     removed: list[int] = []
 
     def search_then_sync(
-        connection: _moroes.Connection, query: str, limit: int
-    ) -> list[SearchResult]:
-        found = search(connection, query, limit)
+        connection: _moroes.Connection, query: str, limit: int, filters: _moroes.Filters
+    ) -> list[_moroes.Hit]:
+        found = search(connection, query, limit, filters)
         if not removed:  # after the first question, another writer takes a later one's answer away
             (tmp_path / "docs" / "tools.txt").unlink()
             with Tower.open(tmp_path) as other:

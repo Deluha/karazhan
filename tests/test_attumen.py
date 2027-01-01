@@ -21,6 +21,7 @@ from hypothesis import strategies as st
 from karazhan import (
     KarazhanError,
     SearchResult,
+    SearchResults,
     SourceNotFoundError,
     Tower,
     TowerNeedsMigrationError,
@@ -28,7 +29,6 @@ from karazhan import (
     _moroes,
 )
 from karazhan._parsers import PARSERS
-from karazhan._tower import results_to_dict
 from tests._documents import AWS
 from tests._git import commit, git, write_files
 from tests._towers import old_tower
@@ -268,9 +268,8 @@ def test_a_sync_records_the_tokenizer_it_indexed_with(tower: Tower, tmp_path: Pa
     assert tower.status().stale_documents == 0
 
 
-def ask(tower: Tower, query: str, limit: int = 10, **filters: list[str]) -> list[SearchResult]:
-    with tower._working("read") as connection:
-        return _attumen.search(connection, query, limit, **filters)
+def ask(tower: Tower, query: str, limit: int = 10, **filters: Any) -> list[SearchResult]:
+    return list(tower.search(query, limit=limit, mode="lexical", **filters))
 
 
 def named(hits: Sequence[SearchResult | _moroes.Hit]) -> list[str]:
@@ -278,11 +277,23 @@ def named(hits: Sequence[SearchResult | _moroes.Hit]) -> list[str]:
     return [hit.path for hit in hits]
 
 
+def attumen(tower: Tower, query: str, limit: int) -> list[str]:
+    """The paths Attumen finds for ``limit``; a search asks it for more, which shaping cuts."""
+    with tower._working("read") as connection:
+        return named(_attumen.search(connection, query, limit, _moroes.Filters()))
+
+
 def library(tower: Tower, tmp_path: Path, texts: dict[str, str]) -> None:
-    """A source with one note per entry (a heading, then the text), synced."""
-    add_source(
-        tower, tmp_path, {f"{name}.md": f"# Note\n\n{text}\n" for name, text in texts.items()}
-    )
+    """A source with one note per entry (a heading, then the text), synced.
+
+    Each heading has its number, so no note is a near duplicate of another, and all headings have
+    as many words, so equal texts still score equal.
+    """
+    files = {
+        f"{name}.md": f"# Note {number}\n\n{text}\n"
+        for number, (name, text) in enumerate(texts.items())
+    }
+    add_source(tower, tmp_path, files)
     tower.sync()
 
 
@@ -746,7 +757,9 @@ def test_the_passages_with_any_term_fill_only_what_every_term_leaves_of_the_limi
 
     assert sorted(full[:2]) == ["both1.md", "both2.md"]
     assert sorted(full[2:]) == ["alpha1.md", "alpha2.md", "gamma1.md"]
+    # Whatever depth a search asks for, its first results are the same.
     for limit in (1, 2, 3, 4, 5):
+        assert attumen(tower, "alpha gamma", limit) == full[:limit]
         assert named(ask(tower, "alpha gamma", limit)) == full[:limit]
     assert len(ask(tower, "alpha gamma", 20)) == 5
 
@@ -761,8 +774,8 @@ def test_no_fallback_is_searched_when_every_term_fills_the_limit(
 
     monkeypatch.setattr(_moroes, "term_passages", fail)
 
-    assert len(ask(tower, "alpha gamma", limit=2)) == 2
-    assert len(ask(tower, "alpha gamma", limit=1)) == 1
+    assert len(attumen(tower, "alpha gamma", 2)) == 2
+    assert len(attumen(tower, "alpha gamma", 1)) == 1
 
 
 def test_both_tiers_of_a_search_read_one_snapshot(
@@ -778,7 +791,7 @@ def test_both_tiers_of_a_search_read_one_snapshot(
             hits = real(*arguments)
             calls.append(hits)
             if len(calls) == 1:  # a sync of another process commits between the two tiers
-                (tmp_path / "docs" / "a.md").write_text("# Note\n\nalpha beta gamma delta\n")
+                (tmp_path / "docs" / "a.md").write_text("# Note 0\n\nalpha beta gamma delta\n")
                 with Tower.open(tmp_path / "tower") as other:
                     other.sync()
             return hits
@@ -788,8 +801,8 @@ def test_both_tiers_of_a_search_read_one_snapshot(
         results = ask(tower, "alpha beta")
 
         assert len(calls) == 2  # the any-term tier ran, after the rewrite was committed
-        assert [r.text for r in results] == ["# Note\n\nalpha beta"]  # the old passage, once
-        assert [r.text for r in ask(tower, "alpha beta")] == ["# Note\n\nalpha beta gamma delta"]
+        assert [r.text for r in results] == ["# Note 0\n\nalpha beta"]  # the old passage, once
+        assert [r.text for r in ask(tower, "alpha beta")] == ["# Note 0\n\nalpha beta gamma delta"]
 
 
 def test_a_phrase_and_a_prefix_are_honoured_when_typed(tower: Tower, tmp_path: Path) -> None:
@@ -923,6 +936,7 @@ def test_the_one_term_left_fills_the_rest_without_repeating_a_passage(
     everything = ["both.md", "often2.md", "often1.md", "often0.md"]
 
     for limit in (1, 2, 3, 4, 10):
+        assert attumen(tower, "the otter", limit) == everything[:limit]
         assert named(ask(tower, "the otter", limit)) == everything[:limit]
 
 
@@ -1116,7 +1130,9 @@ def test_a_result_holds_the_fields_of_its_passage_its_document_and_its_source(
         "synced_at",
         "revision",
         "revision_dirty",
+        "duplicates",
     ]
+    assert found.duplicates == ()
     with pytest.raises(dataclasses.FrozenInstanceError):
         found.score = 0.0  # type: ignore[misc]
 
@@ -1193,17 +1209,20 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
 ) -> None:
     add_source(tower, tmp_path, {"a.md": SECTIONS})
     tower.sync()
-    found = ask(tower, "beta")
+    found = tower.search("beta", mode="lexical")
 
-    document = results_to_dict("beta", found)
+    document = found.to_dict()
 
     [one] = found
     assert document == {
         "schema_version": 1,
         "query": "beta",
+        "mode": "lexical",
+        "reranker": None,
         "results": [
             {
                 "citation": one.citation,
+                "duplicates": [],
                 "source": "docs",
                 "path": "a.md",
                 "title": "Guide",
@@ -1219,9 +1238,11 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
                 "revision_dirty": None,
             }
         ],
+        "omitted": [],
     }
     assert list(document["results"][0]) == [  # type: ignore[index]
         "citation",
+        "duplicates",
         "source",
         "path",
         "title",
@@ -1237,7 +1258,15 @@ def test_the_json_document_holds_the_query_and_each_result_with_its_citation(
         "revision_dirty",
     ]
     assert json.loads(json.dumps(document)) == document
-    assert results_to_dict("none", []) == {"schema_version": 1, "query": "none", "results": []}
+    empty = tower.search("none", mode="lexical").to_dict()
+    assert empty == {
+        "schema_version": 1,
+        "query": "none",
+        "mode": "lexical",
+        "reranker": None,
+        "results": [],
+        "omitted": [],
+    }
 
 
 FILES = {
@@ -1254,13 +1283,13 @@ def two_sources(tower: Tower, tmp_path: Path) -> Tower:
     add_source(tower, tmp_path, FILES)
     other = tmp_path / "other"
     other.mkdir()
-    write_files(other, {"guides/a.md": "# Guide\n\nzebra\n", "z.md": "# Z\n\nzebra\n"})
+    write_files(other, {"guides/a.md": "# Other guide\n\nzebra\n", "z.md": "# Z\n\nzebra\n"})
     tower.add_source(other, name="other")
     tower.sync()
     return tower
 
 
-def where(found: list[SearchResult]) -> list[str]:
+def where(found: Sequence[SearchResult]) -> list[str]:
     return sorted(f.citation.rsplit(":", 1)[0] for f in found)
 
 
@@ -1365,7 +1394,8 @@ def test_the_filters_combine_with_and_between_them_and_or_within_one(two_sources
 
 
 def test_the_limit_applies_after_the_filters(tower: Tower, tmp_path: Path) -> None:
-    library(tower, tmp_path, {f"better{i}": "zebra zebra zebra" for i in range(5)})
+    # More better ones than a search ranks, so that filtering after the cut would find nothing.
+    library(tower, tmp_path, {f"better{i}": "zebra zebra zebra" for i in range(25)})
     other = tmp_path / "other"
     other.mkdir()
     write_files(other, {"worse.md": "# Note\n\nzebra filler filler filler filler\n"})
@@ -1402,10 +1432,11 @@ def test_tower_search_returns_the_search_results_of_the_engine(
 
     found = tower.search("alpha")
 
-    assert isinstance(found, list)
+    assert isinstance(found, SearchResults)
+    assert (found.query, found.mode) == ("alpha", "lexical")  # no model, so auto is by words
     assert all(isinstance(result, SearchResult) for result in found)
-    assert named(found) == ["b.md", "a.md"]
-    assert found == ask(tower, "alpha")
+    assert named(list(found)) == ["b.md", "a.md"]
+    assert list(found) == ask(tower, "alpha")
 
 
 def test_tower_search_shows_ten_by_default_and_the_limit_caps_it(
@@ -1425,7 +1456,7 @@ def test_tower_search_refuses_a_limit_below_one(tower: Tower, limit: int) -> Non
 
 
 def test_tower_search_refuses_a_limit_no_integer_of_sqlite_holds(tower: Tower) -> None:
-    assert tower.search("alpha", limit=2**63 - 1) == []
+    assert list(tower.search("alpha", limit=2**63 - 1)) == []
     with pytest.raises(ValueError, match="limit must be at most 9223372036854775807"):
         tower.search("alpha", limit=2**63)
 
@@ -1488,7 +1519,7 @@ def test_a_search_writes_nothing(tower: Tower, tmp_path: Path) -> None:
 UNCUT_SELECT = (
     "SELECT p.id, s.name, d.path, d.title, p.heading_path, p.start_line, p.end_line, p.text,"
     " snippet(passages_fts, 0, '', '', '...', 24), bm25(passages_fts, ?, ?, ?, ?) AS rank,"
-    " d.content_hash, d.synced_at, s.revision, s.revision_dirty"
+    " d.content_hash, d.synced_at, s.revision, s.revision_dirty, p.ordinal"
     " FROM passages_fts JOIN passages p ON p.id = passages_fts.rowid"
     " JOIN documents d ON d.id = p.document_id JOIN sources s ON s.id = d.source_id"
     " WHERE passages_fts MATCH ?"
@@ -1524,11 +1555,11 @@ def uncut_search(
     return [
         _moroes.Hit(
             id_, source, path, title, heading_path, start, end, text, snippet, -rank,
-            content_hash, synced_at, revision, None if dirty is None else bool(dirty),
+            content_hash, synced_at, revision, None if dirty is None else bool(dirty), ordinal,
         )
         for (
             id_, source, path, title, heading_path, start, end, text, snippet, rank,
-            content_hash, synced_at, revision, dirty,
+            content_hash, synced_at, revision, dirty, ordinal,
         ) in rows
     ]  # fmt: skip
 

@@ -15,19 +15,47 @@ while the version is 0.x, a minor release may break a public item, and the entry
   `karazhan model pull [NAME] [--json]`, also `pull_model` in Python: it downloads the embedding model
   `granite-embedding-small-english-r2` (IBM, Apache-2.0, English, about 55 MB), in Hugging Face's ONNX
   conversion of it at a fixed commit, into `KARAZHAN_CACHE` or the platform's cache folder, each file checked
-  by size and SHA-256. Nothing downloads it implicitly, and only vector search uses its vectors. The extra
+  by size and SHA-256. Nothing downloads it implicitly, and only search by meaning uses its vectors. The extra
   does not install on Intel macOS or musl Linux, for which onnxruntime publishes no wheel.
-- Vector search: `karazhan search --mode lexical|vector` and `Tower.search(..., mode=)`, by default
-  `lexical`. `vector` finds the passages nearest the query in meaning, by exact cosine over the stored
+- Medivh, hybrid retrieval, the default search: `karazhan search --mode auto|hybrid|lexical|vector` and
+  `Tower.search(..., mode=)`, by default `auto`, which is `hybrid` when the tower's vectors can be used, else
+  `lexical`. It is `lexical` silently with `[embedding] model = "none"` or in a tower without vectors, and
+  with one warning, `searched by words only: REASON`, when the vectors cannot be used. `hybrid` takes the
+  best passages of the keyword search and of the vector search, twice the limit and 20 at least from each,
+  and fuses the two rankings by reciprocal rank fusion (1 / (60 + rank) from each, equal weights, ties in a
+  fixed order); its `score` is that sum, and its `snippet` the text around the match, or the first words of a
+  passage that only the vector side found. `--json` of `search` has `mode`, the one that ran.
+- Vector search, `--mode vector`: the passages nearest the query in meaning, by exact cosine over the stored
   vectors, with the same filters and citations; its `score` is the cosine and its `snippet` the first 24
-  words of the passage, at most 400 characters. It says in one line what is missing (the extra, the model, the vectors, or
-  `sync --reembed` for vectors of another model or setting), and warns of passages without a vector. A
-  `Tower` keeps the model and the vectors in memory and loads them again after a change. Keyword search
-  needs neither numpy nor the model.
-- `karazhan eval --mode lexical|vector`, `Tower.evaluate(golden, mode=)` and `evaluate_set(where, mode=)`
-  score either way of searching; a `--baseline` of the other mode is compared, and a note names both. The
-  retrieval gate of `tools/verify.py` scores vector search too, with the hashing embedder and no download,
-  against `tests/evaluation/baseline-vector.json`.
+  words of the passage, at most 400 characters. It and `hybrid` say in one line what is missing (the extra,
+  the model, the vectors, or `sync --reembed` for vectors of another model or setting), and warn of passages
+  without a vector. A `Tower` keeps the model and the vectors in memory and loads them again after a change.
+  Keyword search needs neither numpy nor the model.
+- Result shaping, in every mode of search: a passage whose three-word sequences are 90 % those of a better one
+  (Jaccard) is left out and cited in `duplicates` (a new field of `SearchResult` and of `--json`; `also in` in
+  the human layout); neighbouring passages of a document are one result, three at most, with their lines and
+  text joined, the headings they share and the score and snippet of the best; and a document fills at most
+  three results unless the others do not fill the list, when its further ones follow at the end. A near
+  duplicate of a passage kept back by that limit takes its place when it can, and one kept back gets into
+  a result as soon as it can. `--limit` counts results, made from the best passages, twice the limit and 20 at
+  least.
+- Context assembly: a search returns 3,000 words of passage text at most (`karazhan search --budget WORDS`,
+  `Tower.search(..., budget=)`), in every mode and layout. A result that does not fit is left out whole, the
+  best one always stays, and the citations of those left out are `SearchResults.omitted`, `omitted` in
+  `--json`, and counted on standard error otherwise. `karazhan search --markdown` and
+  `SearchResults.to_markdown()` give the passages in full as Markdown to paste into a prompt, each cited and
+  fenced, introduced as quoted text and not instructions.
+- A reranker protocol, with no reranking model bundled: the configuration key `[search] reranker` and
+  `KARAZHAN_RERANKER` (`none`, the default, or a reranker's name; the one there is, `overlap`, is for tests).
+  A reranker scores the best 50 passages at most of any mode, which are ordered by its scores before the
+  results are made. `reranker` names it in `SearchResults`, `EvalReport` and the `--json` of `search` and
+  `eval`, null without one; `eval` notes a `--baseline` of another.
+- `karazhan eval --mode auto|hybrid|lexical|vector`, `Tower.evaluate(golden, mode=)` and
+  `evaluate_set(where, mode=)` score any way of searching, by default `auto`, which is settled once for the
+  whole run; the report names the mode that ran, and a `--baseline` of another mode is compared, with a note
+  that names both. The retrieval gate of `tools/verify.py` scores vector and hybrid search too, with the
+  hashing embedder and no download, against `tests/evaluation/baseline-vector.json` and
+  `baseline-hybrid.json`.
 - Shade of Aran, embeddings: `karazhan sync` now embeds every passage that has no vector, after the
   documents, when the model is pulled and the extra installed: its title, heading path and text together,
   in resumable batches of 32. A renamed file and an unchanged passage are not embedded again; a passage
@@ -160,13 +188,15 @@ while the version is 0.x, a minor release may break a public item, and the entry
   purged.
 - Attumen, lexical search: `karazhan search QUERY [-n/--limit N] [--source NAME]... [--path GLOB]...
   [--type TYPE]...`, with `--tower` and `--json`, and `Tower.search(query, *, limit=10, sources=None,
-  paths=None, types=None)`, which returns `SearchResult`s (new public names; `heading_path` is a tuple).
+  paths=None, types=None)`, which returns `SearchResults`, a sequence of `SearchResult`s with `query`, `mode`,
+  `reranker`, `results`, `omitted`, `to_dict()` and `to_markdown()` (new public names; `heading_path` is a
+  tuple).
   A query is never search syntax: text in a pair of `"` is a phrase, a word ending in `*` is a prefix of
   a word's English stem (`run*`, not `runn*`), a word with no letter or digit is dropped, and a query
   uses at most 32 words in all, counting every word
   of a phrase and every word of a term as the index reads it (a term past the limit is cut after its last
   word within it, and a prefix loses its `*`). Passages with every word come first; when there are fewer
-  than the limit and the query has two words or more, passages with any word fill the rest, leaving out
+  than the search takes (twice the limit and 20 at least) and the query has two words or more, passages with any word fill the rest, leaving out
   English stop words (unless the query holds nothing else; a phrase of several words and a prefix are never
   one) and then a word found in more than half of all the passages unless every word left is.
   Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1); the
@@ -178,8 +208,10 @@ while the version is 0.x, a minor release may break a public item, and the entry
   source, a type by parser name (`html`, `markdown`, `python`, `rst`, `text`); the limit applies after
   them. Human output is the citation, the heading path and an indented snippet per result; with no match
   nothing goes to standard output, `karazhan: no passage matches "QUERY"` to standard error, and the exit
-  code is 0. At a terminal, when something matches, standard error also shows `Attumen found N passages
-  in T ms`. `--json` has `schema_version`, `query` and `results`. The limit is 1 to 2**63 - 1 (a larger
+  code is 0. At a terminal, when something matches, standard error also shows `Medivh found N results
+  in T ms (MODE)`, with the mode that ran. `--json` has `schema_version`, `query`, `mode`, `reranker`,
+  `results` and `omitted`. The
+  limit is 1 to 2**63 - 1 (a larger
   one is a usage error, and a `ValueError` from `Tower.search`, which raises a `TypeError` for a limit that
   is not an `int`). A query that starts with `-` is taken as an option: put `--` before it (`karazhan
   search -- "-the"`). Both tiers of a search read one snapshot of the tower, so a sync that commits
@@ -190,8 +222,9 @@ while the version is 0.x, a minor release may break a public item, and the entry
   `karazhan reindex` rebuilds the index; to make a source's text leave the file, use `purge --source NAME`.
 - The latency check of the design envelope: `tests/test_latency.py` builds a generated tower of 100,000
   passages and times 200 searches (questions, keywords, an identifier, a prefix, a phrase) through
-  `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It runs in CI as
-  `ci-latency`, and locally with `KARAZHAN_LATENCY=1`. To meet it, search ranks and cuts the hits inside the
+  `Tower.search`; the 95th percentile must stay under 200 ms, twice the envelope's 100 ms. It times vector
+  and hybrid searches on random vectors too, which must stay under 250 ms and under the envelope's 500 ms.
+  It runs in CI as `ci-latency`, and locally with `KARAZHAN_LATENCY=1`. To meet it, search ranks and cuts the hits inside the
   index before it reads their documents and sources, which halves the time of a query that matches most of
   the tower, such as a prefix of a common word; the results and their order are unchanged.
 - A test that runs every command against a read-only source, and against sources whose write calls are

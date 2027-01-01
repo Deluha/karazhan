@@ -139,8 +139,8 @@ Phase 6 on, not first at release.
 | 6 — Attumen: lexical search | Merged | [#8](https://github.com/Deluha/karazhan/pull/8) |
 | 6.1 — Corrections after the review | Merged | [#9](https://github.com/Deluha/karazhan/pull/9) |
 | 7 — Chess Event: evaluation | Merged | [#12](https://github.com/Deluha/karazhan/pull/12) |
-| 8 — Shade of Aran: embeddings and vector search | In review | [#13](https://github.com/Deluha/karazhan/pull/13) |
-| 9 — Medivh: the query engine | Not started | |
+| 8 — Shade of Aran: embeddings and vector search | Merged | [#13](https://github.com/Deluha/karazhan/pull/13) |
+| 9 — Medivh: the query engine | In review | [#14](https://github.com/Deluha/karazhan/pull/14) |
 | 10 — Netherspite: the MCP server | Not started | |
 | 11 — Release v0.1.0 | Not started | |
 
@@ -845,6 +845,58 @@ per-document cap; the minimum hybrid scores to ship; and the shape of the comman
 command that shapes and budgets by default, with no separate `ask`, since nothing is answered until
 Nightbane exists and two near-identical tools make an agent choose badly). A fusion constant or weight
 changes only with held-out evidence.
+
+Decided under the delegation (2026-12-31), from a sweep over the shipped passages and vectors of the three sets:
+
+- Fusion: reciprocal rank fusion with the constant 60 and equal weights, as confirmed. A constant of 5 gained a
+  little nDCG at 10 on the bundled set (+0.009 [+0.004, +0.016]) and SciFact (+0.009 [+0.003, +0.016]), both significant, nothing
+  on NFCorpus and no recall at 10 on any set. By the rule for defaults it could replace 60; the confirmed standard constant
+  stays, as the gain is small, and the owner may revisit it. For the weights, 1.5 or 2 for either side were no better
+  on the bundled set and worse on NFCorpus.
+- Candidate depth: 20 passages a side, or twice the limit when that is more. Against 50, 20 is better on the bundled set
+  (nDCG at 10 0.679 → 0.699 [+0.011, +0.029]) and no different on the held-out sets: deep lexical candidates share only some
+  words with the question and push down what vector search alone finds.
+- Modes: `auto`, `hybrid`, `lexical` and `vector`, for `search` and `eval`, `auto` by default. `auto` is hybrid when the
+  tower's vectors can be used, else lexical: silently when the tower has no vectors or the model is `none`, with one
+  warning that names the remedy when it has vectors that cannot be used. The other modes run as named or fail.
+- Result shaping, in every mode: a passage whose three-word sequences are 90 % those of a better one (Jaccard) is
+  collapsed into it and cited in `duplicates`; neighbouring passages of a document are merged, three at most, under the
+  headings they share; a document fills at most three results, unless the others do not fill the list. A copy
+  elsewhere of a passage that the cap keeps out takes its place.
+- What merging changes, nDCG at 10 and recall at 10 of hybrid search without → with it: in the sweep, bundled 0.688 → 0.740 and
+  0.786 → 0.818, SciFact 0.739 → 0.743 and 0.882 → 0.887, NFCorpus 0.357 → 0.371 and 0.175 → 0.180. Part of the gain in nDCG
+  is that a merged passage finds several answers at one rank; the gain in recall is not. A cap of two results a document costs
+  recall on the bundled set [−0.032, −0.006], five is no different from three.
+- Budget: 3,000 words of passage text (`--budget`, `budget=`), about 4,000 to 5,000 tokens. Ten results rarely reach it (4 of
+  about 3,000 in the bundled set were left out). A passage that does not fit is left out whole and its citation reported, never cut;
+  the best one always stays.
+- `Tower.search` returns `SearchResults`: a sequence of `SearchResult` with the mode that ran, `to_dict()` (`--json`) and
+  `to_markdown()` (`--markdown`), whose passages are fenced and introduced as quoted text, not instructions.
+- Reranker: the `Reranker` protocol and the `RERANKERS` registry, chosen by `[search] reranker` (`none` by default;
+  `KARAZHAN_RERANKER`, no flag). The one entry is `overlap`, a stand-in for the tests, as `hashing` is for embedders.
+- To ship as the default, hybrid search must beat lexical search significantly in nDCG at 10 and recall at 10 on all
+  three sets, be significantly worse than vector search on none, and not lose the exact identifiers.
+- As shipped, by `karazhan eval` with the default model (nDCG at 10 and recall at 10, with the interval), all conditions are met.
+  Every mode is shaped, so each comparison is of like with like; the last rows are what a user of the default search gains
+  over Phase 8's.
+
+  | Set | Hybrid against | nDCG at 10 | Recall at 10 |
+  |---|---|---|---|
+  | Bundled | lexical | 0.673 → 0.741 [+0.043, +0.094] | 0.711 → 0.819 [+0.073, +0.145] |
+  | Bundled | vector | 0.703 → 0.741 [+0.007, +0.068] | 0.788 → 0.819 [−0.003, +0.066] |
+  | SciFact | lexical | 0.689 → 0.743 [+0.031, +0.076] | 0.822 → 0.887 [+0.035, +0.097] |
+  | SciFact | vector | 0.747 → 0.743 [−0.026, +0.018] | 0.874 → 0.887 [−0.012, +0.040] |
+  | NFCorpus | lexical | 0.323 → 0.371 [+0.034, +0.062] | 0.152 → 0.180 [+0.016, +0.040] |
+  | NFCorpus | vector | 0.360 → 0.371 [+0.000, +0.023] | 0.175 → 0.180 [−0.001, +0.011] |
+  | Bundled | Phase 8's default | 0.635 → 0.741 [+0.079, +0.134] | 0.702 → 0.819 [+0.082, +0.156] |
+  | SciFact | Phase 8's default | 0.687 → 0.743 [+0.033, +0.079] | 0.818 → 0.887 [+0.038, +0.101] |
+  | NFCorpus | Phase 8's default | 0.313 → 0.371 [+0.044, +0.073] | 0.148 → 0.180 [+0.021, +0.044] |
+
+  By stratum of the bundled set, against lexical search: exact identifiers 0.953 → 0.949 (no significant change), paraphrases
+  0.000 → 0.185. Against vector search it is better on every stratum but the paraphrases, 0.324 → 0.185 [−0.183, −0.098]:
+  a question that shares no word with its answer does best with `--mode vector`. No weight tried mended that
+  without a loss elsewhere.
+- The committed baseline is one per mode, hybrid included; lexical and vector keep theirs, since hybrid is made of them.
 
 ### Phase 10 — Netherspite: the MCP server
 

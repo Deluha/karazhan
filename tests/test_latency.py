@@ -1,13 +1,15 @@
-"""The latency check of the design envelope: search over 100,000 passages in a warm process, lexical
-and vector.
+"""The latency check of the design envelope: search over 100,000 passages in a warm process, by
+words, by meaning and by both.
 
 It builds a tower of generated text, so it runs only on request (``KARAZHAN_LATENCY=1``) and in the
-``ci-latency`` job. The envelope says the 95th percentile stays under 100 ms; the check allows twice
-that, so that a busy shared runner does not fail a change that kept the promise.
+``ci-latency`` job. The envelope says the 95th percentile of a lexical search stays under 100 ms;
+the check allows twice that, so that a busy shared runner does not fail a change that kept the
+promise.
 
-The vector search runs on random unit vectors of the default model's 384 dimensions, and the query's
-vector is random too: what is timed is the tower's share, the load of the vectors and the ranking,
-not a model. The envelope gives a hybrid search 500 ms, so the vector side is allowed half of it.
+The vector and hybrid searches run on random unit vectors of the default model's 384 dimensions, and
+the query's vector is random too: what is timed is the tower's share, the load of the vectors, the
+two rankings and their fusion, not a model. The envelope gives a hybrid search 500 ms, which is what
+the check holds it to; the vector side alone is allowed half of it.
 """
 
 import itertools
@@ -48,7 +50,8 @@ LIMIT = 10
 ENVELOPE_MS = 100.0
 MARGIN = 2.0  # the confirmed loose margin: CI runners are shared and slower than a laptop
 DIMENSIONS = 384  # of the default model's vectors
-VECTOR_SHARE_MS = 250.0  # of the 500 ms of a hybrid search
+HYBRID_ENVELOPE_MS = 500.0
+VECTOR_SHARE_MS = HYBRID_ENVELOPE_MS / 2
 VECTOR_BATCH = 10_000
 
 # The most frequent words of English prose and of questions, in rank order: they are in nearly every
@@ -210,11 +213,11 @@ def tower(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tower]:
 def test_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) -> None:
     queries = _queries(random.Random(SEED))  # noqa: S311 - a seeded generator of test data
     for _, query in queries[:WARM_UP]:
-        tower.search(query, limit=LIMIT)
+        tower.search(query, limit=LIMIT, mode="lexical")
     timings: dict[str, list[float]] = {}
     for kind, query in queries[WARM_UP:]:
         started = time.perf_counter()
-        results = tower.search(query, limit=LIMIT)
+        results = tower.search(query, limit=LIMIT, mode="lexical")
         timings.setdefault(kind, []).append((time.perf_counter() - started) * 1000)
         assert len(results) <= LIMIT
 
@@ -230,7 +233,7 @@ def test_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) ->
         for _ in range(runs):
             started = time.perf_counter()
             sources, paths = filters.get("sources"), filters.get("paths")
-            tower.search(query, limit=LIMIT, sources=sources, paths=paths)
+            tower.search(query, limit=LIMIT, sources=sources, paths=paths, mode="lexical")
             values.append((time.perf_counter() - started) * 1000)
         _report(
             f"{label:12} n={len(values):3} p50={statistics.median(values):6.1f} ms"
@@ -281,30 +284,40 @@ def _embed_at_random(layout: Layout, fingerprint: dict[str, object]) -> None:
             after = pending[-1].id
 
 
-def test_vector_search_over_100000_passages_keeps_its_share_of_the_envelope(
-    tower: Tower, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tower.path.parent.parent
+@pytest.fixture(scope="module")
+def embedded(tower: Tower) -> None:
+    """Give the tower's passages their random vectors, once for the tests that search them."""
+    _embed_at_random(Layout(tower.path.parent.parent), _aran._fingerprint(RandomQueries()))
+
+
+@pytest.fixture
+def vectored(tower: Tower, embedded: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Tower]:
+    """The embedded tower, opened so that a query's vector is a random one."""
     embedder = RandomQueries()
     monkeypatch.setitem(EMBEDDERS, HashingEmbedder.name, lambda: embedder)
     monkeypatch.setenv(EMBEDDING_MODEL_ENV, HashingEmbedder.name)
-    _embed_at_random(Layout(root), _aran._fingerprint(embedder))
-    with Tower.open(root) as vectored:
+    with Tower.open(tower.path.parent.parent) as opened:
+        yield opened
+
+
+def test_vector_search_over_100000_passages_keeps_its_share_of_the_envelope(
+    vectored: Tower,
+) -> None:
+    started = time.perf_counter()
+    assert len(vectored.search("cold", limit=LIMIT, mode="vector")) == LIMIT
+    cold = (time.perf_counter() - started) * 1000
+    for _ in range(WARM_UP):
+        vectored.search("warm", limit=LIMIT, mode="vector")
+    values = []
+    for _ in range(TIMED):
         started = time.perf_counter()
-        assert len(vectored.search("cold", limit=LIMIT, mode="vector")) == LIMIT
-        cold = (time.perf_counter() - started) * 1000
-        for _ in range(WARM_UP):
-            vectored.search("warm", limit=LIMIT, mode="vector")
-        values = []
-        for _ in range(TIMED):
-            started = time.perf_counter()
-            vectored.search("timed", limit=LIMIT, mode="vector")
-            values.append((time.perf_counter() - started) * 1000)
-        filtered = []
-        for _ in range(TIMED // 4):
-            started = time.perf_counter()
-            vectored.search("timed", limit=LIMIT, mode="vector", paths=["area7/*"])
-            filtered.append((time.perf_counter() - started) * 1000)
+        vectored.search("timed", limit=LIMIT, mode="vector")
+        values.append((time.perf_counter() - started) * 1000)
+    filtered = []
+    for _ in range(TIMED // 4):
+        started = time.perf_counter()
+        vectored.search("timed", limit=LIMIT, mode="vector", paths=["area7/*"])
+        filtered.append((time.perf_counter() - started) * 1000)
 
     p95 = _percentile(values, 0.95)
     _report(f"vector cold  {cold:6.1f} ms (loads the vectors; not asserted)")
@@ -314,7 +327,27 @@ def test_vector_search_over_100000_passages_keeps_its_share_of_the_envelope(
     )
     _report(
         f"vector       n={len(values):3} p50={statistics.median(values):6.1f} ms"
-        f" p95={p95:6.1f} ms max={max(values):6.1f} ms (envelope of hybrid 500 ms,"
-        f" check {VECTOR_SHARE_MS:.0f} ms)"
+        f" p95={p95:6.1f} ms max={max(values):6.1f} ms (envelope of hybrid"
+        f" {HYBRID_ENVELOPE_MS:.0f} ms, check {VECTOR_SHARE_MS:.0f} ms)"
     )
     assert p95 < VECTOR_SHARE_MS
+
+
+def test_hybrid_search_over_100000_passages_keeps_the_envelope(vectored: Tower) -> None:
+    queries = _queries(random.Random(SEED))  # noqa: S311 - a seeded generator of test data
+    for _, query in queries[:WARM_UP]:
+        vectored.search(query, limit=LIMIT, mode="hybrid")
+    values = []
+    for _, query in queries[WARM_UP:]:
+        started = time.perf_counter()
+        results = vectored.search(query, limit=LIMIT, mode="hybrid")
+        values.append((time.perf_counter() - started) * 1000)
+        assert len(results) == LIMIT
+
+    p95 = _percentile(values, 0.95)
+    _report(
+        f"hybrid       n={len(values):3} p50={statistics.median(values):6.1f} ms"
+        f" p95={p95:6.1f} ms max={max(values):6.1f} ms (envelope and check"
+        f" {HYBRID_ENVELOPE_MS:.0f} ms)"
+    )
+    assert p95 < HYBRID_ENVELOPE_MS

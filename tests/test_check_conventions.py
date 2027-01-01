@@ -198,6 +198,7 @@ def test_the_slash_rule_is_for_tests_only() -> None:
     [
         'if kind == "git":\n    pass\n',
         'if embedder == "hashing":\n    pass\n',
+        'ok = self._config.reranker == "overlap"\n',
         'if "git" != self.kind:\n    pass\n',
         'ok = source.kind in ("git", "directory")\n',
         'ok = parser == "markdown"\n',

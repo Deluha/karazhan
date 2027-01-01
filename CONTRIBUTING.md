@@ -36,10 +36,10 @@ It runs every gate with the development environment and prints one pass/fail tab
 | tests | `pytest` with branch coverage of at least 90 % |
 
 The `retrieval` gate fails when, for a mode of search, the overall nDCG at 10 or recall at 10 on
-`tests/evaluation/` is significantly worse than its committed `baseline-lexical.json` or `baseline-vector.json`
-(a bootstrap interval, not a raw difference), or when that baseline was made from another set or mode. It
-scores vector search with the hashing embedder, which needs no download: that guards the plumbing, the
-chunker and what is embedded, not the real model.
+`tests/evaluation/` is significantly worse than its committed `baseline-lexical.json`, `baseline-vector.json`
+or `baseline-hybrid.json` (a bootstrap interval, not a raw difference), or when that baseline was made from
+another set or mode. It scores vector and hybrid search with the hashing embedder, which needs no download:
+that guards the plumbing, the chunker, what is embedded and the fusion, not the real model.
 
 Update the baseline only after a change to the set, a significant gain, or a drop the maintainer has signed
 off: run `python tools/check_retrieval.py --update` and commit the new file. After a drop that is not
@@ -57,7 +57,8 @@ pull request it also checks that the docs moved with the code (`[skip-docs]` on 
 body exempts that commit). A pull request merges only when the `CI gate` check passes.
 
 The latency check of the design envelope (search over a generated tower of 100,000 passages, 95th percentile:
-lexical under 100 ms, failing at 200 ms; vector, on random vectors and without a model, failing at 250 ms) is
+lexical under 100 ms, failing at 200 ms; vector and hybrid, on random vectors and without a model, failing at
+250 ms and 500 ms) is
 not one of the gates of `tools/verify.py`: it builds the tower, which takes about a minute, so `tests/test_latency.py` is skipped unless asked for, and CI runs
 it as `ci-latency`. Run it with the figures shown:
 

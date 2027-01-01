@@ -25,8 +25,8 @@ from tests._documents import (
     MINIFIED_HTML_ELEMENTS,
     PYTHON_ELEMENTS,
     RST_ELEMENTS,
-    SENTENCE,
     TEXT_ELEMENTS,
+    big,
     document_of,
 )
 
@@ -630,13 +630,6 @@ def check_verbatim(text: str, passages: tuple[Passage, ...], document: ParsedDoc
             if passage.start_line <= block.start_line and block.end_line <= passage.end_line
         ]
         check_headings(inside)
-
-
-LONG_PARAGRAPH = st.lists(SENTENCE, min_size=30, max_size=80).map("\n".join)
-
-
-def big(elements: st.SearchStrategy[str]) -> st.SearchStrategy[str]:
-    return document_of(st.one_of(elements, LONG_PARAGRAPH), 30)
 
 
 @pytest.mark.parametrize(
