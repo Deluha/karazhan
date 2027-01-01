@@ -141,8 +141,8 @@ Phase 6 on, not first at release.
 | 7 — Chess Event: evaluation | Merged | [#12](https://github.com/Deluha/karazhan/pull/12) |
 | 8 — Shade of Aran: embeddings and vector search | Merged | [#13](https://github.com/Deluha/karazhan/pull/13) |
 | 9 — Medivh: the query engine | Merged | [#14](https://github.com/Deluha/karazhan/pull/14) |
-| 10 — Netherspite: the MCP server | In review | [#15](https://github.com/Deluha/karazhan/pull/15) |
-| 11 — Release v0.1.0 | Not started | |
+| 10 — Netherspite: the MCP server | Merged | [#15](https://github.com/Deluha/karazhan/pull/15) |
+| 11 — Release v0.1.0 | In progress | |
 
 ### Owner decisions from the review (owner, 2026-11-25)
 
@@ -955,6 +955,22 @@ Decided under the delegation (2027-01-01), from the SDK's source and from experi
 
 Sign-off: the measured figures against the envelope, the tag. The release itself goes through the pipeline
 rehearsed in Phase 1 and used for the alpha.
+
+Decided under the delegation (2027-01-01):
+
+- Both tags come from this phase's pull request, so that the owner has nothing to merge between them. It leaves two commits
+  on `main` that differ in the version only, each of them green in `CI gate` as the head of the pull request: one of version
+  `0.1.0a1`, and after it one of version `0.1.0`. The release pipeline takes a tag that equals the version and is on `main`.
+- Nothing claims a release before its tag: the release notes give a version no date of their own and say that a version is
+  released once its tag exists, and the README says where to see that and how to install from a checkout until then.
+- The v0.1 section leaves this file here, as row 3 says, not at the tag, which would need one more pull request. The
+  decisions that still bind go to a section of their own, by system; the phases' full text stays in the history.
+- The quick start becomes one short sequence that runs from top to bottom, which the end-to-end test runs as it stands; the
+  other commands move to a list beside it, whose commands and flags a test holds against the real ones.
+- The one figure of the envelope never measured on the reference hardware, a one-shot search at 100,000 passages, is measured:
+  lexical in `ci-latency`, hybrid with the real model in `retrieval.yml`.
+- The build installs the wheel alone and with each extra, and runs each install.
+- Maturity: the classifier and the README say alpha, since a 0.x release may break a public item.
 
 ### Not in v0.1
 
