@@ -8,6 +8,7 @@ description (ROADMAP.md, Phase 10). Importing this module needs the ``mcp`` extr
 
 import asyncio
 import errno
+import gc
 import logging
 import signal
 import sys
@@ -715,6 +716,16 @@ def _client_gone(error: BaseException) -> bool:
     return sys.platform == "win32" and isinstance(error, OSError) and error.errno == errno.EINVAL
 
 
+def _run(server: MCPServer) -> None:
+    """Run the server until its input ends or its client is gone, which is no error."""
+    try:
+        server.run()
+    except* OSError as failed:  # in a group, as the SDK's tasks raise it
+        _, other = failed.split(_client_gone)
+        if other:
+            raise other from None
+
+
 def serve_stdio(server: MCPServer) -> None:
     """Serve one client over standard input and output until the input ends.
 
@@ -722,12 +733,20 @@ def serve_stdio(server: MCPServer) -> None:
     interrupt ends the process at once. The SDK reads the input on a thread that would else
     keep it running until the input closes, and a tower that cannot be written loses nothing.
     """
+    complain = sys.unraisablehook
+
+    def complain_of_others(unraisable: "sys.UnraisableHookArgs") -> None:
+        if unraisable.exc_value is None or not _client_gone(unraisable.exc_value):
+            complain(unraisable)
+
     before = signal.signal(signal.SIGINT, signal.SIG_DFL)
+    sys.unraisablehook = complain_of_others
     try:
-        server.run()
-    except* OSError as failed:  # in a group, as the SDK's tasks raise it
-        _, other = failed.split(_client_gone)
-        if other:
-            raise other from None
+        _run(server)
     finally:
+        # The SDK's buffer still holds the answer that could not be written, tries again when it is
+        # collected and, from Python 3.13 on, complains: have it do so here, now that ``_run`` no
+        # longer holds the error and with it the buffer.
+        gc.collect()
+        sys.unraisablehook = complain
         signal.signal(signal.SIGINT, before)
