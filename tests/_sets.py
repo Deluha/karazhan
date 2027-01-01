@@ -17,6 +17,12 @@ import pytest
 
 from karazhan._benchmarks import BENCHMARKS, Benchmark
 from tests._git import write_files
+from tools import check_retrieval
+
+BUNDLED = check_retrieval.ROOT / check_retrieval.EVALUATION
+needs_bundled_set = pytest.mark.skipif(
+    not BUNDLED.is_dir(), reason="the sdist carries no evaluation set"
+)
 
 # Three documents that share no word but the ones the questions of QUESTIONS ask for.
 CORPUS = {

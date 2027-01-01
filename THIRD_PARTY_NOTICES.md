@@ -20,6 +20,14 @@ package: it goes from its publisher to your cache.
 | `granite-embedding-small-english-r2`, the model | IBM | Apache-2.0 | <https://huggingface.co/ibm-granite/granite-embedding-small-english-r2> |
 | Its ONNX conversion, which is what is downloaded, at commit `1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8`: the tokenizer and the int8 ONNX weights (about 55 MB) | Hugging Face (`onnx-community`) | Apache-2.0 | <https://huggingface.co/onnx-community/granite-embedding-small-english-r2-ONNX> |
 
+The public benchmark sets that `karazhan eval pull` fetches are neither in the repository nor in the published
+package either: each comes in its BEIR packaging, from `public.ukp.informatik.tu-darmstadt.de`, into your cache.
+
+| What | Licence | Home page |
+|---|---|---|
+| `scifact` | claims CC BY 4.0, abstracts ODC-By 1.0 | <https://github.com/allenai/scifact> |
+| `nfcorpus` | none is named here: see its home page for the terms | <https://www.cl.uni-heidelberg.de/statnlpgroup/nfcorpus/> |
+
 ## In the repository only
 
 The documents under `tests/evaluation/corpus/` are the corpus of the bundled evaluation set. They are not in

@@ -56,11 +56,13 @@ and on the oldest supported SQLite, then scans the history for secrets and audit
 pull request it also checks that the docs moved with the code (`[skip-docs]` on its own line in a commit
 body exempts that commit). A pull request merges only when the `CI gate` check passes.
 
-The latency check of the design envelope (search over a generated tower of 100,000 passages, 95th percentile:
-lexical under 100 ms, failing at 200 ms; vector and hybrid, on random vectors and without a model, failing at
-250 ms and 500 ms) is
-not one of the gates of `tools/verify.py`: it builds the tower, which takes about a minute, so `tests/test_latency.py` is skipped unless asked for, and CI runs
-it as `ci-latency`. Run it with the figures shown:
+The latency check of the design envelope (search over a generated tower of 100,000 passages, 95th percentile
+in a warm process: lexical under 100 ms, failing at 200 ms; vector and hybrid, on random vectors and without a
+model, failing at 250 ms and 500 ms; and the median of one-shot searches, a new process each, under 2 s) is
+not one of the gates of `tools/verify.py`: it builds the tower, which takes about a minute, so
+`tests/test_latency.py` is skipped unless asked for, and CI runs it as `ci-latency`. The one-shot hybrid search
+loads the real embedding model, so it is skipped until `karazhan model pull` has fetched it; `retrieval.yml`
+runs it. Run the check with the figures shown:
 
 ```bash
 KARAZHAN_LATENCY=1 uv run pytest tests/test_latency.py -s --no-cov
@@ -86,6 +88,22 @@ change to any of them follows the skill's `workflows/changing-guidance.md`.
 
 An imperative subject of at most 72 characters ("Add the store API", not "Added" or "Adds"). The body says
 why when it is not obvious from the change.
+
+## Releasing
+
+For the maintainer:
+
+1. Set the version with `uv version X`, which writes `pyproject.toml` and `uv.lock`.
+2. In `RELEASE_NOTES.md`, turn what stands under "Unreleased" into the entry of that version, leave an empty
+   "Unreleased" above it and move the links at the foot. A pre-release (`0.2.0a1`) has no entry of its own: before
+   it, write the entry of its final version (`0.2.0`). `tests/test_release.py` holds the package version to that
+   entry.
+3. Merge, then tag that commit of `main` as `vX` and push the tag. `release.yml` refuses a tag that is not the
+   package version or not on `main`.
+4. Approve the publish in the environment `pypi`.
+
+A run of `release.yml` by hand publishes to TestPyPI instead, as a rehearsal. What a release does to the
+phases of the roadmap is in [`ROADMAP.md`](ROADMAP.md), *Running a phase*.
 
 ## Licence of contributions
 

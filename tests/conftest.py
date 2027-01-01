@@ -158,6 +158,8 @@ def _no_pulled_model(
 def pytest_configure(config: pytest.Config) -> None:
     _install_guard(_guard)
     _guard.setenv("ORT_DISABLE_TELEMETRY", "1")
+    # Here, not in a fixture: a fixture of a module syncs before those of a test run.
+    _guard.delenv("KARAZHAN_MAX_FILE_SIZE", raising=False)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

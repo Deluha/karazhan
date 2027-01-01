@@ -18,9 +18,9 @@ import tempfile
 import threading
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import CancelledError
-from contextlib import closing, contextmanager
+from contextlib import closing
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -45,13 +45,14 @@ from karazhan._parsers import PARSERS
 from karazhan._parsers.markdown import MarkdownParser
 from tests._documents import fences
 from tests._git import repository, write_files
+from tests._pipes import INITIALIZE, TIMEOUT, send, serving
 from tests._towers import old_tower
 
 MODES = ("auto", "legacy")
 NAMES = ["search", "read", "list_sources"]
 GUIDE = "# Guide\n\n## Backup\n\nRun the export to copy the tower.\n\n## Restore\n\nPut it back.\n"
 OTHER = "# Other\n\nNothing about copies, but about towers.\n"
-TIMEOUT = 60  # seconds that a server process may take before a test gives up on it
+SERVE_MODULE = ("-m", "karazhan", "serve", "--tower")
 
 Work = Callable[[Client], Awaitable[Any]]
 
@@ -901,40 +902,6 @@ def test_serve_takes_the_tower_option_and_no_json() -> None:
 
 
 SEARCH = {"name": "search", "arguments": {"query": "export"}}
-INITIALIZE = {
-    "protocolVersion": "2025-11-25",
-    "capabilities": {},
-    "clientInfo": {"name": "test", "version": "1"},
-}
-
-
-def send(stream: IO[bytes], number: int | None, method: str, params: dict[str, Any]) -> None:
-    message: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params}
-    if number is not None:
-        message["id"] = number
-    stream.write((json.dumps(message) + "\n").encode())
-    stream.flush()
-
-
-@contextmanager
-def serving(folder: Path, program: str = "") -> Iterator[subprocess.Popen[bytes]]:
-    """``karazhan serve`` as a process, killed if it takes too long; with ``program``, a Python
-    that runs it, which can change what is served.
-    """
-    run = ["-c", program] if program else ["-m", "karazhan", "serve", "--tower"]
-    with subprocess.Popen(  # noqa: S603
-        [sys.executable, *run, str(folder)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as process:
-        watchdog = threading.Timer(TIMEOUT, process.kill)
-        watchdog.start()
-        try:
-            yield process
-        finally:
-            watchdog.cancel()
-            process.kill()  # nothing to do for one that has ended
 
 
 def test_over_pipes_standard_output_carries_the_protocol_alone(
@@ -945,7 +912,7 @@ def test_over_pipes_standard_output_carries_the_protocol_alone(
         tower.sync()
     monkeypatch.delenv("KARAZHAN_EMBEDDING_MODEL")  # so that the search warns
 
-    with serving(root) as process:
+    with serving([*SERVE_MODULE, str(root)]) as process:
         assert process.stdin
         assert process.stdout
         assert process.stderr
@@ -972,7 +939,7 @@ def test_over_pipes_standard_output_carries_the_protocol_alone(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="an interrupt is not a signal to send there")
 def test_an_interrupt_ends_the_server_while_its_input_is_open(root: Path) -> None:
-    with serving(root) as process:
+    with serving([*SERVE_MODULE, str(root)]) as process:
         assert process.stdin
         assert process.stdout
         send(process.stdin, 1, "initialize", INITIALIZE)
@@ -984,7 +951,7 @@ def test_an_interrupt_ends_the_server_while_its_input_is_open(root: Path) -> Non
 
 
 def test_a_client_that_closes_both_pipes_ends_the_server_quietly(root: Path) -> None:
-    with serving(root) as process:
+    with serving([*SERVE_MODULE, str(root)]) as process:
         assert process.stdin
         assert process.stdout
         assert process.stderr
@@ -1093,7 +1060,7 @@ def test_a_cancelled_call_is_interrupted_or_dropped_and_the_next_one_answered(
 ) -> None:
     monkeypatch.chdir(Path(__file__).parents[1])  # where ``tests`` can be imported
 
-    with serving(root, SERVE_ENDLESS) as process:
+    with serving(["-c", SERVE_ENDLESS, str(root)]) as process:
         assert process.stdin
         assert process.stdout
         assert process.stderr
@@ -1125,7 +1092,7 @@ def test_the_server_ends_without_waiting_for_a_running_query(
 ) -> None:
     monkeypatch.chdir(Path(__file__).parents[1])
 
-    with serving(root, SERVE_ENDLESS) as process:
+    with serving(["-c", SERVE_ENDLESS, str(root)]) as process:
         assert process.stdin
         assert process.stdout
         send(process.stdin, 1, "initialize", INITIALIZE)

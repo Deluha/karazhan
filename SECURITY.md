@@ -12,12 +12,12 @@ and as a GitHub security advisory, crediting the reporter unless they prefer oth
 
 ## Supported versions
 
-No release is published yet. Once one is, security fixes go to the latest release only while the version is
-0.x.
+Security fixes go to the latest release only while the version is 0.x.
 
 | Version | Supported |
 |---|---|
-| unreleased `main` | yes |
+| 0.1.x | yes |
+| `main` | yes |
 
 ## Threat model
 
@@ -81,13 +81,13 @@ not a security boundary. Do not rely on it to make a document safe to share.
   checked; this is the safe side.
 
 Redaction runs on the way in and the replacement is what is stored, so the tower never holds the original
-match of a document read from this release on. The ruleset and the overlay have versions, which are in the
+match of a document read by 0.1.0 or later. The ruleset and the overlay have versions, which are in the
 tower's fingerprint: a new ruleset makes the documents built with the old one stale, and the next
-`karazhan sync` reads them again. A tower built before redaction existed is redacted the same way at its
-next sync, but its pages that an earlier build freed (before `secure_delete`) keep the old text until a
-purge that removes something rebuilds the file (`VACUUM`): a sync does not, and a purge that matches
-nothing writes nothing. A document whose file is no longer read (skipped, for being too large, say)
-keeps the text it had, and the backups taken before that sync keep the old text too: they are copies,
+`karazhan sync` reads them again. A tower that an early build of `main` made, before redaction existed, is
+redacted the same way at its next sync, but pages that such a build freed (before `secure_delete`) keep the
+old text until a purge that removes something rebuilds the file (`VACUUM`): a sync does not, and a purge
+that matches nothing writes nothing. A document whose file is no longer read (skipped, for being too large,
+say) keeps the text it had, and the backups taken before that sync keep the old text too: they are copies,
 and Karazhan does not rewrite them.
 
 ### What `karazhan purge` guarantees
@@ -104,7 +104,7 @@ needs SQLite 3.42 and is not used. A passage's vector is deleted in the same tra
 its pages are overwritten and rebuilt like the others. If that transaction is refused, nothing is purged and
 `purge` says so.
 When another process is reading the tower and prevents the rest, `purge` fails with a message rather than
-claim a scrub it did not do. Pages that a build without `secure_delete` (before this release) freed are
+claim a scrub it did not do. Pages that an early build of `main`, without `secure_delete`, freed are
 scrubbed only by a `purge` that removes something, which rebuilds the file (`VACUUM`); one that matches
 nothing writes nothing and rebuilds nothing.
 
@@ -154,15 +154,16 @@ Karazhan.
 
 ### Offline by default
 
-Indexing, searching, evaluating and the tests make no network call; nothing leaves the machine unless you
-switch on a remote source or a download explicitly. Two commands are such a switch, and the only ones that
-use the network: `karazhan eval pull` downloads a public benchmark from its fixed address, and
-`karazhan model pull` the embedding model from Hugging Face at a fixed commit: IBM's model in the ONNX
-conversion that Hugging Face publishes (also `pull_benchmark` and `pull_model` in Python). Each file is kept only if its size and SHA-256 are the pinned ones, and nothing
-about you or your files is sent. The model is data that onnxruntime, a native library, reads; the checksums
-say that it is the file that was pinned, not that the file is harmless. onnxruntime has telemetry that
-starts as it is imported, unless `ORT_DISABLE_TELEMETRY=1` is set by then: Karazhan sets that variable in its
-process (child processes inherit it) before it imports onnxruntime. A Python program that imports
-onnxruntime itself before Karazhan does must set the variable before that import. The MCP server makes no
-network call and speaks to its client over standard input and output only. The MCP SDK of the `mcp` extra
-brings `opentelemetry-api`, which exports nothing unless you install and configure an exporter.
+Indexing, searching, evaluating and the tests make no network call. Nothing leaves the machine, and nothing is
+fetched, unless you pull a benchmark or the embedding model. The two commands that do so are the only ones
+that use the network: `karazhan eval pull` downloads a public benchmark from its fixed address, and `karazhan
+model pull` the embedding model from Hugging Face at a fixed commit: IBM's model in the ONNX conversion that
+Hugging Face publishes (also `pull_benchmark` and `pull_model` in Python). Each file is kept only if its size
+and SHA-256 are the pinned ones, and nothing about you or your files is sent. The model is data that
+onnxruntime, a native library, reads; the checksums say that it is the file that was pinned, not that the file
+is harmless. onnxruntime has telemetry that starts as it is imported, unless `ORT_DISABLE_TELEMETRY=1` is set
+by then: Karazhan sets that variable in its process (child processes inherit it) before it imports
+onnxruntime. A Python program that imports onnxruntime itself before Karazhan does must set the variable
+before that import. The MCP server makes no network call and speaks to its client over standard input and
+output only. The MCP SDK of the `mcp` extra brings `opentelemetry-api`, which exports nothing unless you
+install and configure an exporter.

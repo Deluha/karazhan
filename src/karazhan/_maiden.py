@@ -12,7 +12,7 @@ from typing import Any
 
 # What the redaction was built with: the gitleaks ruleset vendored in ``_redaction/`` and the
 # version of Karazhan's own overlay below. It is recorded in the fingerprint; a change makes every
-# document stale (``ROADMAP.md``, *Phase 5*).
+# document stale (``ROADMAP.md``, *Maiden of Virtue*).
 RULESET: dict[str, object] = {"ruleset": "gitleaks-8.30.1", "karazhan": 1}
 # The same identity as one string, which a document records as the version that redacted it.
 REDACTION_VERSION = f"{RULESET['ruleset']}+{RULESET['karazhan']}"

@@ -53,7 +53,7 @@ NETWORK_FILESYSTEMS = frozenset(
     {"nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p"}
 )
 DRIVE_REMOTE = 4  # GetDriveTypeW
-# The shape of meta.fingerprint, with nothing built yet; each phase that builds a part fills it in.
+# The shape of meta.fingerprint, with nothing built yet; what builds a part fills it in.
 EMPTY_FINGERPRINT: dict[str, object] = {
     "parsers": {},
     "chunker": None,

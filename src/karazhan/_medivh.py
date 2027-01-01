@@ -38,15 +38,15 @@ VECTOR = "vector"
 SEARCH_MODES = (AUTO, HYBRID, LEXICAL, VECTOR)  # the default first
 MAX_LIMIT = 2**63 - 1  # the largest integer SQLite binds, so the largest limit a search can take
 # The words of result text that a search returns in all, counted as the chunker counts them:
-# whitespace-separated (ROADMAP.md, Phase 9).
+# whitespace-separated (ROADMAP.md, *Medivh*).
 BUDGET = 3000
 # The passages a search takes from each ranking, at least: shaping fills the list from them.
 CANDIDATES = 20
-# Reciprocal rank fusion with its standard constant and equal weights (ROADMAP.md, Phase 9).
+# Reciprocal rank fusion with its standard constant and equal weights (ROADMAP.md, *Medivh*).
 RRF_CONSTANT = 60
 # The best candidates that a reranker scores and orders, at most; those after them keep their order.
 RERANKED = 50
-# What shapes the candidates into results (ROADMAP.md, Phase 9). The similarity is exact, so that
+# What shapes the candidates into results (ROADMAP.md, *Medivh*). The similarity is exact, so that
 # nine tenths is a duplicate and no rounding decides it.
 DUPLICATE_SIMILARITY = Fraction(9, 10)  # of two passages' three-word sequences (Jaccard)
 MERGED_PASSAGES = 3  # the neighbouring passages of a document that one result holds, at most

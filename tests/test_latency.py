@@ -1,5 +1,5 @@
-"""The latency check of the design envelope: search over 100,000 passages in a warm process, by
-words, by meaning and by both.
+"""The latency check of the design envelope: search over 100,000 passages, by words, by meaning and
+by both, in a warm process and as one command.
 
 It builds a tower of generated text, so it runs only on request (``KARAZHAN_LATENCY=1``) and in the
 ``ci-latency`` job. The envelope says the 95th percentile of a lexical search stays under 100 ms;
@@ -10,13 +10,20 @@ The vector and hybrid searches run on random unit vectors of the default model's
 the query's vector is random too: what is timed is the tower's share, the load of the vectors, the
 two rankings and their fusion, not a model. The envelope gives a hybrid search 500 ms, which is what
 the check holds it to; the vector side alone is allowed half of it.
+
+A one-shot search is timed too: ``karazhan search`` in a new process for each query, held to the
+envelope's 2 s. The lexical one runs wherever the check does. The hybrid one loads the real model,
+so it runs only where that is in the cache (the ``speed`` job of retrieval.yml), over random vectors
+recorded as that model's, on a copy of the tower.
 """
 
 import itertools
+import json
 import math
 import os
 import random
 import statistics
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -27,7 +34,13 @@ import pytest
 
 from karazhan import Tower, _aran, _moroes
 from karazhan._chunker import Passage
-from karazhan._embedders import EMBEDDERS, HashingEmbedder
+from karazhan._embedders import (
+    DEFAULT_MODEL,
+    EMBEDDERS,
+    Embedder,
+    HashingEmbedder,
+    unavailable,
+)
 from karazhan._moroes import DocumentRecord
 from karazhan._tower import EMBEDDING_MODEL_ENV, Layout
 from tests._towers import fresh_tower, writing
@@ -53,6 +66,10 @@ DIMENSIONS = 384  # of the default model's vectors
 HYBRID_ENVELOPE_MS = 500.0
 VECTOR_SHARE_MS = HYBRID_ENVELOPE_MS / 2
 VECTOR_BATCH = 10_000
+ONE_SHOT_RUNS = 10
+ONE_SHOT_ENVELOPE_MS = 2000.0  # interpreter start, model load and vector load included
+# Read before conftest.py points each test at a cache that holds no model.
+CACHE = os.environ.get("KARAZHAN_CACHE")
 
 # The most frequent words of English prose and of questions, in rank order: they are in nearly every
 # passage, so a query made of them is the worst case for the index.
@@ -182,7 +199,7 @@ def _percentile(values: list[float], fraction: float) -> float:
 
 
 FILTERED_QUERY = "how do I configure the server"  # common words: the filter prunes many matches
-# Reported, not asserted, so CI logs show the cost of the known limitations (ROADMAP.md, Phase 6):
+# Reported, not asserted, so CI logs show the cost of the known limitations (ROADMAP.md, *Attumen*):
 # a filter, and a short prefix, which FTS5 expands over every word it starts (seconds each).
 REPORTED: tuple[tuple[str, str, dict[str, list[str]], int], ...] = (
     ("by source", FILTERED_QUERY, {"sources": ["docs"]}, TIMED // 4),
@@ -351,3 +368,66 @@ def test_hybrid_search_over_100000_passages_keeps_the_envelope(vectored: Tower) 
         f" {HYBRID_ENVELOPE_MS:.0f} ms)"
     )
     assert p95 < HYBRID_ENVELOPE_MS
+
+
+def _one_shot(root: Path, mode: str) -> float:
+    """The median of ``karazhan search`` run as a user runs it, a new process for each query."""
+    queries = _queries(random.Random(SEED))[:ONE_SHOT_RUNS]  # noqa: S311 - test data
+    command = [sys.executable, "-m", "karazhan", "search", "--tower", str(root), "--mode", mode]
+    values, found = [], 0
+    for _, query in queries:
+        started = time.perf_counter()
+        done = subprocess.run(  # noqa: S603
+            [*command, "--json", "--", query], capture_output=True, encoding="utf-8", timeout=60
+        )
+        values.append((time.perf_counter() - started) * 1000)
+        assert done.returncode == 0, done.stderr
+        document = json.loads(done.stdout)
+        assert document["mode"] == mode
+        found += len(document["results"])
+
+    assert found
+    median = statistics.median(values)
+    _report(
+        f"one-shot {mode:8} n={len(values):3} p50={median:6.1f} ms max={max(values):6.1f} ms"
+        f" (envelope and check {ONE_SHOT_ENVELOPE_MS:.0f} ms)"
+    )
+    return median
+
+
+def test_a_one_shot_lexical_search_over_100000_passages_keeps_the_envelope(tower: Tower) -> None:
+    assert _one_shot(tower.path.parent.parent, "lexical") < ONE_SHOT_ENVELOPE_MS
+
+
+@pytest.fixture
+def real_model(monkeypatch: pytest.MonkeyPatch) -> Embedder:
+    """The default model in the caller's own cache; a test that needs it is skipped without it."""
+    if CACHE is None:
+        monkeypatch.delenv("KARAZHAN_CACHE")
+    else:
+        monkeypatch.setenv("KARAZHAN_CACHE", CACHE)
+    if why := unavailable(DEFAULT_MODEL):
+        pytest.skip(why)
+    return EMBEDDERS[DEFAULT_MODEL]()
+
+
+@pytest.fixture
+def real_model_tower(real_model: Embedder, tower: Tower, tmp_path: Path) -> Path:
+    """A copy of the tower whose vectors are random and recorded as the real model's, so that the
+    command takes them. A copy, as a tower holds one model's vectors and the shared one may hold
+    those of the warm tests.
+    """
+    root = tmp_path / "real"
+    layout = fresh_tower(root, "wal")
+    tower.export(tmp_path / "copy.db")
+    (tmp_path / "copy.db").replace(layout.database)
+    with writing(layout, "wal") as connection:
+        _moroes.drop_vectors(connection, _moroes.read_fingerprint(connection, layout))
+    _embed_at_random(layout, _aran._fingerprint(real_model))
+    return root
+
+
+def test_a_one_shot_hybrid_search_over_100000_passages_keeps_the_envelope(
+    real_model_tower: Path,
+) -> None:
+    assert _one_shot(real_model_tower, "hybrid") < ONE_SHOT_ENVELOPE_MS

@@ -286,8 +286,7 @@ def _reranker(value: object, where: str) -> str:
 def load_config(layout: Layout, environ: Mapping[str, str]) -> Config:
     """Read the configuration: the environment overrides the file, the file the defaults.
 
-    The keys have no flag, as decided at the sign-offs of Phases 3, 4, 8 and 9; a flag would come
-    first.
+    The keys have no flag (``ROADMAP.md``, *Moroes*); a flag would come first.
     """
     # Read the file first: a bad file is an error whatever the environment says.
     from_file = _read_file(layout)

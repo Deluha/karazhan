@@ -3,7 +3,7 @@ that cannot be written.
 
 A result is typed data, which is all that several clients show their model, with the same as text,
 each under ``CAP`` bytes. Text of a document is marked in it as quoted and untrusted and is in no
-description (ROADMAP.md, Phase 10). Importing this module needs the ``mcp`` extra.
+description (ROADMAP.md, *Netherspite*). Importing this module needs the ``mcp`` extra.
 """
 
 import asyncio
@@ -51,7 +51,7 @@ except Exception as error:  # a broken install can raise anything
     said = printable(" ".join(str(error).split()))
     raise KarazhanError(f"cannot load the mcp extra: {said}") from error
 
-CAP = 40_000  # bytes of a result's data as JSON, and of its text (ROADMAP.md, Phase 10)
+CAP = 40_000  # bytes of a result's data as JSON, and of its text (ROADMAP.md, *Netherspite*)
 _QUERY_SHOWN = 200  # the characters of the question that the text of a search repeats
 _BETWEEN_INTERRUPTS = 0.01  # seconds, while a call that was given up still runs
 _T = TypeVar("_T")

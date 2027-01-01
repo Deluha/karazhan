@@ -4,18 +4,18 @@ import re
 
 from karazhan import _moroes
 
-# Phase 7's sweep confirmed it (ROADMAP.md, Phase 7). Migration 0004 spells the same text, and a
+# The sweep confirmed it (ROADMAP.md, *Attumen*). Migration 0004 spells the same text, and a
 # test pins the two together: a change of it ships as a migration that rebuilds the index.
 TOKENIZER = "porter unicode61 remove_diacritics 2"
 # BM25's weight of each column of the index, in its order: text, heading path, title, path.
-# Phase 7's sweep confirmed them (ROADMAP.md, Phase 7).
+# The sweep confirmed them (ROADMAP.md, *Attumen*).
 COLUMN_WEIGHTS = (1.0, 2.0, 2.0, 1.0)
 # A query uses at most this many words in all, however they are grouped: a phrase of 2,000 words
 # would otherwise be one term and cost as much as 2,000. Every term holds a word, so this bounds the
 # number of terms too, and no cap of its own is needed.
 MAX_WORDS = 32
 # The English words the any-term step leaves out: they say little about what is asked, and passages
-# that only share them are noise (measured, ROADMAP.md, Phase 7). The every-term step keeps them.
+# that only share them are noise (measured, ROADMAP.md, *Attumen*). The every-term step keeps them.
 STOP_WORDS: frozenset[str] = frozenset(
     "a an and are as at be but by can could did do does for from had has have how i if in into is"  # noqa: SIM905 - words read best as text
     " it its me my no not of on or our should so than that the their them then there these they"
