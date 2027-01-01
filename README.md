@@ -1035,19 +1035,22 @@ a generated tower of 100,000 passages (342 MB, without vectors). "p95" is the 95
 | Measure | Target | Measured |
 |---|---|---|
 | Tower size | up to 100,000 passages (roughly 10,000 documents) on a laptop | timed at 100,000 passages, on the runner, not on a laptop |
-| Lexical search, p95 | under 100 ms | 56 to 87 ms |
-| Hybrid search, p95 (Python API, MCP server) | under 500 ms, exact vector search | 68 to 99 ms, without the model's own time for the query |
-| One-shot `karazhan search`, cold start | under 2 s | 0.12 to 0.18 s lexical, 0.80 s hybrid |
-| Indexing with embeddings | at least 15 passages a second, resumable | 23 to 25 passages a second |
+| Lexical search, p95 | under 100 ms | 56 ms |
+| Hybrid search, p95 (Python API, MCP server) | under 500 ms, exact vector search | 66 ms, without the model's own time for the query |
+| One-shot `karazhan search`, cold start | under 2 s | 0.12 to 0.19 s lexical, 0.80 to 1.05 s hybrid |
+| Indexing with embeddings | at least 15 passages a second, resumable | 14 to 25 passages a second: three runs of four met the target |
 | Re-sync of an unchanged source | no document parsed again, no passage embedded again | held by tests |
 | Platforms | Linux, macOS and Windows | all three in CI, with Python 3.11 to 3.14 |
 
 - **Vectors.** Vector and hybrid searches are timed with random vectors of the model's size and without the
-  model. A vector search alone took 12 to 14 ms at p95. A process loads the vectors once, in 0.21 to 0.31 s.
+  model. A vector search alone took 11 ms at p95. A process loads the vectors once, in 0.29 s. On a newer
+  image of the runner with Python 3.14, four runs gave 56 to 87 ms for a lexical search and 68 to 99 ms for a
+  hybrid one.
 - **One-shot.** At 100,000 passages each figure is the median of ten searches, each a new process; the hybrid
   one loads the real model, over random vectors. On the 3,156 passages of the bundled set, with real vectors,
-  a one-shot search took 0.11 to 0.12 s lexical and 0.49 to 0.56 s hybrid.
-- **Indexing.** 3,156 passages were embedded in 129 to 134 s. At that rate 100,000 take about 70 minutes, once:
+  a one-shot search took 0.11 to 0.16 s lexical and 0.49 to 0.73 s hybrid.
+- **Indexing.** The same 3,156 passages were embedded in 129, 134, 161 and 229 s by the same code: a shared runner
+  varies, and the slowest run missed the target. At those rates 100,000 take from 70 minutes to two hours, once:
   later syncs embed only what changed, and an interrupted one carries on.
 - **Re-sync.** Tests check that an unchanged file is not read, that a file whose time changed but not its
   content is not parsed again, that a second sync embeds nothing, and that a renamed file and the unchanged
@@ -1055,7 +1058,7 @@ a generated tower of 100,000 passages (342 MB, without vectors). "p95" is the 95
 
 The index ranks and cuts first, so the cost of the keyword side follows the passages a query matches rather
 than the size of the tower, with one exception: a short prefix such as `b*` is expanded over every word of the
-index that starts with it, and took 1.8 to 2.2 s on that tower. The first search by meaning of a process also
+index that starts with it, and took 1.7 s on that tower. The first search by meaning of a process also
 loads the model and every vector, which a warm process, such as a program that keeps a `Tower` open, pays
 once; it loads the vectors again after the tower changed. CI's `ci-latency` job checks search on such a tower
 with questions, keyword queries, an identifier, a prefix and a phrase. To leave room for a shared runner, a

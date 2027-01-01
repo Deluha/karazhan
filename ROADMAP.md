@@ -396,8 +396,9 @@ was decided under the delegation stands, and the owner may revisit any of it.
 
 ## Release v0.1.0
 
-Built in eleven phases, pull requests #3 to #9 and from #12 on; the eleventh is in review. What is left after it is
-the owner's, in this order (owner, 2026-12-31). The first pull request after the release removes this section.
+Built in eleven phases, pull requests #3 to #9 and from #12 on; the eleventh,
+[#16](https://github.com/Deluha/karazhan/pull/16), is in review. What is left after it is the owner's, in this order
+(owner, 2026-12-31). The first pull request after the release removes this section.
 
 1. Check the trademark registers (O1).
 2. Tag the alpha, `v0.1.0a1`, on the commit that the eleventh pull request names, and approve its publish in the
@@ -409,7 +410,7 @@ the owner's, in this order (owner, 2026-12-31). The first pull request after the
    `python tools/check_retrieval.py --update` has made the three baselines again. Against a changed set it refuses no
    drop, so compare the old and new scores in the diff. Merge that change.
 4. Confirm that v0.1.0 ships with Python 3.11 to 3.14 in CI, or ask for a CI job on 3.15 of the core and the `mcp` extra
-   (*Engineering and agent guidance*).
+   (*Engineering and agent guidance*). Judge the measured figures against the envelope: one of them missed (below).
 5. Tag `v0.1.0` on `main`, and approve its publish.
 
 Decided under the delegation (2027-01-01):
@@ -423,9 +424,10 @@ Decided under the delegation (2027-01-01):
 - **The quick start runs** from top to bottom, and the end-to-end test runs it as it stands. A test holds every command
   and flag that the README lists against the real ones. The build runs the wheel alone and with each extra.
 - **Maturity.** The classifier and the README say alpha, since a 0.x release may break a public item.
-- **The envelope holds.** Its times and rates were measured on the reference hardware and met their targets
-  (2027-01-01), and `ci-latency` is pinned to that hardware in this phase. The figures are in `README.md`,
-  *Performance*. Lexical search is the closest to its own.
+- **The envelope, measured** on the reference hardware (2027-01-01), to which this phase pins `ci-latency`; the figures are
+  in `README.md`, *Performance*. Every search met its target. Indexing with embeddings met its own, 15 passages a second,
+  in three runs of four (25, 23 and 20) and missed it in one (14), with the same code: a shared runner varies. The target
+  stays as it is, for the owner to judge.
 
 ## Not in v0.1
 
