@@ -2,7 +2,7 @@
 
 For a new file type, a change to what a parser returns, or a change to how passages are cut.
 
-**Ask first.** A new file type changes the list the Phase 4 sign-off in `ROADMAP.md` confirmed and the file
+**Ask first.** A new file type changes the list confirmed in `ROADMAP.md`, *The Curator*, and the file
 types the README lists, so show it to the owner. So are a new dependency (the v0.1 parsers use the standard
 library only) and any chunking default: the unit, the target, the cap and the overlap of `_chunker.py`.
 Changing a parser's output or the chunker makes the documents it built stale (`ROADMAP.md`, scope rule
@@ -30,8 +30,7 @@ redaction ruleset or its overlay (`RULESET` in `_maiden.py`), which every docume
    today's numbers, so a bump edits it. The same goes for the chunker: any change to how passages are cut
    raises `CHUNKER_VERSION` in `_chunker.py`; `chunker_fingerprint` carries the sizes.
 6. **Mind the sizes.** A change of the unit, target, cap or overlap is ask-first and carries its
-   Chess Event scores before and after ([retrieval-changes.md](retrieval-changes.md)); the chunker's unit is provisional until the
-   embedding model of Phase 8 is chosen.
+   Chess Event scores before and after ([retrieval-changes.md](retrieval-changes.md)).
 7. **Move the docs.** The *File types* entry of `README.md` and an entry under "Unreleased" in
    `RELEASE_NOTES.md` that says what becomes stale.
 8. **Path rules.** A redaction rule with a `path` condition starts to run when a parser adds its suffix.

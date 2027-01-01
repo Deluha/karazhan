@@ -1210,7 +1210,7 @@ def test_an_allowlist_with_a_setting_that_is_not_read_fails_the_load(
 # rules, the identifier, delimiter and line-break patterns, the generic rule's id) and not its
 # logic: a change to `_is_name`, to the entropy comparison or to the private-key rules' exemption
 # from the allowlists needs a decision on the version by hand, this test cannot see it. The owner
-# kept version 1 for the wider private-key rules (2026-12-17, Phase 5 reviews): the hash moved, the
+# kept version 1 for the wider private-key rules (2026-12-17): the hash moved, the
 # version did not.
 OVERLAY_SHA256 = "c8e87aa92151000bb5ebbe3c8281e8fa68b7c58620c03d5cdabfd4981cd4d965"
 

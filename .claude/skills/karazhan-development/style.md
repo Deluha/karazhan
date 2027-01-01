@@ -9,7 +9,7 @@ What ruff and mypy do not decide: comments, console messages, command-line flags
 - Every module starts with a docstring of one sentence that names its system (its codename where it has
   one) and its responsibility. Public functions and classes have a docstring; private ones have one when
   the name is not enough.
-- Point to the roadmap for a decision (`ROADMAP.md`, *Phase 3*) instead of copying it.
+- Point to the roadmap for a decision (`ROADMAP.md`, *Moroes*) instead of copying it.
 - British or American spelling, whichever the surrounding text uses; plain words over jargon.
 
 ## Console messages

@@ -89,6 +89,21 @@ change to any of them follows the skill's `workflows/changing-guidance.md`.
 An imperative subject of at most 72 characters ("Add the store API", not "Added" or "Adds"). The body says
 why when it is not obvious from the change.
 
+## Releasing
+
+For the maintainer:
+
+1. Set the version with `uv version X`, which writes `pyproject.toml` and `uv.lock`.
+2. In `RELEASE_NOTES.md`, turn what stands under "Unreleased" into the entry of that version, leave an empty
+   "Unreleased" above it and move the links at the foot. A pre-release has no entry of its own;
+   `tests/test_release.py` holds the package version to its entry.
+3. Merge, then tag that commit of `main` as `vX` and push the tag. `release.yml` refuses a tag that is not the
+   package version or not on `main`.
+4. Approve the publish in the environment `pypi`.
+
+A run of `release.yml` by hand publishes to TestPyPI instead, as a rehearsal. What a release does to the
+phases of the roadmap is in [`ROADMAP.md`](ROADMAP.md), *Running a phase*.
+
 ## Licence of contributions
 
 Karazhan is MIT-licensed. By contributing you agree that your contribution is licensed under the same

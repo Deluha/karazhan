@@ -199,7 +199,7 @@ def _percentile(values: list[float], fraction: float) -> float:
 
 
 FILTERED_QUERY = "how do I configure the server"  # common words: the filter prunes many matches
-# Reported, not asserted, so CI logs show the cost of the known limitations (ROADMAP.md, Phase 6):
+# Reported, not asserted, so CI logs show the cost of the known limitations (ROADMAP.md, *Attumen*):
 # a filter, and a short prefix, which FTS5 expands over every word it starts (seconds each).
 REPORTED: tuple[tuple[str, str, dict[str, list[str]], int], ...] = (
     ("by source", FILTERED_QUERY, {"sources": ["docs"]}, TIMED // 4),

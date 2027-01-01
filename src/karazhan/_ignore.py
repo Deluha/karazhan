@@ -12,7 +12,7 @@ from karazhan._errors import KarazhanError, reason
 GITIGNORE_FILE = ".gitignore"
 KARAZHANIGNORE = ".karazhanignore"
 
-# Never indexed, and never re-included by an ignore file (ROADMAP.md, Phase 4 sign-off). They match
+# Never indexed, and never re-included by an ignore file (ROADMAP.md, *The Curator*). They match
 # without regard to case, so ``.ENV`` and ``Node_Modules`` are left out on every platform.
 BUILTIN_DIRECTORIES = (
     ".git", ".hg", ".svn", ".karazhan", "node_modules", "bower_components", "vendor",

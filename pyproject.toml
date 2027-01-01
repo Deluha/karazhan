@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "karazhan"
-version = "0.1.0.dev0"
+version = "0.1.0a1"
 description = "A local-first knowledge library: one SQLite file, ranked and cited passages, offline by default."
 readme = "README.md"
 license = "MIT"
@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 authors = [{ name = "Deluhathol" }]
 keywords = ["search", "retrieval", "knowledge-base", "sqlite", "mcp", "documentation"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
@@ -33,7 +33,7 @@ dependencies = ["click>=8.2"]
 [project.optional-dependencies]
 # Embeddings and vector search. onnxruntime publishes no wheel for Intel macOS (README).
 embeddings = ["numpy>=2.3.2", "onnxruntime>=1.24.1"]
-# The MCP server. The one upper bound: a major of the SDK has broken its servers once (ROADMAP.md).
+# The MCP server. The one upper bound: a major of the SDK has broken its servers once (ROADMAP.md, *Netherspite*).
 mcp = ["mcp>=2.4,<3"]
 
 [project.urls]

@@ -3,7 +3,7 @@
 For a new kind of source (a place documents are read from), or a change to how one is scanned.
 
 **Ask first.** A new kind is a new value of `--kind` and of `kind` in the `--json` output, which the
-stability policy calls public, and it widens what the Phase 4 sign-off in `ROADMAP.md` confirmed. It is
+stability policy calls public, and it widens what `ROADMAP.md`, *The Curator*, confirmed. It is
 also ask-first when it sends or downloads data (remote git cloning is deferred under *Not in v0.1*, and
 Terestian Illhoof is reserved for fetching), when it needs a package, or when it runs a program other
 than git. Show the owner the design before writing it.

@@ -10,7 +10,7 @@ from itertools import accumulate
 from karazhan._parsers import Block, ParsedDocument
 
 CHUNKER_VERSION = 1
-# Provisional until the embedding model of Phase 8 sets the input limit (ROADMAP.md, *Phase 4*).
+# Confirmed against the embedding model (ROADMAP.md, *The Curator*).
 UNIT = "words"
 TARGET = 200
 MAX = 300
@@ -260,7 +260,7 @@ def chunk(document: ParsedDocument, lines: Sequence[str], *, verbatim: bool) -> 
     ``verbatim`` is the parser's: a passage is then the source lines of its range, else the joined
     text of its blocks. Extracted text is cut at block boundaries and, inside a block over the cap,
     at words, so two passages of such a document may cite the same lines. See ``ROADMAP.md``,
-    *Phase 4*.
+    *The Curator*.
     """
     # Words of the source from one line to another, so the cap holds for the text with its gaps.
     prefix = [0, *accumulate(len(line.split()) for line in lines)] if verbatim else []

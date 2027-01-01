@@ -1,6 +1,6 @@
 """The README's quick start, run as it stands on the bundled corpus, and its lists of commands held
 against the command line: a documented line that stops working, or that names a command or an option
-that is not there, fails here, and so does a command that is not documented (ROADMAP.md, Phase 11).
+that is not there, fails here, and so does a command that is not documented.
 """
 
 import json

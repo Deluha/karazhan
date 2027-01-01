@@ -4,7 +4,7 @@ For a new tool of the MCP server (Netherspite, `src/karazhan/_netherspite.py`), 
 parameters, output or description of one.
 
 **Ask first.** Tool names, descriptions, annotations and schemas are public under the stability policy, and
-`ROADMAP.md` (*Phase 10*) records what was decided for them. Show the owner the tool as a client lists it,
+`ROADMAP.md` (*Netherspite*) records what was decided for them. Show the owner the tool as a client lists it,
 with a sample result. A tool that writes, downloads or opens a file is outside v0.1: the server is read-only.
 
 1. **Start from the engine.** A tool calls a method of `Tower` and adds no capability of its own (hard

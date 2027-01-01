@@ -41,11 +41,11 @@ false`; no `pull_request_target`; a downloaded tool pinned and checksum-verified
 - A new dependency, run-time or development, is an ask-first item: name it, its licence, its last release
   and why the standard library or a present dependency does not do.
 - Run-time dependencies take a lower bound only (`click>=8.2`) in `pyproject.toml`; `ci-tests-lowest`
-  proves the bound. The `mcp` extra alone has an upper bound too (`ROADMAP.md`, *Phase 10*). Development tools live in dependency groups, never in a published extra.
+  proves the bound. The `mcp` extra alone has an upper bound too (`ROADMAP.md`, *Netherspite*). Development tools live in dependency groups, never in a published extra.
 - When a change calls a dependency API the code did not use before, run the suite at the lowest supported
   versions (`uv sync --resolution lowest-direct`, then `uv run --no-sync pytest -q`) before review, and use
   no API that the lowest version deprecates or lacks.
 - `uv.lock` pins the development environment; change it with `uv lock`, never by hand, and commit it with
   the `pyproject.toml` change.
-- Embeddings and the MCP server are optional extras (Phases 8 and 10); the core stays small.
+- Embeddings and the MCP server are optional extras; the core stays small.
 - Dependabot proposes updates weekly with a cooldown; review its changelog before merging.
