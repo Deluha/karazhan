@@ -141,7 +141,7 @@ Phase 6 on, not first at release.
 | 7 — Chess Event: evaluation | Merged | [#12](https://github.com/Deluha/karazhan/pull/12) |
 | 8 — Shade of Aran: embeddings and vector search | Merged | [#13](https://github.com/Deluha/karazhan/pull/13) |
 | 9 — Medivh: the query engine | Merged | [#14](https://github.com/Deluha/karazhan/pull/14) |
-| 10 — Netherspite: the MCP server | In progress | |
+| 10 — Netherspite: the MCP server | In review | [#15](https://github.com/Deluha/karazhan/pull/15) |
 | 11 — Release v0.1.0 | Not started | |
 
 ### Owner decisions from the review (owner, 2026-11-25)
