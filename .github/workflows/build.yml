@@ -71,17 +71,23 @@ jobs:
         run: uv build --no-sources
       - name: Check the metadata
         run: uvx "twine==${TWINE_VERSION}" check --strict dist/*
-      - name: Install the wheel alone and run it
+      # Each install in an environment of its own: tools/smoke_wheel.py checks its version, its
+      # import and a library of one document, and what the extra adds or its absence says.
+      - name: Install the wheel alone and with each extra, and run each
+        env:
+          # onnxruntime reads this as it is imported, and otherwise starts its telemetry.
+          ORT_DISABLE_TELEMETRY: "1"
         run: |
-          smoke="$RUNNER_TEMP/smoke"
-          uv venv --python 3.11 "$smoke"
-          uv pip install --python "$smoke" dist/*.whl
-          cd "$RUNNER_TEMP"
-          expected="karazhan $(cd "$GITHUB_WORKSPACE" && uv version --short)"
-          actual="$("$smoke/bin/karazhan" --version)"
-          echo "$actual"
-          [ "$actual" = "$expected" ]
-          "$smoke/bin/python" -c "import karazhan; print(karazhan.__version__)"
+          wheels=(dist/*.whl)
+          version="$(uv version --short)"
+          for install in core embeddings mcp; do
+            smoke="$RUNNER_TEMP/smoke-$install"
+            requirement="${wheels[0]}"
+            if [ "$install" != "core" ]; then requirement="${requirement}[$install]"; fi
+            uv venv --python 3.11 "$smoke"
+            uv pip install --python "$smoke" "$requirement"
+            "$smoke/bin/python" tools/smoke_wheel.py "$install" --version "$version"
+          done
       # The sdist ships tests/ and tools/: its tests must pass outside a git checkout, against the
       # built wheel and the locked run-time and test dependencies.
       - name: Run the tests from the sdist

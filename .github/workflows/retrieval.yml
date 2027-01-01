@@ -121,3 +121,14 @@ jobs:
             done
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      # The envelope's size, which the documents above do not reach: a generated tower, a new process
+      # for each query, random vectors recorded as the model's, which the first step pulled.
+      - name: Time one-shot searches of 100,000 passages
+        env:
+          KARAZHAN_LATENCY: "1"
+        run: |
+          {
+            echo '```'
+            uv run --no-sync pytest tests/test_latency.py -k one_shot -q -s --no-cov -p no:cacheprovider
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

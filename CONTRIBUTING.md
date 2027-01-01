@@ -56,11 +56,13 @@ and on the oldest supported SQLite, then scans the history for secrets and audit
 pull request it also checks that the docs moved with the code (`[skip-docs]` on its own line in a commit
 body exempts that commit). A pull request merges only when the `CI gate` check passes.
 
-The latency check of the design envelope (search over a generated tower of 100,000 passages, 95th percentile:
-lexical under 100 ms, failing at 200 ms; vector and hybrid, on random vectors and without a model, failing at
-250 ms and 500 ms) is
-not one of the gates of `tools/verify.py`: it builds the tower, which takes about a minute, so `tests/test_latency.py` is skipped unless asked for, and CI runs
-it as `ci-latency`. Run it with the figures shown:
+The latency check of the design envelope (search over a generated tower of 100,000 passages, 95th percentile
+in a warm process: lexical under 100 ms, failing at 200 ms; vector and hybrid, on random vectors and without a
+model, failing at 250 ms and 500 ms; and the median of one-shot searches, a new process each, under 2 s) is
+not one of the gates of `tools/verify.py`: it builds the tower, which takes about a minute, so
+`tests/test_latency.py` is skipped unless asked for, and CI runs it as `ci-latency`. The one-shot hybrid search
+loads the real embedding model, so it is skipped until `karazhan model pull` has fetched it; `retrieval.yml`
+runs it. Run the check with the figures shown:
 
 ```bash
 KARAZHAN_LATENCY=1 uv run pytest tests/test_latency.py -s --no-cov

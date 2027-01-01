@@ -45,6 +45,31 @@ for Intel macOS, so pip builds it from source there, which needs a Rust toolchai
 
 ## Quick start
 
+It assumes a folder that holds `docs/`, your documents, and for `eval` a file `questions.jsonl` of your own
+questions (see *Evaluating*).
+
+```bash
+karazhan init                                # create a tower in this folder
+karazhan source add docs                     # register docs/ as a source
+karazhan sync                                # read it and build the index
+karazhan search "reset a password"           # the best passages, each with its citation
+karazhan read docs/guides/accounts.md:12-18  # the text a result cites: put one of yours here
+karazhan eval --golden questions.jsonl       # score search on your questions
+karazhan export notes.db                     # one self-contained copy of the tower
+karazhan serve --tower .                     # what an MCP client runs; needs the mcp extra
+```
+
+All of that searches by keyword. To search by meaning too, add the `embeddings` extra, pull the embedding
+model and sync again (see *The embedding model*):
+
+```bash
+pip install 'karazhan[embeddings]'  # numpy and onnxruntime, which run the model
+karazhan model pull                 # download the model, about 55 MB
+karazhan sync                       # embed the passages; a search then goes by meaning too
+```
+
+### All commands
+
 ```bash
 karazhan init              # create a tower in the current directory
 karazhan status            # what it holds: counts, size, how it was built, what is stale

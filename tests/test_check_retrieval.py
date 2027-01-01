@@ -13,14 +13,9 @@ from karazhan import Difference, EvalComparison, _aran, _attumen, _moroes
 from karazhan._benchmarks import set_digest
 from karazhan._chess import Question, load_golden, load_report
 from karazhan._embedders import NEEDS_EXTRA, HashingEmbedder
+from tests._sets import BUNDLED, needs_bundled_set, write_set
 from tests._sets import question as golden_question
-from tests._sets import write_set
 from tools import check_retrieval
-
-BUNDLED = check_retrieval.ROOT / check_retrieval.EVALUATION
-needs_bundled_set = pytest.mark.skipif(
-    not BUNDLED.is_dir(), reason="the sdist carries no evaluation set"
-)
 
 
 @pytest.fixture
