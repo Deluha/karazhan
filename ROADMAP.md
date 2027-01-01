@@ -938,6 +938,10 @@ Decided under the delegation (2027-01-01), from the SDK's source and from experi
 - Size cap: 40,000 bytes of JSON a result, under the 50,000 characters and the 25,000 tokens that Claude Code takes, whatever
   the script. What does not fit is left out whole and named (`omitted`, `next_passage`); only a first passage that is over the cap alone is
   cut, and marked `truncated`.
+- After the phase review: a cancelled call, and one still running when the input ends, is interrupted, so that one slow search
+  holds up nobody. A lexical search gives a passage of more than 5,000 characters its first words as the snippet, as FTS5's own
+  takes time with the square of the matches (a 1 MB line: 20 s and more); ranking is not touched. Markdown labels a
+  heading path `Headings:`, so that a document's heading cannot pass for a note of Karazhan's.
 - The private purge re-check and backups count (Phase 5) stay private: the server never purges, and only the command line asks a
   question whose answer they guard.
 

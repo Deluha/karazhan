@@ -211,8 +211,8 @@ while the version is 0.x, a minor release may break a public item, and the entry
   Ranking is BM25 over the text, heading path, title and path (weights 1, 2, 2 and 1); the
   order is the contract and `score`, the negated BM25, compares only within one query. Each result
   carries its citation (`SOURCE/PATH:START-END`, or `SOURCE/PATH:N` for one line), title, heading path,
-  line range, text, snippet (the text around the match, or the first 24 words of a passage of more than
-  5,000 characters, where looking for the match could take very long), the document's content hash and
+  line range, text, snippet (the text around the match, or the first 24 words, at most 400
+  characters, of a passage of more than 5,000, where looking for the match could take very long), the document's content hash and
   sync time, and the source's revision and
   whether its work tree was dirty at the last sync. The filters are repeatable, any value of one and all
   of the three: a source by name (an unknown one is an error), a path by `fnmatch` glob on the path in the

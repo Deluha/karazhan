@@ -779,12 +779,17 @@ def _section(
     """The section of neighbouring passages that have one heading path, without the lines that
     ``before``, the passage in front of them, ends with; None when they have no other.
     """
+    # A passage that starts with its own heading never starts with lines of the one in front. In
+    # extracted text, such as HTML, that heading can equal the last line there all the same.
+    heading_path = tuple(json.loads(passages[0].heading_path))
+    if heading_path and passages[0].text.split("\n", 1)[0] == heading_path[-1]:
+        before = None
     added = map(_added, (before, *passages), passages)
     start_line = next((line for rows, line in added if rows), None)
     if start_line is None:
         return None
     return DocumentSection(
-        heading_path=tuple(json.loads(passages[0].heading_path)),
+        heading_path=heading_path,
         start_line=start_line,
         end_line=max(passage.end_line for passage in passages),
         text=_joined(passages, before),

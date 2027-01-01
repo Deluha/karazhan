@@ -457,7 +457,7 @@ The human layout has, for each result, its citation, two spaces and the heading 
 (only the citation when there is none), then a snippet of the passage, its whitespace collapsed to single
 spaces and wrapped at 78 columns, indented by two spaces. The snippet is the text around the match; for a
 passage of more than 5,000 characters (a long code block, a file on one line), where looking for the match in
-it could take very long, it is the first 24 words. A result that stands for near duplicates has one
+it could take very long, it is the first 24 words, at most 400 characters. A result that stands for near duplicates has one
 more line, `also in` and their citations, three at most and then `and N more`. A blank line separates the
 results:
 
@@ -631,9 +631,10 @@ with Tower.open() as tower:
 [Model Context Protocol](https://modelcontextprotocol.io), on its standard input and output. The agent's
 client starts it; run by hand at a terminal, it says on standard error that it waits for a client. It needs
 the `mcp` extra (see *Install*). It speaks revision 2026-07-28 of the protocol and the earlier ones, from
-2024-11-05, and ends when its input ends or when it is interrupted, also without an error when its client
-has closed its end of the output while answers were pending. A call that the client cancels is stopped, and the
-server does not wait for a running one when it ends. Standard output carries the protocol alone. A missing tower, or one of an older version, ends it before it serves, with the usual line and exit
+2024-11-05, and ends when its input ends or when it is interrupted. A client that closes the server's output
+with answers pending causes no error; the server then still ends with its input. A call that the client cancels
+is stopped, and the server does not wait for a running one when it ends. Standard output carries the protocol
+alone. A missing tower, or one of an older version, ends it before it serves, with the usual line and exit
 code. It is a command only: Python has no function that serves.
 
 There are three tools, each marked as read-only. `sync` is not one of them.

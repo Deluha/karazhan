@@ -158,6 +158,22 @@ def test_lines_that_passages_under_different_headings_share_come_once(
         assert after.text.split("\n")[0] == text.split("\n")[after.start_line - 1]
 
 
+def test_a_heading_that_equals_the_line_before_it_stays(root: Path, tmp_path: Path) -> None:
+    page = (
+        "<body><h1>Guide</h1>\n<p>The steps.\n</p><p>Install</p>"
+        "<h2>Install</h2><p>Run the script.</p>\n<p>Then restart.</p></body>"
+    )
+    add(root, tmp_path / "pages", "pages", {"guide.html": page})
+
+    with Tower.open(root) as tower:
+        found = tower.read("pages/guide.html")
+
+    last = found.sections[-1]
+    assert last.heading_path == ("Guide", "Install")
+    assert last.start_line == 3
+    assert last.text.startswith("Install\n\nRun the script.")
+
+
 def test_a_section_that_would_only_repeat_lines_is_not_returned() -> None:
     document = _moroes.CitedDocument(1, "docs", "a.md", "A", "0" * 64, "now", None, None)
     selected = _medivh.Selection(
