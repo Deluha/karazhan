@@ -115,6 +115,8 @@ def steps(world: World) -> list[tuple[list[str], int]]:
         (["sync", "--verbose", "repo"], 0),
         (["sync", "--reembed"], 0),
         (["search", "note"], 0),
+        (["read", "notes/a.md"], 0),
+        (["serve"], 0),  # with no input, so it ends at once
         (
             ["search", "second note", "--source", "notes", "--path", "sub/*", "--type", "markdown"],
             0,

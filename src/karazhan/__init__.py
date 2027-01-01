@@ -21,7 +21,7 @@ from karazhan._errors import (
     TowerNeedsMigrationError,
     TowerNotFoundError,
 )
-from karazhan._medivh import SearchResult, SearchResults
+from karazhan._medivh import DocumentSection, DocumentText, SearchResult, SearchResults
 from karazhan._sources import SkippedFile
 from karazhan._tower import (
     DoctorCheck,
@@ -43,6 +43,8 @@ __all__ = [
     "Difference",
     "DoctorCheck",
     "DoctorReport",
+    "DocumentSection",
+    "DocumentText",
     "EmbeddingReport",
     "EvalComparison",
     "EvalReport",

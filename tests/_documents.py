@@ -1,5 +1,5 @@
 """Hypothesis generators of documents in each parser syntax, shared by the parser, chunker and
-curator property tests."""
+curator property tests, and the reading of the fences of Markdown that quotes documents."""
 
 import base64
 import os
@@ -309,6 +309,27 @@ FILES = st.one_of(
     st.tuples(st.just(".py"), document_of(PYTHON_ELEMENTS)),
 )
 TREES = st.dictionaries(STEMS, FILES, min_size=1, max_size=4)
+
+
+def fences(markdown: str) -> tuple[list[str], list[str]]:
+    """The lines outside every fence and what each fence holds, as CommonMark reads them."""
+    outside: list[str] = []
+    held: list[str] = []
+    fence, body = "", list[str]()
+    for line in markdown.split("\n"):
+        if not fence:
+            opening = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})", line)
+            if opening:
+                fence, body = opening[1], []
+            else:
+                outside.append(line)
+        elif re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*", line):
+            held.append("\n".join(body))
+            fence = ""
+        else:
+            body.append(line)
+    assert not fence
+    return outside, held
 
 
 def write_tree(root: Path, tree: dict[str, tuple[str, str]]) -> dict[str, str]:

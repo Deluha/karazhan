@@ -27,7 +27,7 @@ from karazhan._errors import (
     printable,
     reason,
 )
-from karazhan._medivh import SearchResults
+from karazhan._medivh import DocumentText, SearchResults
 from karazhan._rerankers import RERANKERS, Reranker
 
 logger = logging.getLogger(__name__)
@@ -742,7 +742,8 @@ class Tower:
     """A tower: one SQLite file with the library it holds. Open or create one, and close it.
 
     A tower of an older schema opens, so that ``migrate`` can bring it up; every other method then
-    raises ``TowerNeedsMigrationError``. After ``close`` every method raises ``KarazhanError``. Use
+    raises ``TowerNeedsMigrationError``. A tower opened read-only cannot be written: every method
+    that writes raises ``KarazhanError``. After ``close`` every method raises ``KarazhanError``. Use
     it as a context manager to close it.
     """
 
@@ -763,12 +764,20 @@ class Tower:
             return cls(layout, config, _moroes.open_tower(layout))
 
     @classmethod
-    def open(cls, path: PathLike | None = None) -> Self:
-        """Open the tower of ``path``, of ``KARAZHAN_TOWER``, or the nearest one above here."""
+    def open(cls, path: PathLike | None = None, *, read_only: bool = False) -> Self:
+        """Open the tower of ``path``, of ``KARAZHAN_TOWER``, or the nearest one above here.
+
+        With ``read_only`` SQLite opens the file for reading only, and ``sync``, ``add_source``,
+        ``move_source``, ``remove_source``, ``purge``, ``reindex`` and a ``migrate`` that has
+        something to do raise ``KarazhanError`` before they write or lock anything; a dry run
+        works. ``export`` raises it too: SQLite refuses the copy on such a connection. Each call
+        sees what other processes have written by then. A tower left by a writer that was stopped
+        in a rollback journal cannot be read until a command that may write has recovered it.
+        """
         layout = find_layout(None if path is None else Path(path), os.environ)
         config = load_config(layout, os.environ)
         with _moroes.guard(layout, "open"):
-            return cls(layout, config, _moroes.open_tower(layout))
+            return cls(layout, config, _moroes.open_tower(layout, read_only=read_only))
 
     @property
     def path(self) -> Path:
@@ -839,6 +848,11 @@ class Tower:
                 ),
             )
 
+    def _stale_documents(self) -> int:
+        """``status``'s ``stale_documents`` alone, which the MCP server asks for at each search."""
+        with self._working("read") as connection:
+            return _curator.stale_documents(connection)
+
     def doctor(self) -> DoctorReport:
         """Check the tower, in the order of the report.
 
@@ -896,6 +910,8 @@ class Tower:
         """
         target = Path(destination)
         with self._working("export") as connection:
+            # Before the destination is made: VACUUM INTO is a write to ``query_only``.
+            _moroes.require_writable(connection, self._layout)
             _moroes.export_to(connection, target)
             return ExportResult(target, target.stat().st_size)
 
@@ -909,6 +925,7 @@ class Tower:
         database = self._layout.database
         with self._working("migrate", migrating=True) as connection:
             version = _moroes.schema_version(connection)
+            _moroes.refuse_newer(version, self._layout)
             before = _moroes.current_journal_mode(connection)
             wanted = _moroes.wanted_journal_mode(self._layout, self._config.journal_mode)
             settled = _moroes.journal_mode_ok(self._config.journal_mode, wanted, before)
@@ -1159,6 +1176,47 @@ class Tower:
                 budget=budget,
                 reranker=self._configured_reranker(),
             )
+
+    def read(
+        self, citation: str, *, from_passage: int = 1, budget: int = _medivh.BUDGET
+    ) -> DocumentText:
+        """The stored text of the document ``citation`` names, under its headings.
+
+        ``citation`` is what a search result shows: ``SOURCE/PATH``, and then ``:LINE`` or
+        ``:START-END`` to read only the passages that touch those lines. A string that is itself a
+        document's ``SOURCE/PATH`` is that document, whatever it ends in. It is looked up in the
+        tower and never opened as a file: the text is what the last sync stored.
+
+        The passages are read in order from the ``from_passage``-th of the document (counted from
+        1), whole ones while their words (whitespace-separated) are ``budget`` at most in all, the
+        first whatever its size. The result's ``next_passage`` is where to go on, None at the end.
+
+        A ``KarazhanError`` names what is wrong: no such document, a string that names one in two
+        sources, lines that hold no passage or do not make a range, or no passage from
+        ``from_passage`` on. A ``from_passage`` or ``budget`` below 1 or above
+        9223372036854775807 (2**63 - 1) raises ``ValueError``, and one that is not an ``int``
+        ``TypeError``. Nothing is written.
+        """
+        _medivh.require_count("budget", budget)
+        selected = self._selection(citation, from_passage)
+        return selected.first(selected.within(budget))
+
+    def _selection(self, citation: str, from_passage: int) -> _medivh.Selection:
+        """What ``read`` pages, from one snapshot; the MCP server pages it by size."""
+        _medivh.require_count("from_passage", from_passage)
+        with self._working("read") as connection:
+            return _medivh.select(connection, citation, from_passage)
+
+    def _interrupt(self) -> None:
+        """Stop the statement that the tower's thread runs; for the MCP server's other threads."""
+        connection = self._connection
+        if connection is not None:
+            _moroes.interrupt(connection)
+
+    def _recover(self) -> None:
+        """After an interrupted call, on the tower's thread."""
+        if self._connection is not None:
+            _moroes.recover(self._connection)
 
     def evaluate(self, golden: PathLike, *, mode: str = _medivh.AUTO) -> EvalReport:
         """Score this tower's search against the questions of the golden file ``golden``.

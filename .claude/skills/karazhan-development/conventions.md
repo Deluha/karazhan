@@ -36,8 +36,8 @@ checker enforces says which one; [checkers.md](checkers.md) says what it parses.
    result. Logic lives in private `_*.py` modules behind the facade `karazhan/__init__.py`, which re-exports
    the public names in `__all__`. Guarded by `tools/check_conventions.py` (no public module).
 9. **One engine, every surface.** A capability ships on the Python API and the command line in the same
-   pull request, and on the MCP server once Phase 10 has shipped. Never two implementations of one
-   capability.
+   pull request, and a retrieval capability on the MCP server too, which is read-only: nothing that writes
+   becomes a tool. Never two implementations of one capability.
 
 Never read, print or commit secret values: `.env*` files, keys, tokens, certificates. Guarded by the
 deny rules of `.claude/settings.json` and the secret scan.

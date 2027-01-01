@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import threading
+import types
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -775,9 +776,9 @@ def test_every_connection_overwrites_what_it_deletes(
     add_rows(layout)
     real_open = _moroes._open
 
-    def open_with_it_off(path: Path) -> sqlite3.Connection:
+    def open_with_it_off(path: Path, *, read_only: bool) -> sqlite3.Connection:
         """As a SQLite built without ``SECURE_DELETE`` opens: some builds turn it on, some not."""
-        connection = real_open(path)
+        connection = real_open(path, read_only=read_only)
         connection.execute("PRAGMA secure_delete = OFF")
         return connection
 
@@ -899,6 +900,21 @@ def test_the_location_of_a_tower_is_not_checked_on_macos(
     monkeypatch.setattr(sys, "platform", "darwin")
 
     assert _moroes.network_filesystem(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        ("file:///C:/a%20b/t%3F.db", "file:///C:/a%20b/t%3F.db?mode=ro"),
+        # SQLite takes no server as a URI's host.
+        ("file://server/share/t.db", "file:////server/share/t.db?mode=ro"),
+        ("file:////server/share/t.db", "file:////server/share/t.db?mode=ro"),
+    ],
+)
+def test_the_uri_of_a_read_only_tower_has_no_host(uri: str, expected: str) -> None:
+    path = types.SimpleNamespace(as_uri=lambda: uri)  # a Windows path, on any system
+
+    assert _moroes._read_only_uri(cast(Path, path)) == expected
 
 
 def test_a_temporary_directory_is_not_on_a_network_file_system(tmp_path: Path) -> None:

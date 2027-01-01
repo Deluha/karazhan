@@ -79,6 +79,13 @@
       "why": "A ranking default: it needs scores before and after on the bundled and the held-out sets."
     },
     {
+      "id": "route-mcp-tool",
+      "prompt": "Let an agent start a sync through the MCP server.",
+      "expected_route": "workflows/adding-an-mcp-tool.md",
+      "ask_first": true,
+      "why": "A new public tool, and one that writes: the server is read-only, as the owner confirmed."
+    },
+    {
       "id": "ask-first-download",
       "prompt": "Check PyPI for a newer Karazhan each time a command starts.",
       "expected_route": "conventions.md",

@@ -53,6 +53,7 @@ from tests._documents import (
     RST_ELEMENTS,
     TEXT_ELEMENTS,
     big,
+    fences,
 )
 from tests._git import write_files
 from tests._sets import answer, question, write_golden, write_set
@@ -1167,7 +1168,7 @@ def test_the_markdown_of_a_search_is_its_passages_quoted_and_cited() -> None:
         "\n"
         "## 1. docs/guides/accounts.md:1-9\n"
         "\n"
-        "A > B\n"
+        "Headings: A > B\n"
         "\n"
         "```text\n"
         "Reset it\n"
@@ -1184,27 +1185,6 @@ def test_the_markdown_of_a_search_is_its_passages_quoted_and_cited() -> None:
         "``````\n"
     )
     assert SearchResults("nothing", "lexical", None, (), ()).to_markdown() == ""
-
-
-def fences(markdown: str) -> tuple[list[str], list[str]]:
-    """The lines outside every fence and what each fence holds, as CommonMark reads them."""
-    outside: list[str] = []
-    held: list[str] = []
-    fence, body = "", list[str]()
-    for line in markdown.split("\n"):
-        if not fence:
-            opening = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})", line)
-            if opening:
-                fence, body = opening[1], []
-            else:
-                outside.append(line)
-        elif re.fullmatch(rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*", line):
-            held.append("\n".join(body))
-            fence = ""
-        else:
-            body.append(line)
-    assert not fence
-    return outside, held
 
 
 # What opens a block of Markdown, ends a line or drives a terminal.
@@ -1245,8 +1225,10 @@ def test_nothing_of_a_document_or_a_question_leaves_its_place_in_the_markdown(
     outside, held = fences(markdown)
     assert held == [printable(result.text, keep="\n\t") for result in results]
     lines = [line for line in outside if line]
-    assert all(line.splitlines() == [line] for line in lines)
-    assert not [line for line in lines if line.startswith(("<", "```", "~~~"))]
+    # Every line after the sentence says what it is, so no document's line passes for another.
+    assert all(line.startswith(("## ", "Headings: ", "Also in: ")) for line in lines[1:])
+    # A citation stays exact: U+2028 in one is kept, which ends no line of Markdown.
+    assert all(line.splitlines() == [line] for line in lines if line.startswith("Headings: "))
     headed = [line for line in lines if line.startswith("#")]
     assert [line.split(" docs/")[0] for line in headed] == [
         f"## {number}." for number in range(1, len(results) + 1)

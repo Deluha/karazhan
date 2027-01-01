@@ -9,7 +9,7 @@ import json
 import logging
 from collections.abc import Sequence
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, cast
 
@@ -33,8 +33,6 @@ NONE = "none"
 TEMPLATE_VERSION = 1  # of ``passage_text``: it goes into the fingerprint beside the model
 BATCH_SIZE = 32  # passages embedded and written in one transaction
 PROBE = "karazhan"  # embedded to see that a model runs, before the vectors it replaces are deleted
-SNIPPET_WORDS = 24  # of a passage that a vector search shows, as lexical search shows 24 tokens
-SNIPPET_CHARACTERS = 400  # at most: minified or unspaced text has few words and no end
 EVERY_PASSAGE = _moroes.Filters()  # filters that narrow nothing
 
 NOTHING_EMBEDS = (
@@ -225,13 +223,6 @@ def embed(
     return EmbeddingReport(embedder.name, done, truncated, held + done)
 
 
-def _snippet(text: str) -> str:
-    """The first words of a passage: a vector search has no words of a match to show."""
-    words = text.split()
-    shown = " ".join(words[:SNIPPET_WORDS])[:SNIPPET_CHARACTERS]
-    return shown + ("..." if len(shown) < len(" ".join(words)) else "")
-
-
 @dataclass(frozen=True)
 class Vectors:
     """The vectors of a tower as of one state of it, ready to be searched.
@@ -285,10 +276,7 @@ class Vectors:
         near = np.flatnonzero(scores >= np.partition(scores, -count)[-count])
         best = near[np.lexsort((ids[near], -scores[near]))][:count]
         ranked = [(int(ids[row]), float(scores[row])) for row in best]
-        return [
-            replace(hit, snippet=_snippet(hit.text))
-            for hit in _moroes.passages_by_id(connection, ranked)
-        ]
+        return _moroes.passages_by_id(connection, ranked)
 
 
 def _read_vectors(

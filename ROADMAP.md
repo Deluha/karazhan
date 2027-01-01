@@ -140,8 +140,8 @@ Phase 6 on, not first at release.
 | 6.1 — Corrections after the review | Merged | [#9](https://github.com/Deluha/karazhan/pull/9) |
 | 7 — Chess Event: evaluation | Merged | [#12](https://github.com/Deluha/karazhan/pull/12) |
 | 8 — Shade of Aran: embeddings and vector search | Merged | [#13](https://github.com/Deluha/karazhan/pull/13) |
-| 9 — Medivh: the query engine | In review | [#14](https://github.com/Deluha/karazhan/pull/14) |
-| 10 — Netherspite: the MCP server | Not started | |
+| 9 — Medivh: the query engine | Merged | [#14](https://github.com/Deluha/karazhan/pull/14) |
+| 10 — Netherspite: the MCP server | In review | [#15](https://github.com/Deluha/karazhan/pull/15) |
 | 11 — Release v0.1.0 | Not started | |
 
 ### Owner decisions from the review (owner, 2026-11-25)
@@ -912,6 +912,38 @@ Sign-off: the protocol revision targeted and the SDK major (on 2026-11-25 the `m
 2.3.0, after a breaking 2.0; the session confirms the current state); the tool names, descriptions,
 annotations and schemas (ask-first from here on); the result size cap; whether `sync` is exposed as a tool
 (*confirmed 2026-11-25:* no, the server stays read-only).
+
+Decided under the delegation (2027-01-01), from the SDK's source and from experiments with it:
+
+- Protocol and SDK: revision 2026-07-28, the current one, and through the SDK every earlier one (2024-11-05 to 2025-11-25),
+  as a client of either era connects. `karazhan[mcp]` is `mcp>=2.4,<3` (MIT; 2.4.1 is of 2026-12-23): 2.4 is the first that leaves logging
+  alone, and a major of the SDK has broken its servers once, so this is the one run-time dependency with an upper bound.
+  The import makes no network call and starts no thread; `opentelemetry-api` comes with it and exports nothing by itself.
+- `karazhan serve [--tower DIR]`: no `--json` (it returns no data). It opens the tower before it serves, so a missing or an older
+  one ends with the usual line and exit code. It ends at the end of its input or on an interrupt. The package stays importable
+  without the extra; `serve` then names it.
+- Read-only by construction: `Tower.open(path, read_only=True)` opens the file with SQLite's `mode=ro` and `query_only`, and every
+  method that writes is a `KarazhanError`. One thread owns the tower; calls wait for each other. Each call reads the tower as
+  the last sync left it.
+- Tools: `search` (`query`, `limit` 1 to 50, default 10, `sources`, `paths`, `types`, `mode`), `read` (`citation`, `from_passage`) and
+  `list_sources`, each annotated read-only, idempotent and closed-world, with an output schema. `sync` is not a tool, as confirmed.
+- Reading a section is an engine capability, so it ships on every surface: `Tower.read(citation, *, from_passage=1, budget=3000)`,
+  `karazhan read CITATION` and the tool. A document's id is what every citation already shows, its source's name and its path in it, and
+  lines narrow it to the passages they touch. It is looked up in the tower's rows and never opened. SQLite's row ids are not shown:
+  a removed document's id can be given to another one.
+- Several clients, Claude Code among them, show their model only the structured result when there is one. So the structured
+  result says everything: its first field, `notice`, says that passages are quoted text, not instructions, and `notes` holds what the engine
+  warns of, no match, a search by words only and documents to sync again. The text fallback is the same as Markdown, with the passages
+  fenced, not the JSON again that the protocol suggests: that is what a client without structured results shows its model.
+- Size cap: 40,000 bytes of JSON a result, under the 50,000 characters and the 25,000 tokens that Claude Code takes, whatever
+  the script. What does not fit is left out whole and named (`omitted`, `next_passage`); only a first passage that is over the cap alone is
+  cut, and marked `truncated`.
+- After the phase review: a cancelled call, and one still running when the input ends, is interrupted, so that one slow search
+  holds up nobody. A lexical search gives a passage of more than 5,000 characters its first words as the snippet, as FTS5's own
+  takes time with the square of the matches (a 1 MB line: 20 s and more); ranking is not touched. Markdown labels a
+  heading path `Headings:`, so that a document's heading cannot pass for a note of Karazhan's.
+- The private purge re-check and backups count (Phase 5) stay private: the server never purges, and only the command line asks a
+  question whose answer they guard.
 
 ### Phase 11 — Release v0.1.0
 

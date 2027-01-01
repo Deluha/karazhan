@@ -5,8 +5,10 @@ import json
 import re
 import sqlite3  # noqa: TID251 - plants rows and a second connection the store would not make
 import stat
+import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
@@ -27,7 +29,7 @@ from karazhan import (
     _moroes,
 )
 from karazhan._embedders import EMBEDDERS
-from karazhan._errors import ConfigError, TowerExistsError
+from karazhan._errors import ConfigError, TowerExistsError, TowerTooNewError
 from karazhan._tower import (
     CONFIG_TEMPLATE,
     GITIGNORE,
@@ -37,6 +39,7 @@ from karazhan._tower import (
     find_layout,
     load_config,
 )
+from tests._git import write_files
 from tests._towers import (
     INSERT_DOCUMENT,
     LATEST_FIXTURE,
@@ -351,6 +354,8 @@ def test_the_public_names_are_the_ones_the_facade_lists() -> None:
         "Difference",
         "DoctorCheck",
         "DoctorReport",
+        "DocumentSection",
+        "DocumentText",
         "EmbeddingReport",
         "EvalComparison",
         "EvalReport",
@@ -703,7 +708,13 @@ def test_a_closed_tower_raises_a_clear_error(tmp_path: Path) -> None:
     tower.close()
     tower.close()
 
-    for call in (tower.status, tower.doctor, tower.migrate, lambda: tower.export(tmp_path / "x")):
+    for call in (
+        tower.status,
+        tower.doctor,
+        tower.migrate,
+        lambda: tower.export(tmp_path / "x"),
+        lambda: tower.read("docs/a.md"),
+    ):
         with pytest.raises(KarazhanError, match="is closed"):
             call()
 
@@ -1022,3 +1033,241 @@ def test_a_missing_meta_table_fails_one_check_and_the_others_still_report(tmp_pa
     assert check_named(report, "integrity").status == "ok"
     assert len(report.checks) == 10
     assert not report.ok
+
+
+# A tower opened read-only.
+
+
+def library(root: Path) -> Path:
+    """A synced tower in ``root`` with the source ``docs`` beside it; returns that folder."""
+    docs = root.parent / "docs"
+    write_files(docs, {"a.md": "# Alpha\n\nzebra text\n"})
+    with Tower.create(root) as tower:
+        tower.add_source(docs)
+        tower.sync()
+    return docs
+
+
+def tower_files(layout: Layout) -> dict[str, bytes]:
+    """The files of the tower's folder, but the index of the log, which a reader writes to."""
+    return {
+        path.name: path.read_bytes()
+        for path in layout.directory.iterdir()
+        if path.is_file() and not path.name.endswith("-shm")
+    }
+
+
+def test_a_read_only_tower_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+    docs = library(tmp_path / "tower")
+    golden = tmp_path / "golden.jsonl"
+    golden.write_text('{"id": "z", "question": "zebra", "answers": [{"path": "a.md"}]}\n')
+    write_files(docs, {"b.md": "new\n"})
+
+    with Tower.open(tmp_path / "tower", read_only=True) as tower:
+        assert tower.status().documents == 1
+        assert [source.name for source in tower.sources()] == ["docs"]
+        assert [found.citation for found in tower.search("zebra")] == ["docs/a.md:1-3"]
+        assert tower.read("docs/a.md").title == "Alpha"
+        assert tower.evaluate(golden).overall.recall_at_10 == 1
+        assert tower.sync(dry_run=True).added == 1
+        assert tower.purge(source="docs", dry_run=True).passages == 1
+        assert tower.migrate().backup is None  # nothing to do
+        report = tower.doctor()  # its index check makes a temporary table
+        assert report.ok, report
+        assert checks_of(report)["index"] == "ok"
+        # And query_only is back on after it.
+        with pytest.raises(KarazhanError, match="is open read-only"):
+            tower.reindex()
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda tower, other: tower.sync(),
+        lambda tower, other: tower.add_source(other),
+        lambda tower, other: tower.move_source("docs", other),
+        lambda tower, other: tower.remove_source("docs"),
+        lambda tower, other: tower.purge(source="docs"),
+        lambda tower, other: tower.purge(text="zebra"),
+        lambda tower, other: tower.reindex(),
+        lambda tower, other: tower.export(other / "copy.db"),
+    ],
+    ids=["sync", "add", "move", "remove", "purge-source", "purge-text", "reindex", "export"],
+)
+def test_a_read_only_tower_refuses_to_write_before_it_touches_anything(
+    tmp_path: Path, write: Callable[[Tower, Path], object]
+) -> None:
+    library(tmp_path / "tower")
+    layout = Layout((tmp_path / "tower").resolve())
+    layout.write_lock.unlink()
+    other = tmp_path / "other"
+    other.mkdir()
+
+    with Tower.open(tmp_path / "tower", read_only=True) as tower:
+        tower.status()  # a log of write-ahead logging is there from here on
+        before = tower_files(layout)
+        with pytest.raises(KarazhanError) as raised:
+            write(tower, other)
+
+        assert str(raised.value) == (
+            f"the tower {layout.database} is open read-only; open it without read_only=True to"
+            " do this"
+        )
+        assert tower_files(layout) == before
+    assert list(other.iterdir()) == []
+
+
+@pytest.mark.parametrize("older", [False, True], ids=["journal-mode", "schema"])
+def test_a_read_only_tower_refuses_a_migration_that_has_something_to_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, older: bool
+) -> None:
+    if older:
+        layout = old_tower(tmp_path, monkeypatch)
+    else:
+        layout = fresh_tower(tmp_path, "delete")
+        monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "wal")
+    before = tower_files(layout)
+
+    with (
+        Tower.open(tmp_path, read_only=True) as tower,
+        pytest.raises(KarazhanError, match="is open read-only"),
+    ):
+        tower.migrate()
+
+    assert tower_files(layout) == before
+
+
+def test_a_path_with_the_characters_of_a_uri_is_opened_as_it_is(tmp_path: Path) -> None:
+    # Windows takes no "?" in a file name.
+    name = "a b #%41" + ("" if sys.platform == "win32" else " ?mode=rw&x=1")
+    library(tmp_path / name)
+
+    with Tower.open(tmp_path / name, read_only=True) as tower:
+        assert tower.path.parent.parent.name == name
+        assert tower.status().documents == 1
+        with pytest.raises(KarazhanError, match="is open read-only"):
+            tower.reindex()
+
+
+@pytest.mark.parametrize("journal_mode", ["wal", "delete"])
+def test_a_read_only_tower_sees_what_is_written_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal_mode: str
+) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", journal_mode)
+    monkeypatch.setenv("KARAZHAN_EMBEDDING_MODEL", "hashing")
+    docs = library(tmp_path / "tower")
+
+    def found(tower: Tower) -> list[str]:
+        return sorted(result.path for result in tower.search("zebra", mode="vector"))
+
+    with Tower.open(tmp_path / "tower", read_only=True) as reader:
+        assert found(reader) == ["a.md"]
+
+        write_files(docs, {"b.md": "a zebra again\n"})
+        with Tower.open(tmp_path / "tower") as writer:
+            writer.sync()
+        assert found(reader) == ["a.md", "b.md"]
+
+        with Tower.open(tmp_path / "tower") as writer:
+            writer.purge(path="a.md")
+        assert found(reader) == ["b.md"]
+
+
+def test_a_read_only_tower_follows_a_switch_into_write_ahead_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "delete")
+    docs = library(tmp_path / "tower")
+
+    with Tower.open(tmp_path / "tower", read_only=True) as reader:
+        assert len(reader.search("zebra")) == 1
+        monkeypatch.setenv("KARAZHAN_JOURNAL_MODE", "wal")
+        write_files(docs, {"b.md": "a zebra again\n"})
+        with Tower.open(tmp_path / "tower") as writer:
+            assert writer.migrate().journal_switch == ("delete", "wal")
+            writer.sync()
+
+        assert len(reader.search("zebra")) == 2
+
+
+def test_a_write_ahead_tower_with_no_log_beside_it_opens_read_only(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+    assert sorted(path.name for path in layout.directory.glob("tower.db*")) == ["tower.db"]
+
+    with Tower.open(tmp_path, read_only=True) as tower:
+        assert tower.status().documents == 0
+
+
+# Rows enough that SQLite writes pages to the file before the commit; then it waits to be killed.
+STOPPED_WRITER = """\
+import sqlite3, sys, time
+writer = sqlite3.connect(sys.argv[1], isolation_level=None)
+writer.execute("PRAGMA cache_size = 1")
+writer.execute("BEGIN IMMEDIATE")
+writer.executemany("INSERT INTO meta VALUES (?, ?)", [(str(n), "x" * 500) for n in range(3000)])
+if sys.argv[2] == "wal":
+    writer.execute("COMMIT")
+print("written", flush=True)
+time.sleep(60)
+"""
+
+
+def kill_a_writer(layout: Layout, journal_mode: str) -> None:
+    with subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", STOPPED_WRITER, str(layout.database), journal_mode],
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as process:
+        try:
+            assert process.stdout is not None
+            assert process.stdout.readline() == "written\n"
+        finally:
+            process.kill()
+
+
+def test_the_log_a_killed_writer_left_is_read_by_a_read_only_tower(tmp_path: Path) -> None:
+    layout = fresh_tower(tmp_path, "wal")
+    kill_a_writer(layout, "wal")
+    assert layout.database.with_name("tower.db-wal").stat().st_size > 0
+
+    with Tower.open(tmp_path, read_only=True) as tower:
+        assert checks_of(tower.doctor())["integrity"] == "ok"
+
+
+def test_a_journal_a_killed_writer_left_names_the_remedy_which_recovers_the_tower(
+    tmp_path: Path,
+) -> None:
+    layout = fresh_tower(tmp_path, "delete")
+    remedy = 'a writer stopped before it finished; run "karazhan status" once to recover it'
+
+    with Tower.open(tmp_path, read_only=True) as opened_before:
+        kill_a_writer(layout, "delete")
+
+        with pytest.raises(KarazhanError, match=re.escape(remedy)):
+            opened_before.status()
+        with pytest.raises(KarazhanError, match=re.escape(remedy)):
+            Tower.open(tmp_path, read_only=True)
+
+        with Tower.open(tmp_path) as tower:  # what the command does
+            tower.status()
+        assert opened_before.status().documents == 0
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_a_tower_that_a_newer_karazhan_migrated_meanwhile_is_refused(
+    tmp_path: Path, read_only: bool
+) -> None:
+    layout = fresh_tower(tmp_path)
+
+    with Tower.open(tmp_path, read_only=read_only) as tower:
+        tower.status()
+        with closing(sqlite3.connect(layout.database)) as newer:
+            newer.execute(f"PRAGMA user_version = {NEXT_SCHEMA}")
+        with pytest.raises(TowerTooNewError) as at_open:
+            Tower.open(tmp_path)
+
+        for call in (tower.status, tower.sync, tower.migrate, lambda: tower.search("x")):
+            with pytest.raises(TowerTooNewError) as raised:
+                call()
+            assert str(raised.value) == str(at_open.value)

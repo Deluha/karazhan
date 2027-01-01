@@ -21,6 +21,7 @@ import click
 from karazhan import (
     Difference,
     DoctorReport,
+    DocumentText,
     EvalComparison,
     EvalReport,
     ExportResult,
@@ -60,6 +61,7 @@ class _Command(click.Command):
     """A command with the options commands take and the one mapping of errors to exits."""
 
     takes_tower = True
+    takes_json = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -73,9 +75,10 @@ class _Command(click.Command):
                     " nearest tower above here; for init, KARAZHAN_TOWER, else here.",
                 )
             )
-        self.params.append(
-            click.Option(["--json", "as_json"], is_flag=True, help="Print one JSON document.")
-        )
+        if self.takes_json:
+            self.params.append(
+                click.Option(["--json", "as_json"], is_flag=True, help="Print one JSON document.")
+            )
 
     def invoke(self, ctx: click.Context) -> Any:
         try:
@@ -90,6 +93,12 @@ class _TowerlessCommand(_Command):
     """A command that works on no tower, so takes no --tower."""
 
     takes_tower = False
+
+
+class _ServingCommand(_Command):
+    """A command that serves until it is stopped and returns no data, so takes no --json."""
+
+    takes_json = False
 
 
 class _Group(_Command, click.Group):
@@ -666,6 +675,89 @@ def search(
     if _is_terminal():
         found = f"Medivh found {_count(len(results), 'result')} in {milliseconds} ms"
         click.echo(f"{found} ({results.mode})", err=True)
+
+
+def _read_text(found: DocumentText) -> str:
+    """The citation, then each section's heading path and its text, a blank line apart."""
+    blocks = [printable(found.citation)]
+    for section in found.sections:
+        heading = printable(" > ".join(section.heading_path))
+        text = printable(section.text, keep="\n\t")
+        blocks.append(f"{heading}\n{text}" if heading else text)
+    return "\n\n".join(blocks)
+
+
+@main.command(cls=_Command)
+@click.argument("citation")
+@click.option(
+    "--from-passage",
+    type=click.IntRange(min=1, max=MAX_LIMIT),
+    default=1,
+    show_default=True,
+    metavar="N",
+    help="Start at the Nth passage of the document, to go on where a budget ended.",
+)
+@click.option(
+    "--budget",
+    type=click.IntRange(min=1, max=MAX_LIMIT),
+    default=BUDGET,
+    show_default=True,
+    metavar="WORDS",
+    help="The most words of passage text to read; passages are never cut, and the first is always"
+    " read.",
+)
+@click.option(
+    "--markdown",
+    "as_markdown",
+    is_flag=True,
+    help="Print the text as Markdown to paste into a prompt.",
+)
+def read(
+    tower_path: Path | None,
+    as_json: bool,
+    citation: str,
+    from_passage: int,
+    budget: int,
+    as_markdown: bool,
+) -> None:
+    """Read the stored text of the document CITATION names, as a search result cites it.
+
+    CITATION is SOURCE/PATH, and then :LINE or :START-END to read only the passages that touch
+    those lines. The text is what the last sync stored: no file is opened.
+    """
+    if as_markdown and as_json:
+        raise click.UsageError("--markdown and --json cannot be used together")
+    with Tower.open(tower_path) as tower:
+        found = tower.read(citation, from_passage=from_passage, budget=budget)
+    if as_json:
+        _show(found.to_dict(), True, "")
+        return
+    if as_markdown:
+        click.echo(found.to_markdown(), nl=False)
+    else:
+        click.echo(_read_text(found))
+    if found.next_passage is not None:
+        click.echo(
+            f"karazhan: there is more; go on with --from-passage {found.next_passage}", err=True
+        )
+
+
+@main.command(cls=_ServingCommand)
+def serve(tower_path: Path | None) -> None:
+    """Serve the tower to an MCP client over standard input and output, until the input ends.
+
+    The client gets three tools: search, read and list_sources. The tower is opened for reading
+    only. It needs the mcp extra: pip install 'karazhan[mcp]'.
+    """
+    from karazhan import _netherspite  # only here: it imports the SDK of the extra
+
+    with _netherspite.tower_server(tower_path) as server:
+        if _is_terminal():
+            banner = "Netherspite serves the tower over MCP, read-only"
+            if _input_is_terminal():
+                banner += "; it waits for an MCP client on standard input"
+            click.echo(banner, err=True)
+        _netherspite.serve_stdio(server)
 
 
 def _purge_text(report: PurgeReport, verb: str) -> str:
