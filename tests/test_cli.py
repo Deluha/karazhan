@@ -45,6 +45,7 @@ COMMANDS = [
     "reindex",
     "purge",
     "search",
+    "read",
     "eval",
 ]
 SOURCE_COMMANDS = [
@@ -482,6 +483,7 @@ def test_migrate_json_names_the_backup(home: Path, monkeypatch: pytest.MonkeyPat
         ["export", "notes.db"],
         ["reindex"],
         ["search", "words"],
+        ["read", "docs/a.md"],
         ["eval", "--golden", "golden.jsonl"],
     ],
 )

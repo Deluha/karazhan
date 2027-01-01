@@ -255,6 +255,14 @@ while the version is 0.x, a minor release may break a public item, and the entry
   report; it exited 0 before. For each source skipped as a whole, a line on standard error names `source move`.
   `SyncReport.ok` is False then. A single skipped file still leaves the exit code at 0.
 - Adding or moving a source so that it overlaps another source's folder logs a warning; neither is refused.
+- Reading a document: `karazhan read CITATION [--from-passage N] [--budget WORDS] [--markdown]`, with
+  `--tower` and `--json`, and `Tower.read(citation, *, from_passage=1, budget=3000)`, which returns a
+  `DocumentText` of `DocumentSection`s (new public names). `CITATION` is what a search result shows,
+  `SOURCE/PATH`, optionally with `:LINE` or `:START-END`. The text is what the tower stores, under its
+  headings, and no file is opened. It reads whole passages within the budget and says where to go on.
+- `Tower.open(path, read_only=True)`: SQLite opens the tower for reading only, every method that writes
+  raises `KarazhanError`, as `export` does, and each call sees what other processes have written by then.
+- A `Tower` held open while a newer Karazhan migrates its file now raises the error of a newer schema.
 
 ### Changed
 

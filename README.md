@@ -62,6 +62,7 @@ karazhan search "reset a password"  # the best passages, each with its citation
 karazhan search "reset password" --source docs --type markdown -n 5  # narrowed, at most five
 karazhan search "I cannot get into my account" --mode vector  # by meaning alone
 karazhan search "reset password" --markdown  # the passages in full, to paste into a prompt
+karazhan read docs/guides/accounts.md:12-18  # the stored text of what a result cites
 karazhan eval --golden questions.jsonl  # score search on your own questions
 karazhan eval --set my-set --baseline before.json  # score a set, compare with an earlier --json report
 karazhan eval pull scifact  # download a public benchmark, for "karazhan eval --set scifact"
@@ -78,6 +79,14 @@ from karazhan import Tower
 with Tower.create("notes") as tower:  # or Tower.open(): the same discovery as the command line
     print(tower.status().to_dict())  # the same document as `karazhan status --json`
 ```
+
+`Tower.open(path, read_only=True)` has SQLite open the tower for reading only, for a program that must not
+change it. `sync`, `add_source`, `move_source`, `remove_source`, `purge`, `reindex` and a `migrate` that has
+something to do then raise `KarazhanError` before they write or lock anything; dry runs work. `export`
+raises it too, as SQLite refuses the copy on such a connection. Each call sees what other processes have
+written by then. A writer that was killed in a rollback journal (`journal_mode = "delete"`) leaves a tower
+that cannot be read this way until a command that may write has recovered it; the error says to run
+`karazhan status` once.
 
 ### Sources
 
@@ -571,6 +580,41 @@ with Tower.open() as tower:
         print(found.citation, found.score)
 ```
 
+### Reading a document
+
+`karazhan read CITATION [--from-passage N] [--budget WORDS] [--markdown]` prints the text of the document
+that a search result cites, so that you can read around a passage. `CITATION` is `SOURCE/PATH`, the whole
+document, or `SOURCE/PATH:LINE` or `SOURCE/PATH:START-END`, the passages that touch those lines. A string
+that is itself a document's `SOURCE/PATH` is that document, whatever it ends in. The text is what the last
+sync stored, redacted as it was stored: it is looked up in the tower and no file is ever opened, so a file
+changed since reads as it was.
+
+The passages are read in the document's order, whole ones while their words are `--budget` (default 3000)
+at most in all, and the first always. When more is left, standard error says
+`karazhan: there is more; go on with --from-passage N` (not with `--json`); `N` counts the document's
+passages from 1. Neighbouring passages under one heading path are one section, with the lines they share
+only once; a read that goes on from an earlier one can start with the last lines of that one.
+
+The human layout is the citation of what was read, then each section's heading path, when it has one, and
+its text, with control characters spelled out. `--markdown` prints it to paste into a prompt, quoted and
+fenced as `search --markdown` does; it cannot be given with `--json`. A citation that names no document, or
+a document in each of two sources (a source name may hold `/`), lines that hold no passage and a
+`--from-passage` past the end are errors, exit 1.
+
+`--json` prints `schema_version`, `citation`, `source`, `path`, `title`, `start_line` and `end_line` (of what
+is returned), `sections` (each `heading_path`, `start_line`, `end_line` and `text`), `next_passage` (the next
+`--from-passage`, or null), `content_hash`, `synced_at`, `revision` and `revision_dirty`. From Python,
+`Tower.read(citation, *, from_passage=1, budget=3000)` returns a `DocumentText`, frozen, with those fields
+(`sections` a tuple of `DocumentSection`s), the property `citation`, `to_dict()` and `to_markdown()`. It
+raises `KarazhanError` for what cannot be read, `ValueError` for a `from_passage` or `budget` below 1 or
+above 2**63 - 1 and `TypeError` for one that is not an `int`.
+
+```python
+with Tower.open() as tower:
+    found = tower.search("reset a password")[0]
+    print(tower.read(found.citation).to_markdown())
+```
+
 ### The embedding model
 
 A sync uses the model to turn each passage into a vector, a list of numbers that stands for its meaning,
@@ -797,8 +841,8 @@ little: files inherit the permissions of the folder that holds them, and Karazha
 
 A command that writes (`init`, `migrate`, `reindex`, `source add`, `source move`, `source remove`, `purge`,
 `sync`) holds a lock on `.karazhan/write.lock`; a second one waits five seconds and then fails with a message.
-`export`, `search` and `sync --dry-run` only read and take no lock; `export` copies one consistent snapshot,
-even while another command writes.
+`export`, `search`, `read` and `sync --dry-run` only read and take no lock; `export` copies one consistent
+snapshot, even while another command writes.
 
 A tower uses write-ahead logging, in which reading never waits for a writer. `auto` starts a tower in
 write-ahead logging (or in a rollback journal where SQLite refuses it) and moves it to a rollback journal
@@ -852,8 +896,8 @@ redaction misses and what a purge does not reach.
 | Code | Meaning |
 |---|---|
 | 0 | Success (`doctor` also exits 0 with warnings) |
-| 1 | Failure: no tower found, a tower already there, an embedding model or a reranker that cannot run or fails, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
-| 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `--mode` or `search --type`, a `--limit` or `--budget` outside 1 to 2**63 - 1, `search --markdown` with `--json`, or `eval` without exactly one of `--golden` and `--set`) |
+| 1 | Failure: no tower found, a tower already there, an embedding model or a reranker that cannot run or fails, a file that is not a tower, a tower of a newer version, another process using the tower, SQLite too old or without FTS5, a bad configuration, an export target that exists, a source name or location already registered, a source that is not there, a `sync` that could not read a whole source, a `read` of what is not there, a failed `doctor` check, a golden file, set or report that is not accepted, a benchmark not pulled, or a download that failed |
+| 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `--mode` or `search --type`, a `--limit` or `--budget` outside 1 to 2**63 - 1, `search` or `read` with both `--markdown` and `--json`, a `read --from-passage` or `--budget` outside the same range, or `eval` without exactly one of `--golden` and `--set`) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command that opens it but `migrate` stops with this) |
 
 ## Codenames

@@ -142,10 +142,25 @@ def check_sqlite() -> None:
         )
 
 
-def _open(path: Path) -> sqlite3.Connection:
+def _read_only_uri(database: Path) -> str:
+    """The absolute path ``database`` as a ``file:`` URI that opens it for reading only."""
+    uri = database.as_uri()  # percent-encodes "?", "#", "%" and spaces
+    # A UNC path can come out with its server as the URI's host, which SQLite refuses: it takes the
+    # share as part of the path, after an empty host.
+    if not uri.startswith("file:///"):
+        uri = "file:////" + uri.removeprefix("file://")
+    return uri + "?mode=ro"
+
+
+def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     """Open a connection in autocommit mode: a transaction is only ever one this module begins."""
     check_sqlite()
-    return sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+    return sqlite3.connect(
+        _read_only_uri(path) if read_only else path,
+        timeout=BUSY_TIMEOUT_SECONDS,
+        isolation_level=None,
+        uri=read_only,
+    )
 
 
 def _path_matches(path: str, glob: str | None) -> bool:
@@ -163,15 +178,46 @@ def _heading_holds(heading_path: str, text: str | None) -> bool:
     return text is not None and any(text in heading for heading in json.loads(heading_path))
 
 
-def connect(database: Path) -> sqlite3.Connection:
-    connection = _open(database)
+def connect(database: Path, *, read_only: bool = False) -> sqlite3.Connection:
+    connection = _open(database, read_only=read_only)
     connection.execute("PRAGMA foreign_keys = ON")
     # A deleted page is overwritten with zeros, so text that was removed (a document that changed, a
     # purge) does not stay readable in the file's free pages.
     connection.execute("PRAGMA secure_delete = ON")
     connection.create_function("karazhan_path_matches", 2, _path_matches, deterministic=True)
     connection.create_function("karazhan_heading_holds", 2, _heading_holds, deterministic=True)
+    if read_only:
+        connection.execute("PRAGMA query_only = ON")
     return connection
+
+
+def _is_read_only(connection: sqlite3.Connection) -> bool:
+    return bool(connection.execute("PRAGMA query_only").fetchone()[0])
+
+
+def require_writable(connection: sqlite3.Connection, layout: "Layout") -> None:
+    """Refuse a connection that was opened for reading only."""
+    if _is_read_only(connection):
+        raise KarazhanError(
+            f"the tower {layout.database} is open read-only; open it without read_only=True to"
+            " do this"
+        )
+
+
+@contextmanager
+def _temporary_tables(connection: sqlite3.Connection) -> Iterator[None]:
+    """Let the block create a temporary table on a read-only connection too.
+
+    ``query_only`` forbids even that; ``mode=ro`` still keeps the tower from being written.
+    """
+    read_only = _is_read_only(connection)
+    if read_only:
+        connection.execute("PRAGMA query_only = OFF")
+    try:
+        yield
+    finally:
+        if read_only:
+            connection.execute("PRAGMA query_only = ON")
 
 
 def _is_busy(error: sqlite3.Error) -> bool:
@@ -179,6 +225,11 @@ def _is_busy(error: sqlite3.Error) -> bool:
         sqlite3.SQLITE_BUSY,
         sqlite3.SQLITE_LOCKED,
     )
+
+
+# What a writer that was stopped can leave and a read-only connection cannot repair: a rollback
+# journal to play back, or a write-ahead log to recover.
+_NEEDS_RECOVERY = (sqlite3.SQLITE_READONLY_ROLLBACK, sqlite3.SQLITE_READONLY_RECOVERY)
 
 
 @contextmanager
@@ -193,7 +244,10 @@ def guard(layout: "Layout", operation: str) -> Iterator[None]:
     except sqlite3.Error as error:
         if _is_busy(error):
             raise TowerBusyError(BUSY_MESSAGE) from error
-        raise KarazhanError(f"cannot {operation} the tower {layout.database}: {error}") from error
+        said = str(error)
+        if getattr(error, "sqlite_errorcode", None) in _NEEDS_RECOVERY:
+            said = 'a writer stopped before it finished; run "karazhan status" once to recover it'
+        raise KarazhanError(f"cannot {operation} the tower {layout.database}: {said}") from error
     except OSError as error:
         raise KarazhanError(
             f"cannot {operation} the tower {layout.database}: {reason(error)}"
@@ -229,6 +283,11 @@ def _check_identity(connection: sqlite3.Connection, layout: "Layout") -> None:
             f"{layout.database} is a Karazhan file with no schema, so it is damaged;"
             ' remove it and run "karazhan init"'
         )
+    refuse_newer(version, layout)
+
+
+def refuse_newer(version: int, layout: "Layout") -> None:
+    """Refuse a tower of a schema newer than this Karazhan's."""
     if version > current_version():
         raise TowerTooNewError(
             f"the tower {layout.database} has schema {version}, newer than the schema"
@@ -236,12 +295,12 @@ def _check_identity(connection: sqlite3.Connection, layout: "Layout") -> None:
         )
 
 
-def open_tower(layout: "Layout") -> sqlite3.Connection:
+def open_tower(layout: "Layout", *, read_only: bool = False) -> sqlite3.Connection:
     """Open the tower, refusing a foreign file or a schema newer than this Karazhan's.
 
     An older schema opens: ``require_current`` is what stops a command that needs the current one.
     """
-    connection = connect(layout.database)
+    connection = connect(layout.database, read_only=read_only)
     try:
         _check_identity(connection, layout)
     except BaseException:
@@ -251,7 +310,11 @@ def open_tower(layout: "Layout") -> sqlite3.Connection:
 
 
 def require_current(connection: sqlite3.Connection, layout: "Layout") -> None:
+    """Refuse a tower of any schema but this Karazhan's: older, or migrated by a newer one since it
+    was opened.
+    """
     version = schema_version(connection)
+    refuse_newer(version, layout)
     if version < current_version():
         raise TowerNeedsMigrationError(
             f"the tower {layout.database} has schema {version} and this Karazhan needs"
@@ -534,8 +597,9 @@ def write_session(
     The caller's own connection does the work, so the journal switch has no other connection of
     this process to wait for. The caller sees to the schema: a tower of an older schema is only
     for the migration. When the block ends without an error the tower records who wrote it, then
-    the log is checkpointed.
+    the log is checkpointed. A read-only connection is refused before the lock file is touched.
     """
+    require_writable(connection, layout)
     with _write_lock(layout):
         apply_journal_mode(connection, layout, journal_mode)
         yield
@@ -636,6 +700,73 @@ def document_paths(connection: sqlite3.Connection) -> set[tuple[str, str]]:
         "SELECT s.name, d.path FROM documents d JOIN sources s ON s.id = d.source_id"
     )
     return {(name, path) for name, path in rows}
+
+
+@dataclass(frozen=True)
+class CitedDocument:
+    """A document a citation names, as stored with its source.
+
+    ``synced_at`` and ``content_hash`` are the document's, ``revision`` and ``revision_dirty`` the
+    source's.
+    """
+
+    id: int
+    source: str
+    path: str
+    title: str
+    content_hash: str
+    synced_at: str
+    revision: str | None
+    revision_dirty: bool | None
+
+
+@dataclass(frozen=True)
+class ReadPassage:
+    """A passage as reading a document needs it; ``heading_path`` is the JSON text it is stored
+    with and ``ordinal`` its place in the document, counted from 0.
+    """
+
+    ordinal: int
+    heading_path: str
+    start_line: int
+    end_line: int
+    text: str
+
+
+def documents_named(connection: sqlite3.Connection, name: str) -> list[CitedDocument]:
+    """Every document that ``name`` names as ``SOURCE/PATH``, by source. A source's name may hold
+    ``/``, so there can be more than one. ``name`` must be UTF-8.
+    """
+    rows = connection.execute(
+        "SELECT d.id, s.name, d.path, d.title, d.content_hash, d.synced_at, s.revision,"
+        " s.revision_dirty FROM sources s JOIN documents d ON d.source_id = s.id"
+        " AND d.path = substr(:name, length(s.name) + 2)"
+        " WHERE substr(:name, 1, length(s.name) + 1) = s.name || '/' ORDER BY s.name",
+        {"name": name},
+    )
+    return [
+        CitedDocument(
+            id=id_,
+            source=source,
+            path=path,
+            title=title,
+            content_hash=content_hash,
+            synced_at=synced_at,
+            revision=revision,
+            revision_dirty=None if dirty is None else bool(dirty),
+        )
+        for id_, source, path, title, content_hash, synced_at, revision, dirty in rows
+    ]
+
+
+def document_passages(connection: sqlite3.Connection, document_id: int) -> list[ReadPassage]:
+    """The passages of a document, in order, with their text."""
+    rows = connection.execute(
+        "SELECT ordinal, heading_path, start_line, end_line, text FROM passages"
+        " WHERE document_id = ? ORDER BY ordinal",
+        (document_id,),
+    )
+    return [ReadPassage(*row) for row in rows]
 
 
 def counts(connection: sqlite3.Connection) -> tuple[int, int, int]:
@@ -1331,13 +1462,14 @@ def _count_terms(connection: sqlite3.Connection) -> int:
 
     The table is in ``temp``, so nothing is written to the tower.
     """
-    connection.execute(
-        "CREATE VIRTUAL TABLE temp.karazhan_terms USING fts5vocab(main, passages_fts, 'row')"
-    )
-    try:
-        return int(connection.execute("SELECT count(*) FROM temp.karazhan_terms").fetchone()[0])
-    finally:
-        connection.execute("DROP TABLE temp.karazhan_terms")
+    with _temporary_tables(connection):
+        connection.execute(
+            "CREATE VIRTUAL TABLE temp.karazhan_terms USING fts5vocab(main, passages_fts, 'row')"
+        )
+        try:
+            return int(connection.execute("SELECT count(*) FROM temp.karazhan_terms").fetchone()[0])
+        finally:
+            connection.execute("DROP TABLE temp.karazhan_terms")
 
 
 # The passages a test query is made from. Which terms a damaged index no longer finds depends on
