@@ -4,13 +4,9 @@ A local-first knowledge library: it indexes the documents you already have into 
 questions with ranked, cited passages, from a command line, a Python API and an MCP server, so that AI coding
 agents can consult your library instead of guessing.
 
-**Status: pre-alpha.** The engineering base, the store, ingestion and search are in place; the rest
-arrives phase by phase as planned in
-[`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md). Today you can create a tower, look
-at it, check it, copy it, migrate it, register the folders it will index, sync them into passages, search
-them, score that search against golden questions and serve them to an AI agent over MCP. A search goes by
-keyword; once a sync has also embedded the passages with a local model, it goes by meaning too, and the two
-rankings are fused.
+**Status: alpha.** v0.1 is the first version. It searches by keyword and, with a local embedding model, by
+meaning too, fusing the two rankings, from the command line, from Python and over MCP. While the version is 0.x
+a minor release may break a public item (see *Stability*).
 
 Karazhan is an independent open source project, named after the legendary raid as an homage. It is
 not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to do with World of Warcraft.
@@ -20,7 +16,7 @@ not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to
 - **One file, no services.** A library is a single SQLite database, a *tower*. No server, no vector database,
   no account.
 - **Offline by default.** Indexing, search and evaluation make no network call. Nothing leaves the machine,
-  and nothing is fetched, unless you pull a benchmark or the embedding model, or switch on a remote source.
+  and nothing is fetched, unless you pull a benchmark or the embedding model.
 - **Every result is cited.** A passage carries its document, heading path, line range and the version of the
   content it was read from.
 - **Retrieval quality is measured.** A built-in evaluation harness scores retrieval against golden questions,
@@ -29,14 +25,27 @@ not affiliated with or endorsed by Blizzard Entertainment, and it has nothing to
 ## Install
 
 Karazhan needs Python 3.11 or later and an SQLite library of version 3.37.2 or later with FTS5, which the
-Python builds of python.org, Linux distributions and Homebrew include. No release is published yet; to try
-the current state, install from a clone:
+Python builds of python.org, Linux distributions and Homebrew include. From PyPI:
 
 ```bash
-pip install .
-pip install '.[embeddings]'  # the same, with numpy and onnxruntime to run the embedding model
-pip install '.[mcp]'         # the same, with the MCP SDK for "karazhan serve"
+pip install karazhan
+pip install 'karazhan[embeddings]'      # the same, with numpy and onnxruntime to run the embedding model
+pip install 'karazhan[mcp]'             # the same, with the MCP SDK for "karazhan serve"
+pip install 'karazhan[embeddings,mcp]'  # the same, with both
 ```
+
+The releases are those listed at https://pypi.org/project/karazhan/. Before the first one is there, or for
+the current `main`, install from a clone:
+
+```bash
+git clone https://github.com/Deluha/karazhan
+cd karazhan
+pip install .                    # the core alone
+pip install '.[embeddings,mcp]'  # or with the extras, both or one
+```
+
+Python 3.11 to 3.14 are tested. On 3.15 the core and the `mcp` extra work (tests run by hand on 3.15.2), and
+the `embeddings` extra does not install until onnxruntime publishes a wheel for it (none as of 1.32.0).
 
 The `embeddings` extra is optional and nothing else needs it (see *The embedding model*). onnxruntime
 publishes no wheel for Intel macOS or for musl Linux such as Alpine, so the extra does not install there.
@@ -578,18 +587,7 @@ Only the first 2048 tokens of a query are read, as of a passage.
 
 Keyword search needs none of this and works without the extra.
 
-**How fast it is.** The design envelope is, with a 95th percentile in a warm process on a tower of 100,000
-passages (roughly 10,000 documents), a lexical search under 100 ms and a hybrid one under 500 ms. The index
-ranks and cuts first, so the cost of the keyword side follows the passages a query matches rather than the
-size of the tower, with one exception: a short prefix such as `b*` is expanded over every word of the index
-that starts with it, and takes a second or more on a tower of that size. `ci-latency` checks it in CI on a
-generated tower of that size, with questions, keyword queries, an identifier, a prefix and a phrase: a
-lexical search fails at twice its envelope, 200 ms, to leave room for a shared runner. It times vector and
-hybrid searches of a warm process on that tower too, with random vectors of the model's size and without the
-model, and fails a vector search above 250 ms and a hybrid one above 500 ms. The first search by meaning of a
-process also loads the model and every vector, which a warm process, such as a program that keeps a `Tower`
-open, pays once; it loads the vectors again after the tower changed. `CONTRIBUTING.md` says how to run it
-locally.
+How fast a search is, and what slows one down, is under *Performance*.
 
 From Python, `Tower.search(query, *, limit=10, sources=None, paths=None, types=None, mode="auto",
 budget=3000)` returns `SearchResults`, each filter being a string (one value) or a sequence of strings.
@@ -816,8 +814,7 @@ and is skipped when there are none. From Python: `Tower.sync(reembed=True)`, `Sy
 `EmbeddingReport`, or None) and the `Status` fields of the same names.
 
 A vector of the default model is 1.5 KB and takes about 2 KB of the file, as two share a page, so 100,000
-passages add about 200 MB to the tower. Embedding ran at 24 passages a second on four virtual processors, so a
-tower of that size takes over an hour the first time; later syncs embed only what changed.
+passages add about 200 MB to the tower. How long it takes to embed them is under *Performance*.
 
 ### Evaluating
 
@@ -869,7 +866,8 @@ karazhan eval --set scifact --mode lexical --json > lexical.json
 karazhan eval --set scifact --mode hybrid --baseline lexical.json
 ```
 
-The scores of the default model on the bundled set and two public ones are in `ROADMAP.md` (*Phase 9*).
+The scores of the default model on the bundled set and two public ones are in `ROADMAP.md`
+(*Medivh: the query engine*).
 
 `karazhan eval pull NAME` makes a set of a public benchmark in its BEIR packaging, `scifact` or `nfcorpus`,
 and `--set NAME` then scores it (a folder of that name that holds `set.json` wins). It is the only part of an
@@ -1013,8 +1011,7 @@ can be told. Whoever can read the file, a copy of it
 keep the files. Secrets are replaced before they are stored (see *Syncing*), by pattern matching that
 misses what its rules do not know: it is not a security boundary. `karazhan purge` removes text from the
 tower and from its file, not from the copies made earlier. Karazhan never writes to, moves or deletes a
-file in a source, and it makes no network call unless you run `karazhan eval pull` or `karazhan model pull`,
-or switch a remote source on.
+file in a source, and it makes no network call unless you run `karazhan eval pull` or `karazhan model pull`.
 [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) has the threat model, with what
 redaction misses and what a purge does not reach.
 
@@ -1027,23 +1024,94 @@ redaction misses and what a purge does not reach.
 | 2 | Usage error (also `sync --reembed` with `--dry-run`, an unknown `--mode` or `search --type`, a `--limit` or `--budget` outside 1 to 2**63 - 1, `search` or `read` with both `--markdown` and `--json`, a `read --from-passage` or `--budget` outside the same range, or `eval` without exactly one of `--golden` and `--set`) |
 | 3 | The tower is of an older version: run `karazhan migrate` (every command that opens it but `migrate` stops with this) |
 
+## Performance
+
+Karazhan is designed for up to 100,000 passages. The table sets each target of that design envelope
+(`ROADMAP.md`, *Design envelope*) beside what was measured. Unless it says otherwise, a figure is from CI runs
+on 2027-01-01 on GitHub's standard Linux runner (4 virtual CPUs, 16 GB), over a generated tower of 100,000
+passages (342 MB, without vectors). "p95" is the 95th percentile in a warm process.
+
+| Measure | Target | Measured |
+|---|---|---|
+| Tower size | up to 100,000 passages (roughly 10,000 documents) on a laptop | timed at 100,000 passages, on the runner, not on a laptop |
+| Lexical search, p95 | under 100 ms | 56 to 87 ms |
+| Hybrid search, p95 (Python API, MCP server) | under 500 ms, exact vector search | 68 to 99 ms, without the model's own time for the query |
+| One-shot `karazhan search`, cold start | under 2 s | 0.12 to 0.18 s lexical, 0.80 s hybrid |
+| Indexing with embeddings | at least 15 passages a second, resumable | 23 to 25 passages a second |
+| Re-sync of an unchanged source | no document parsed again, no passage embedded again | held by tests |
+| Platforms | Linux, macOS and Windows | all three in CI, with Python 3.11 to 3.14 |
+
+- **Vectors.** Vector and hybrid searches are timed with random vectors of the model's size and without the
+  model. A vector search alone took 12 to 14 ms at p95. A process loads the vectors once, in 0.21 to 0.31 s.
+- **One-shot.** At 100,000 passages each figure is the median of ten searches, each a new process; the hybrid
+  one loads the real model, over random vectors. On the 3,156 passages of the bundled set, with real vectors,
+  a one-shot search took 0.11 to 0.12 s lexical and 0.49 to 0.56 s hybrid.
+- **Indexing.** 3,156 passages were embedded in 129 to 134 s. At that rate 100,000 take about 70 minutes, once:
+  later syncs embed only what changed, and an interrupted one carries on.
+- **Re-sync.** Tests check that an unchanged file is not read, that a file whose time changed but not its
+  content is not parsed again, that a second sync embeds nothing, and that a renamed file and the unchanged
+  passages of an edited file keep their vectors.
+
+The index ranks and cuts first, so the cost of the keyword side follows the passages a query matches rather
+than the size of the tower, with one exception: a short prefix such as `b*` is expanded over every word of the
+index that starts with it, and took 1.8 to 2.2 s on that tower. The first search by meaning of a process also
+loads the model and every vector, which a warm process, such as a program that keeps a `Tower` open, pays
+once; it loads the vectors again after the tower changed. CI's `ci-latency` job checks search on such a tower
+with questions, keyword queries, an identifier, a prefix and a phrase. To leave room for a shared runner, a
+lexical search fails at twice its target, 200 ms; a vector search fails above 250 ms and a hybrid one above
+500 ms. `CONTRIBUTING.md` says how to run it locally.
+
+## Known limitations
+
+- **Code is not indexed.** Of a Python file only docstrings and comments on their own lines are read, under
+  headings that name the functions and classes; no other programming language is read (see *Syncing*).
+- **No PDF or office documents.** Markdown, plain text, reStructuredText, HTML and Python files are read; any
+  other file is counted as unsupported (see *Syncing*).
+- **English first.** Stemming, stop words and the embedding model are English. Other languages get no stemming
+  of their own: `Bibliothek` does not find `Bibliotheken`, `Bibliothek*` does (see *Searching*).
+- **Chinese and Japanese,** written without spaces, are indexed as whole runs: in `東京都の図書館は朝九時に開きます`
+  a search by words finds the whole run or its start (`東京*`), not a word inside it (`図書館`, `朝九時*`).
+- **Korean** particles stay on the word: `도서관*` finds `도서관은`, `도서관` does not (see *Searching*).
+- **Prefixes** match English stems (`run*` finds `running`, `runn*` nothing), and a short one such as `b*` is
+  slow on a large tower (see *Searching* and *Performance*).
+- **A question that shares no word with its answer** does best with `--mode vector` (see *Searching*).
+- **A hybrid or vector search has no relevance threshold:** it returns passages also when none of them answers
+  the question (see *Searching*).
+- **Redaction is pattern matching.** A secret that no rule describes, such as a password in a sentence, is
+  stored as it is, and so are file paths (see *Syncing* and `SECURITY.md`).
+- **The tower is not encrypted,** and `purge` does not reach copies made earlier (see *What Karazhan stores and
+  what it never does*).
+- **Retrieved text can carry instructions** aimed at an agent. Karazhan marks it as quoted text but cannot
+  remove them (see *Serving agents* and `SECURITY.md`).
+- **Bidirectional control characters** are printed as they are, so a document can make a printed line read in
+  another order than its characters are in (the other control characters are spelled out, see *Searching*).
+- **Local sources only:** folders and git work trees already cloned. There is no watch mode, so run
+  `karazhan sync` after a change, and a search reads one tower (see *Sources*).
+- **Size.** It is designed for up to about 100,000 passages: a vector search compares every vector, with no
+  approximate index (see *Performance*).
+- **Some platforms lack the extras.** `embeddings` does not install on Intel macOS, musl Linux or, for now,
+  Python 3.15, and `mcp` needs a Rust toolchain on Intel macOS (see *Install*).
+- **The bundled golden questions** were drafted by a language model and cross-checked by another;
+  [`tests/evaluation/set.json`](https://github.com/Deluha/karazhan/blob/main/tests/evaluation/set.json) says
+  whether a person has reviewed them (see *Evaluating*).
+
 ## Codenames
 
 Each system is named after a figure or encounter of Karazhan, the tower of the Guardian Medivh. Codenames
 appear in the docs, in internal module names and in banners on standard error; commands, flags,
 configuration keys, the Python API, MCP tools and output fields always use plain words.
 
-| Codename | System |
-|---|---|
-| **Medivh** | The query engine: builds the query, runs the lexical and vector searches, fuses their results and returns cited passages |
-| **The Curator** | Ingestion: sources, parsers, chunking, ignore rules, change detection, incremental sync |
-| **Moroes** | The store: the SQLite schema, migrations, configuration and housekeeping; the only code that writes to a tower |
-| **Attumen** | Lexical search: the full-text index and BM25 ranking |
-| **Shade of Aran** | Embeddings and vector search |
-| **Chess Event** | Evaluation: golden question sets, retrieval metrics, the regression gate |
-| **Maiden of Virtue** | Hygiene: secret redaction at ingestion, purge, the read-only guarantee towards sources |
-| **Netherspite** | The MCP server |
-| **Opera** | The command line |
+| Codename | System | In this README |
+|---|---|---|
+| **Medivh** | The query engine: builds the query, runs the lexical and vector searches, fuses their results and returns cited passages | [Searching](#searching), [Reading a document](#reading-a-document) |
+| **The Curator** | Ingestion: sources, parsers, chunking, ignore rules, change detection, incremental sync | [Sources](#sources), [Syncing](#syncing) |
+| **Moroes** | The store: the SQLite schema, migrations, configuration and housekeeping; the only code that writes to a tower | [Where a tower lives](#where-a-tower-lives), [Configuration](#configuration), [All commands](#all-commands) |
+| **Attumen** | Lexical search: the full-text index and BM25 ranking | [Searching](#searching), [Syncing](#syncing) |
+| **Shade of Aran** | Embeddings and vector search | [The embedding model](#the-embedding-model), [Searching](#searching) |
+| **Chess Event** | Evaluation: golden question sets, retrieval metrics, the regression gate | [Evaluating](#evaluating) |
+| **Maiden of Virtue** | Hygiene: secret redaction at ingestion, purge, the read-only guarantee towards sources | [Purging](#purging), [Syncing](#syncing), [What Karazhan stores and what it never does](#what-karazhan-stores-and-what-it-never-does) |
+| **Netherspite** | The MCP server | [Serving agents](#serving-agents-mcp) |
+| **Opera** | The command line | [All commands](#all-commands), [Exit codes](#exit-codes) |
 
 ## Stability
 
@@ -1059,7 +1127,7 @@ release may break a public item, with a release-notes entry. Machine-readable ou
 | `README.md` (this file) | Users: what Karazhan is, how to install and use it, what is public |
 | [`CONTRIBUTING.md`](https://github.com/Deluha/karazhan/blob/main/CONTRIBUTING.md) | Contributors: set-up, QA gates, the pull request flow |
 | [`AGENTS.md`](https://github.com/Deluha/karazhan/blob/main/AGENTS.md) | Coding agents: the contract they follow here; `CLAUDE.md` imports it for Claude Code, and `.claude/` holds the detail |
-| [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md) | What is planned, phase by phase, with the owner's decisions |
+| [`ROADMAP.md`](https://github.com/Deluha/karazhan/blob/main/ROADMAP.md) | What is planned, and the decisions that bind |
 | [`RELEASE_NOTES.md`](https://github.com/Deluha/karazhan/blob/main/RELEASE_NOTES.md) | What changed in each release |
 | [`SECURITY.md`](https://github.com/Deluha/karazhan/blob/main/SECURITY.md) | The threat model, how to report a vulnerability, and the supported versions |
 | [`THIRD_PARTY_NOTICES.md`](https://github.com/Deluha/karazhan/blob/main/THIRD_PARTY_NOTICES.md) | What the repository holds or a command downloads that others wrote, and its licences |
